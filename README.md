@@ -2,6 +2,8 @@
 
 Open-source WebHID Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
 
+**Live Web App:** https://itzbrooksftw.github.io/gauss/
+
 Runs 100% locally in Chromium-based browsers (Chrome, Edge, Opera) with no cloud account, telemetry, or background driver required.
 
 ## Features
