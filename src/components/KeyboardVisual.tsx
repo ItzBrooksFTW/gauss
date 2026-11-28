@@ -35,6 +35,7 @@ interface KeyboardVisualProps {
   activeLayer?: KeymapLayerId;
   keys: Record<number, KeyHallConfig>;
   keymap: Record<number, number>;
+  actionSlots?: Record<0 | 1 | 2 | 3, Record<number, number>>;
   rgb: RgbSettings;
   perKeyRgb: Record<number, RgbColor>;
   paintBrushActive: boolean;
@@ -132,6 +133,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   activeLayer = 'base',
   keys,
   keymap,
+  actionSlots,
   rgb,
   perKeyRgb,
   paintBrushActive,
@@ -248,6 +250,13 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
   const getKeyDisplayVisual = (k: (typeof boardKeys)[number]) => {
     if (activeTab === 'keymap' || activeTab === 'macros') {
+      const cfg = keys[k.keyIdx];
+      // Mod-Tap (mode 3) stores Hold in Slot 0 (base keymap) and Tap in Slot 1;
+      // display the normal Tap key on the keycap face and Hold key along the bottom.
+      if (activeLayer === 'base' && cfg?.mode === 3) {
+        const tapCode = actionSlots?.[1]?.[k.keyIdx];
+        if (tapCode) return getKeycodeVisual(tapCode, osLayoutMap);
+      }
       const mappedCode = keymap[k.keyIdx] ?? (activeLayer === 'base' ? k.defaultCode : 0);
       return getKeycodeVisual(mappedCode, osLayoutMap);
     }
@@ -737,7 +746,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (activeTab === 'advanced' && isAdvanced) {
                 bottomReadout = cfg.mode === 2 ? 'DKS' : cfg.mode === 3 ? 'MT' : 'TGL';
               } else if (activeTab === 'keymap' || activeTab === 'macros') {
-                bottomReadout = isFnTab || isMacroBound ? getPhysicalLabel(k) : '';
+                if (activeLayer === 'base' && cfg?.mode === 3) {
+                  const holdCode = keymap[k.keyIdx] ?? 0;
+                  bottomReadout = holdCode ? getKeycodeVisual(holdCode, osLayoutMap).short : '';
+                } else {
+                  bottomReadout = isFnTab || isMacroBound ? getPhysicalLabel(k) : '';
+                }
               } else if (activeTab === 'lighting') {
                 bottomReadout =
                   rgb.mode === 13 && pkLit
@@ -975,9 +989,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             ? 'font-semibold text-emerald-300'
                             : isAdvanced && activeTab === 'advanced'
                               ? 'font-semibold text-violet-300'
-                              : isFnTab
-                                ? 'text-zinc-500'
-                                : 'text-zinc-400'
+                              : cfg?.mode === 3 && activeLayer === 'base' && (activeTab === 'keymap' || activeTab === 'macros')
+                                ? 'font-semibold text-fuchsia-300'
+                                : isFnTab
+                                  ? 'text-zinc-500'
+                                  : 'text-zinc-400'
                       }`}
                     >
                       {activeTab === 'advanced' && cfg?.mode === 7 && cfg.socdPartnerIdx !== 0xff && (
@@ -1102,6 +1118,29 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
                   {/* Assigned Action (Full Untruncated Name + Icon + Category Badge) */}
                   {(() => {
+                    const isBaseModTap = activeLayer === 'base' && hcfg?.mode === 3;
+                    if (isBaseModTap) {
+                      const tapCode = actionSlots?.[1]?.[hk.keyIdx] ?? 0;
+                      const tapMeta = getKeycodeVisual(tapCode, osLayoutMap);
+                      return (
+                        <div className="mb-2 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] text-zinc-500">Mod-Tap (Base)</span>
+                            <span className="rounded border border-fuchsia-500/40 bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-fuchsia-300">
+                              MT
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-zinc-400">Tap</span>
+                            <span className="font-semibold text-sky-200">{tapMeta.fullName}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-zinc-400">Hold</span>
+                            <span className="font-semibold text-fuchsia-200">{boundMeta.fullName}</span>
+                          </div>
+                        </div>
+                      );
+                    }
                     const bCat = getKeycodeCategory(boundCode);
                     const bStyle = bCat !== 'none' ? FN_CATEGORY_STYLES[bCat] : null;
                     return (

@@ -1138,6 +1138,7 @@ export default function App() {
               activeLayer={activeLayer}
               keys={snapshot.keys}
               keymap={activeKeymap}
+              actionSlots={snapshot.actionSlots}
               rgb={snapshot.rgb}
               perKeyRgb={snapshot.perKeyRgb}
               paintBrushActive={paintBrushActive}
@@ -1190,6 +1191,8 @@ export default function App() {
                   handleUpdateSettings({ ...snapshot.settings, activeFnLayer: fnLayer })
                 }
                 keymap={activeKeymap}
+                keys={snapshot.keys}
+                actionSlots={snapshot.actionSlots}
                 osLayoutMap={osLayout.layoutMap}
                 busy={busy}
                 onRemapKey={handleRemapKey}

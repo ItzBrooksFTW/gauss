@@ -14,7 +14,7 @@ import {
   formatAkkoKeycode,
   type RemapGroup,
 } from '../data/ukIsoLayout';
-import type { KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
+import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual } from './KeyVisuals';
 import { StudioSelect } from './StudioSelect';
@@ -421,6 +421,8 @@ interface KeymapPanelProps {
   onSelectLayer: (layer: KeymapLayerId) => void;
   onSetActiveFnLayer: (fnLayer: 0 | 1) => Promise<void>;
   keymap: Record<number, number>;
+  keys: Record<number, KeyHallConfig>;
+  actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
   osLayoutMap: Map<string, string>;
   busy: boolean;
   onRemapKey: (keyIdx: number, code: number) => Promise<void>;
@@ -455,6 +457,8 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   onSelectLayer,
   onSetActiveFnLayer,
   keymap,
+  keys,
+  actionSlots,
   osLayoutMap,
   busy,
   onRemapKey,
@@ -633,13 +637,33 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
       </div>
 
       {/* Row 2: Selected Key Binding Summary (independent of fixed layer switcher) */}
-      <div className="mb-3 flex items-center gap-2 border-b border-zinc-800/80 pb-2.5">
-        <Keyboard className="h-4 w-4 shrink-0 text-amber-400" />
-        <h3 className="truncate text-sm font-semibold text-zinc-100">
-          {targetName
-            ? `Remap ${targetName} → ${getKeycodeVisual(currentCode, osLayoutMap).fullName}`
-            : 'Select a Key or Knob Action to Remap'}
-        </h3>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Keyboard className="h-4 w-4 shrink-0 text-amber-400" />
+          <h3 className="truncate text-sm font-semibold text-zinc-100">
+            {targetIdx !== undefined && activeLayer === 'base' && keys[targetIdx]?.mode === 3 ? (
+              <>
+                Mod-Tap on {targetName} · Tap:{' '}
+                <span className="text-sky-300">
+                  {getKeycodeVisual(actionSlots[1]?.[targetIdx] ?? 0, osLayoutMap).fullName}
+                </span>{' '}
+                · Hold:{' '}
+                <span className="text-fuchsia-300">
+                  {getKeycodeVisual(currentCode, osLayoutMap).fullName}
+                </span>
+              </>
+            ) : targetName ? (
+              `Remap ${targetName} → ${getKeycodeVisual(currentCode, osLayoutMap).fullName}`
+            ) : (
+              'Select a Key or Knob Action to Remap'
+            )}
+          </h3>
+        </div>
+        {targetIdx !== undefined && activeLayer === 'base' && keys[targetIdx]?.mode === 3 && (
+          <span className="rounded-md border border-fuchsia-500/35 bg-fuchsia-500/10 px-2 py-0.5 text-[10.5px] text-fuchsia-300">
+            Base edits Hold key · Edit Tap &amp; Hold in Advanced Keys → Mod-Tap
+          </span>
+        )}
       </div>
 
       <div className="mb-3 flex flex-wrap gap-1.5">
