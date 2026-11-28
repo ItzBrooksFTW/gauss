@@ -37,6 +37,10 @@ npm run build
 
 This project is vibe coded (AI-assisted), with every feature, firmware behavior, and UI detail tested directly on my own keyboard and iterated on until everything works and feels the way I like it.
 
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+
 ## Disclaimer
 
 Independent open-source project — not affiliated with or endorsed by Akko.

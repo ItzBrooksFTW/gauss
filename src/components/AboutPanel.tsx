@@ -248,7 +248,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
           Runs locally via WebHID — no analytics, no telemetry, no external servers.
         </span>
-        <span>Independent open-source project · Not affiliated with Akko.</span>
+        <span>Licensed under AGPL-3.0 · Not affiliated with Akko.</span>
       </div>
     </div>
   );
