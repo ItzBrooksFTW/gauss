@@ -1,0 +1,309 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background:
+      radial-gradient(ellipse 70% 45% at 50% -10%, rgba(245, 158, 11, 0.09), transparent 65%),
+      radial-gradient(ellipse 45% 35% at 95% 20%, rgba(56, 189, 248, 0.06), transparent 60%),
+      #07090d;
+    min-height: 100vh;
+    color: #f4f4f5;
+  }
+}
+
+/* Sculpted anodized keyboard chassis */
+.chassis-frame {
+  background: linear-gradient(180deg, #1b1f29 0%, #11141b 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.65),
+    0 24px 48px -18px rgba(0, 0, 0, 0.8);
+}
+
+.keywell-tray {
+  background: linear-gradient(180deg, #06080c 0%, #0a0d13 100%);
+  box-shadow:
+    inset 0 2px 8px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Sculpted keycap feel */
+.keycap-surface {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.55),
+    0 2px 3px rgba(0, 0, 0, 0.45);
+}
+
+.keycap-selected {
+  box-shadow:
+    inset 0 1px 0 rgba(253, 224, 71, 0.25),
+    inset 0 -3px 0 rgba(180, 83, 9, 0.5),
+    0 0 0 1.5px rgba(245, 158, 11, 0.9),
+    0 0 14px -2px rgba(245, 158, 11, 0.45);
+  animation: studio-selected-pulse 2.6s ease-in-out infinite;
+}
+
+/* Precision range sliders */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: #232732;
+  outline: none;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #f59e0b;
+  border: 2px solid #090b10;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+  background: #fbbf24;
+  box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.28);
+}
+
+input[type='range'].studio-slider:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+  box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.36);
+}
+
+input[type='range'].studio-slider.sky::-webkit-slider-thumb {
+  background: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22);
+}
+
+input[type='range'].studio-slider.sky::-webkit-slider-thumb:hover {
+  background: #7dd3fc;
+  box-shadow: 0 0 0 5px rgba(56, 189, 248, 0.3);
+}
+
+input[type='range'].studio-slider.emerald::-webkit-slider-thumb {
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.22);
+}
+
+input[type='range'].studio-slider.emerald::-webkit-slider-thumb:hover {
+  background: #6ee7b7;
+  box-shadow: 0 0 0 5px rgba(52, 211, 153, 0.3);
+}
+
+input[type='range'].studio-slider.violet::-webkit-slider-thumb {
+  background: #a78bfa;
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.22);
+}
+
+input[type='range'].studio-slider.violet::-webkit-slider-thumb:hover {
+  background: #c4b5fd;
+  box-shadow: 0 0 0 5px rgba(167, 139, 250, 0.3);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #090b10;
+}
+::-webkit-scrollbar-thumb {
+  background: #232732;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #363c4c;
+}
+
+/* Hide browser-default number input spin arrows */
+input[type='number'].no-spinner::-webkit-inner-spin-button,
+input[type='number'].no-spinner::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'].no-spinner {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Flagship motion keyframes (fast, GPU-composited, hardware-inspired) */
+@keyframes studio-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes studio-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studio-menu-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studio-modal-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes studio-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studio-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studio-tooltip-in {
+  from {
+    opacity: 0;
+    filter: blur(1px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+@keyframes studio-step-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes studio-selected-pulse {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(253, 224, 71, 0.25),
+      inset 0 -3px 0 rgba(180, 83, 9, 0.5),
+      0 0 0 1.5px rgba(245, 158, 11, 0.9),
+      0 0 13px -2px rgba(245, 158, 11, 0.42);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(253, 224, 71, 0.34),
+      inset 0 -3px 0 rgba(180, 83, 9, 0.55),
+      0 0 0 1.5px rgba(251, 191, 36, 1),
+      0 0 18px -1px rgba(245, 158, 11, 0.62);
+  }
+}
+
+@keyframes studio-hero-glow {
+  0%, 100% {
+    box-shadow: 0 0 28px -6px rgba(245, 158, 11, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 42px -4px rgba(245, 158, 11, 0.7);
+  }
+}
+
+.animate-panel-in {
+  animation: studio-panel-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-menu-in {
+  transform-origin: top center;
+  animation: studio-menu-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-menu-in-up {
+  transform-origin: bottom center;
+  animation: studio-menu-in-up 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-modal-backdrop {
+  animation: studio-modal-backdrop 160ms ease-out both;
+}
+
+.animate-modal-in {
+  animation: studio-modal-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-in {
+  animation: studio-toast-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-tooltip-in {
+  animation: studio-tooltip-in 130ms ease-out both;
+}
+
+.animate-step-in {
+  animation: studio-step-in 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hero-glow {
+  animation: studio-hero-glow 3.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-panel-in,
+  .animate-menu-in,
+  .animate-menu-in-up,
+  .animate-modal-backdrop,
+  .animate-modal-in,
+  .animate-toast-in,
+  .animate-tooltip-in,
+  .animate-step-in,
+  .animate-hero-glow,
+  .keycap-selected {
+    animation: none !important;
+  }
+}
