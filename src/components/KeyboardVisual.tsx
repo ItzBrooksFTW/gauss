@@ -744,14 +744,14 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 const pLbl = partner ? getPhysicalLabel(partner) : `k${cfg.socdPartnerIdx}`;
                 bottomReadout = pLbl;
               } else if (activeTab === 'advanced' && isAdvanced) {
-                bottomReadout = cfg.mode === 2 ? 'DKS' : cfg.mode === 3 ? 'MT' : 'TGL';
-              } else if (activeTab === 'keymap' || activeTab === 'macros') {
-                if (activeLayer === 'base' && cfg?.mode === 3) {
-                  const holdCode = keymap[k.keyIdx] ?? 0;
-                  bottomReadout = holdCode ? getKeycodeVisual(holdCode, osLayoutMap).short : '';
+                if (cfg.mode === 3) {
+                  const holdCode = actionSlots?.[0]?.[k.keyIdx] ?? 0;
+                  bottomReadout = holdCode ? getKeycodeVisual(holdCode, osLayoutMap).short : 'MT';
                 } else {
-                  bottomReadout = isFnTab || isMacroBound ? getPhysicalLabel(k) : '';
+                  bottomReadout = cfg.mode === 2 ? 'DKS' : 'TGL';
                 }
+              } else if (activeTab === 'keymap' || activeTab === 'macros') {
+                bottomReadout = isFnTab || isMacroBound ? getPhysicalLabel(k) : '';
               } else if (activeTab === 'lighting') {
                 bottomReadout =
                   rgb.mode === 13 && pkLit
@@ -987,10 +987,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                           ? 'font-semibold text-sky-300'
                           : cfg?.mode === 7 && activeTab === 'advanced'
                             ? 'font-semibold text-emerald-300'
-                            : isAdvanced && activeTab === 'advanced'
-                              ? 'font-semibold text-violet-300'
-                              : cfg?.mode === 3 && activeLayer === 'base' && (activeTab === 'keymap' || activeTab === 'macros')
-                                ? 'font-semibold text-fuchsia-300'
+                            : cfg?.mode === 3 && activeTab === 'advanced'
+                              ? 'font-semibold text-fuchsia-300'
+                              : isAdvanced && activeTab === 'advanced'
+                                ? 'font-semibold text-violet-300'
                                 : isFnTab
                                   ? 'text-zinc-500'
                                   : 'text-zinc-400'
