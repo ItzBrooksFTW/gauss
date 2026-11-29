@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { KEY_BY_IDX, formatAkkoKeycode } from '../data/ukIsoLayout';
 import {
+  GAUSS_INSTALLER_URL,
+  GAUSS_RELEASES_URL,
   akkoCodeToWinVk,
   domCodeToWinVk,
   gamepadGetPreview,
@@ -28,6 +30,7 @@ import {
   gamepadSetHotkeySuspended,
   isHelperConnected,
   isTauriDesktop,
+  probeHelper,
   subscribeHelperStatus,
   type GamepadBinding,
   type GamepadConfig,
@@ -679,10 +682,55 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
       )}
 
       {!hasNative && (
-        <div className="rounded-2xl border border-sky-500/35 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
-          Virtual Xbox 360 output requires the lightweight <strong>Gauss Helper</strong> background
-          service (or the <strong>Gauss Desktop App</strong>) on Windows + ViGEmBus. You can preview
-          curves and bindings here.
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3.5 text-xs text-amber-100">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <Gamepad2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="min-w-0">
+              <div className="font-semibold text-amber-200">
+                Install Gauss Helper or Gauss Desktop App to enable Analog Gamepad Mode
+              </div>
+              <div className="mt-0.5 text-[11px] text-amber-200/80">
+                Virtual Xbox 360 output (ViGEmBus), key suppression, Snappy Joystick, and global
+                toggle hotkeys require direct background access. Use the unified Windows installer
+                to install the lightweight <strong>Gauss Helper</strong> (for this Web App) or the
+                standalone <strong>Gauss Desktop App</strong>.
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <a
+              href={GAUSS_INSTALLER_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-[11px] font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
+            >
+              <Download className="h-3.5 w-3.5" /> Download Gauss Setup
+            </a>
+            <a
+              href={GAUSS_RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-medium text-amber-200/90 transition hover:border-amber-400"
+            >
+              Releases <ExternalLink className="h-3 w-3" />
+            </a>
+            <button
+              type="button"
+              onClick={() =>
+                void probeHelper(900).then((ok) => {
+                  setHelperConnected(ok);
+                  onNotify(
+                    ok
+                      ? 'Connected to Gauss Helper!'
+                      : 'Gauss Helper not detected yet — launch it after installing.'
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400"
+            >
+              <RefreshCw className="h-3 w-3" /> Re-check
+            </button>
+          </div>
         </div>
       )}
 
@@ -692,7 +740,11 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+      <div
+        className={`grid grid-cols-1 gap-4 xl:grid-cols-12 ${
+          !hasNative ? 'opacity-65' : ''
+        }`}
+      >
         {/* Left: Live Xbox Controller Visualizer & Presets */}
         <div className="space-y-4 xl:col-span-5">
           {/* Live Controller Visualizer */}

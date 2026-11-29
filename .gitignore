@@ -6,6 +6,7 @@ dist/
 *.tsbuildinfo
 src-tauri/target/
 src-helper/target/
+src-installer/target/
 
 # Logs
 npm-debug.log*

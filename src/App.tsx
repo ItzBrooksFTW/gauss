@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Download,
   Gamepad2,
   Info,
   Keyboard,
@@ -44,6 +45,8 @@ import {
 import { useOsKeyboardLayout } from './hooks/useOsKeyboardLayout';
 import { AkkoV509Transport } from './protocol/akkoV509';
 import {
+  GAUSS_INSTALLER_URL,
+  GAUSS_RELEASES_URL,
   LEGACY_KNOB_PROXY_CCW,
   LEGACY_KNOB_PROXY_CW,
   akkoCodeToWinVk,
@@ -1454,12 +1457,12 @@ export default function App() {
     return out;
   }, [gamepadConfig.bindings]);
 
-  const navItems: { id: StudioTab; label: string; icon: typeof Sliders }[] = [
+  const navItems: { id: StudioTab; label: string; icon: typeof Sliders; requiresNative?: boolean }[] = [
     { id: 'performance', label: 'Performance', icon: Sliders },
     { id: 'advanced', label: 'Advanced Keys', icon: Layers },
     { id: 'keymap', label: 'Remap & Layers', icon: Keyboard },
     { id: 'macros', label: 'Macros', icon: ListVideo },
-    { id: 'gamepad', label: 'Gamepad', icon: Gamepad2 },
+    { id: 'gamepad', label: 'Gamepad', icon: Gamepad2, requiresNative: true },
     { id: 'lighting', label: 'Lighting', icon: Lightbulb },
     { id: 'diagnostics', label: 'Live Telemetry', icon: Activity },
     { id: 'settings', label: 'Keyboard Settings', icon: Settings },
@@ -1534,6 +1537,40 @@ export default function App() {
               <Play className="h-4 w-4" /> Launch Demo Mode
             </button>
           </div>
+
+          {!hasNative && (
+            <div className="mx-auto mt-6 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/75 px-4 py-3 text-left">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-zinc-200">
+                  Unlock Knob 2:1 Filter, Analog Gamepad Mode &amp; 5× Faster HID
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">
+                  Install the lightweight <strong className="text-zinc-300">Gauss Helper</strong>{' '}
+                  tray companion for the Web App or the standalone{' '}
+                  <strong className="text-zinc-300">Gauss Desktop App</strong> (one installer, no
+                  admin required).
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <a
+                  href={GAUSS_INSTALLER_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-400/15 px-3.5 py-2 text-xs font-bold text-teal-300 ring-1 ring-inset ring-teal-500/40 transition hover:bg-teal-400/25"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Setup
+                </a>
+                <a
+                  href={GAUSS_RELEASES_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-[11px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                >
+                  Releases
+                </a>
+              </div>
+            </div>
+          )}
           </div>
         </div>
       </div>
@@ -1608,22 +1645,43 @@ export default function App() {
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
+              const locked = !!item.requiresNative && !hasNative;
               return (
                 <button
                   key={item.id}
                   onClick={() => setActiveTab(item.id)}
-                  className={`group flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${
+                  title={
+                    locked
+                      ? 'Install Gauss Helper or Gauss Desktop App to enable this feature'
+                      : undefined
+                  }
+                  className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${
                     active
-                      ? 'border border-amber-500/35 bg-amber-500/15 text-amber-200 shadow-[inset_2px_0_0_0_rgba(245,158,11,0.85)]'
-                      : 'border border-transparent text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/80 hover:text-zinc-100'
+                      ? locked
+                        ? 'border border-zinc-700/80 bg-zinc-900/90 text-zinc-300 shadow-[inset_2px_0_0_0_rgba(113,113,122,0.85)]'
+                        : 'border border-amber-500/35 bg-amber-500/15 text-amber-200 shadow-[inset_2px_0_0_0_rgba(245,158,11,0.85)]'
+                      : locked
+                        ? 'border border-transparent text-zinc-500 opacity-70 hover:bg-zinc-900/60 hover:text-zinc-300 hover:opacity-95'
+                        : 'border border-transparent text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/80 hover:text-zinc-100'
                   }`}
                 >
-                  <Icon
-                    className={`h-4 w-4 transition-transform duration-150 ${
-                      active ? 'scale-105 text-amber-400' : 'text-zinc-500 group-hover:text-zinc-300'
-                    }`}
-                  />
-                  {item.label}
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
+                        locked
+                          ? 'text-zinc-600'
+                          : active
+                            ? 'scale-105 text-amber-400'
+                            : 'text-zinc-500 group-hover:text-zinc-300'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {locked && (
+                    <span className="shrink-0 rounded-md border border-zinc-700/80 bg-zinc-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-zinc-500">
+                      Helper
+                    </span>
+                  )}
                 </button>
               );
             })}

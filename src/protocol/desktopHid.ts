@@ -19,6 +19,10 @@ export {
   subscribeHelperStatus,
 };
 
+export const GAUSS_RELEASES_URL = 'https://github.com/ItzBrooksFTW/gauss/releases/latest';
+export const GAUSS_INSTALLER_URL =
+  'https://github.com/ItzBrooksFTW/gauss/releases/latest/download/Gauss-Setup.exe';
+
 export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }

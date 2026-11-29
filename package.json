@@ -11,7 +11,8 @@
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",
-    "helper:build": "cargo build --manifest-path src-helper/Cargo.toml --release"
+    "helper:build": "cargo build --manifest-path src-helper/Cargo.toml --release",
+    "installer:build": "cargo build --manifest-path src-installer/Cargo.toml --release"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import type { LayoutOverride } from '../hooks/useOsKeyboardLayout';
 import {
+  GAUSS_INSTALLER_URL,
+  GAUSS_RELEASES_URL,
   gamepadInstallVigembus,
   gamepadProbeDriver,
   gamepadUninstallVigembus,
@@ -307,23 +309,87 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 text-[11px] leading-relaxed text-zinc-400">
-            {helperConnected ? (
-              <>
-                Connected to <span className="font-mono text-teal-300">gauss-helper.exe</span> on{' '}
-                <span className="font-mono text-zinc-300">127.0.0.1:47629</span>. Fast batched
-                native HID, Rotary Knob 2:1 Filter, Analog Gamepad Mode (with Snappy Joystick,
-                global hotkey &amp; OSD), and tray profile switching are active—and keep running in
-                the background even after you close this browser tab.
-              </>
-            ) : (
-              <>
-                Run the lightweight <span className="font-mono text-zinc-200">gauss-helper.exe</span>{' '}
-                tray companion (~650 KB, no WebView2) to unlock Rotary Knob 2:1 Filter, Analog
-                Gamepad Mode (ViGEmBus + Snappy Joystick), global hotkeys, and 5× faster batched
-                native HID directly inside the Web App.
-              </>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 text-[11px] leading-relaxed text-zinc-400">
+            <div className="min-w-0 flex-1">
+              {helperConnected ? (
+                <>
+                  Connected to <span className="font-mono text-teal-300">gauss-helper.exe</span> on{' '}
+                  <span className="font-mono text-zinc-300">127.0.0.1:47629</span>. Fast batched
+                  native HID, Rotary Knob 2:1 Filter, Analog Gamepad Mode (with Snappy Joystick,
+                  global hotkey &amp; OSD), and tray profile switching are active—and keep running in
+                  the background even after you close this browser tab.
+                </>
+              ) : (
+                <>
+                  Install the lightweight <span className="font-mono text-zinc-200">Gauss Helper</span>{' '}
+                  tray companion (~670 KB, no WebView2) or the standalone{' '}
+                  <span className="font-mono text-zinc-200">Gauss Desktop App</span> using the
+                  unified Windows installer to unlock Rotary Knob 2:1 Filter, Analog Gamepad Mode
+                  (ViGEmBus + Snappy Joystick), global hotkeys, and 5× faster batched native HID.
+                </>
+              )}
+            </div>
+            {!helperConnected && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <a
+                  href={GAUSS_INSTALLER_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-[11px] font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Gauss Setup
+                </a>
+                <a
+                  href={GAUSS_RELEASES_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                >
+                  Releases <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Locked Background Feature Preview when running Web-only without Gauss Helper */}
+      {!hasNative && (
+        <div className="space-y-3 rounded-2xl border border-zinc-800/70 bg-[#0d1017]/60 p-5 opacity-60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Disc3 className="h-4 w-4 text-zinc-500" />
+              <h3 className="text-sm font-semibold text-zinc-300">
+                Background Features (Knob 2:1 Filter · Startup · ViGEmBus)
+              </h3>
+            </div>
+            <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-400">
+              Requires Helper or Desktop App
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {[
+              {
+                title: 'Rotary Knob 2:1 Filter',
+                desc: '1 volume step per tactile click via Windows hook',
+              },
+              {
+                title: 'Start with Windows',
+                desc: 'Auto-launch quietly in tray & auto-connect HID',
+              },
+              {
+                title: 'ViGEmBus Driver Manager',
+                desc: '1-click install/uninstall for Analog Gamepad Mode',
+              },
+            ].map((item) => (
+              <div
+                key={item.title}
+                className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3"
+              >
+                <div className="text-xs font-semibold text-zinc-400">{item.title}</div>
+                <div className="mt-0.5 text-[10.5px] text-zinc-500">{item.desc}</div>
+              </div>
+            ))}
           </div>
         </div>
       )}

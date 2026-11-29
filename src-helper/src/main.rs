@@ -7,6 +7,8 @@ mod hid;
 mod knob_filter;
 mod osd;
 mod server;
+#[cfg(windows)]
+mod tray_popup;
 
 use config::{get_autostart, load_config, set_autostart, WEB_APP_URL};
 use gamepad::GamepadState;
@@ -21,6 +23,10 @@ static GLOBAL_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 #[cfg(windows)]
 mod win_tray {
     use super::*;
+    use crate::tray_popup::{
+        self, ID_OPEN_WEB, ID_PROFILE_0, ID_PROFILE_3, ID_QUIT, ID_TOGGLE_AUTOSTART,
+        ID_TOGGLE_GAMEPAD, ID_TOGGLE_KNOB,
+    };
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
 
@@ -37,24 +43,6 @@ mod win_tray {
     const NIF_MESSAGE: u32 = 0x0000_0001;
     const NIF_ICON: u32 = 0x0000_0002;
     const NIF_TIP: u32 = 0x0000_0004;
-
-    const MF_STRING: u32 = 0x0000_0000;
-    const MF_SEPARATOR: u32 = 0x0000_0800;
-    const MF_CHECKED: u32 = 0x0000_0008;
-    const MF_UNCHECKED: u32 = 0x0000_0000;
-    const MF_GRAYED: u32 = 0x0000_0001;
-    const MF_POPUP: u32 = 0x0000_0010;
-    const TPM_RIGHTALIGN: u32 = 0x0008;
-    const TPM_BOTTOMALIGN: u32 = 0x0020;
-    const TPM_RIGHTBUTTON: u32 = 0x0002;
-
-    const ID_OPEN_WEB: usize = 1001;
-    const ID_PROFILE_0: usize = 1010;
-    const ID_PROFILE_3: usize = 1013;
-    const ID_TOGGLE_KNOB: usize = 1020;
-    const ID_TOGGLE_GAMEPAD: usize = 1021;
-    const ID_TOGGLE_AUTOSTART: usize = 1022;
-    const ID_QUIT: usize = 1099;
 
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const SW_SHOWNORMAL: i32 = 1;
@@ -151,26 +139,6 @@ mod win_tray {
         fn DispatchMessageW(msg: *const Msg) -> isize;
         fn PostQuitMessage(exit_code: i32);
         fn DestroyWindow(hwnd: *mut c_void) -> i32;
-        fn CreatePopupMenu() -> *mut c_void;
-        fn AppendMenuW(
-            hmenu: *mut c_void,
-            flags: u32,
-            id_or_submenu: usize,
-            item: *const u16,
-        ) -> i32;
-        fn SetMenuDefaultItem(hmenu: *mut c_void, item: u32, by_pos: i32) -> i32;
-        fn TrackPopupMenuEx(
-            hmenu: *mut c_void,
-            flags: u32,
-            x: i32,
-            y: i32,
-            hwnd: *mut c_void,
-            lptpm: *mut c_void,
-        ) -> i32;
-        fn DestroyMenu(hmenu: *mut c_void) -> i32;
-        fn GetCursorPos(pt: *mut Point) -> i32;
-        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
-        fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
         fn CreateIconFromResourceEx(
             presbits: *const u8,
             dw_res_size: u32,
@@ -223,10 +191,10 @@ mod win_tray {
         }
     }
 
-    /// Loads the best DPI-matched image from the embedded `.ico` directory via Win32.
-    unsafe fn load_embedded_tray_icon() -> *mut c_void {
-        let target_cx = GetSystemMetrics(SM_CXSMICON).max(16);
-        let target_cy = GetSystemMetrics(SM_CYSMICON).max(16);
+    /// Loads the best size-matched image from the embedded `.ico` directory via Win32.
+    pub(crate) unsafe fn load_icon_sized(target_px: i32) -> *mut c_void {
+        let target_cx = target_px.max(16);
+        let target_cy = target_cx;
         if ICON_BYTES.len() >= 22 {
             let count = u16::from_le_bytes([ICON_BYTES[4], ICON_BYTES[5]]) as usize;
             let mut best: Option<(usize, usize, i32)> = None;
@@ -285,6 +253,11 @@ mod win_tray {
         LoadIconW(std::ptr::null_mut(), 32512usize as *const u16)
     }
 
+    unsafe fn load_embedded_tray_icon() -> *mut c_void {
+        let target_cx = GetSystemMetrics(SM_CXSMICON).max(GetSystemMetrics(SM_CYSMICON)).max(16);
+        load_icon_sized(target_cx)
+    }
+
     fn build_tooltip(state: &AppState) -> String {
         let knob = if state.knob.is_enabled() { "ON" } else { "OFF" };
         let gp = if state.gamepad.is_enabled() {
@@ -331,103 +304,6 @@ mod win_tray {
         );
     }
 
-    unsafe fn show_context_menu(hwnd: *mut c_void) {
-        let Some(state) = GLOBAL_STATE.get() else {
-            return;
-        };
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return;
-        }
-
-        let prof = state.config.lock().map(|g| g.profile).unwrap_or(0);
-        let knob_on = state.knob.is_enabled();
-        let gp_on = state.gamepad.is_enabled();
-        let auto_on = get_autostart().enabled;
-        let kb_connected = state.hid.is_open() || HidManager::probe_connected();
-
-        let status_label = if kb_connected {
-            "Gauss Helper · MOD007S V3 HE Ready"
-        } else {
-            "Gauss Helper · Waiting for Keyboard"
-        };
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, to_wide(status_label).as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_OPEN_WEB,
-            to_wide("Open Gauss Web App").as_ptr(),
-        );
-        SetMenuDefaultItem(menu, ID_OPEN_WEB as u32, 0);
-
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-
-        // Profile submenu
-        let prof_sub = CreatePopupMenu();
-        if !prof_sub.is_null() {
-            for p in 0u8..4 {
-                let flags = MF_STRING | if prof == p { MF_CHECKED } else { MF_UNCHECKED };
-                AppendMenuW(
-                    prof_sub,
-                    flags,
-                    ID_PROFILE_0 + p as usize,
-                    to_wide(&format!("Profile {}", p + 1)).as_ptr(),
-                );
-            }
-            AppendMenuW(
-                menu,
-                MF_POPUP,
-                prof_sub as usize,
-                to_wide(&format!("Switch Profile (P{})", prof + 1)).as_ptr(),
-            );
-        }
-
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-
-        AppendMenuW(
-            menu,
-            MF_STRING | if knob_on { MF_CHECKED } else { MF_UNCHECKED },
-            ID_TOGGLE_KNOB,
-            to_wide("Rotary Knob 2:1 Filter").as_ptr(),
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | if gp_on { MF_CHECKED } else { MF_UNCHECKED },
-            ID_TOGGLE_GAMEPAD,
-            to_wide("Analog Gamepad Mode").as_ptr(),
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | if auto_on { MF_CHECKED } else { MF_UNCHECKED },
-            ID_TOGGLE_AUTOSTART,
-            to_wide("Start with Windows").as_ptr(),
-        );
-
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_QUIT,
-            to_wide("Quit Gauss Helper").as_ptr(),
-        );
-
-        let mut pt = Point { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        TrackPopupMenuEx(
-            menu,
-            TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            hwnd,
-            std::ptr::null_mut(),
-        );
-        PostMessageW(hwnd, 0, 0, 0);
-        DestroyMenu(menu);
-    }
-
     unsafe extern "system" fn tray_wnd_proc(
         hwnd: *mut c_void,
         msg: u32,
@@ -438,8 +314,9 @@ mod win_tray {
             WM_APP_TRAY => {
                 let ev = (l_param as u32) & 0xffff;
                 if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
-                    show_context_menu(hwnd);
+                    tray_popup::toggle_at_cursor();
                 } else if ev == WM_LBUTTONDBLCLK {
+                    tray_popup::hide();
                     open_web_app();
                 }
                 0
@@ -456,6 +333,7 @@ mod win_tray {
                     let tip = build_tooltip(st);
                     set_tray_icon(hwnd, NIM_MODIFY, &tip);
                 }
+                tray_popup::refresh();
                 0
             }
             WM_COMMAND => {
@@ -476,8 +354,10 @@ mod win_tray {
                         ID_TOGGLE_AUTOSTART => {
                             let next = !get_autostart().enabled;
                             let _ = set_autostart(next);
+                            tray_popup::refresh();
                         }
                         ID_QUIT => {
+                            tray_popup::hide();
                             st.gamepad.stop();
                             st.knob.stop();
                             st.hid.close_all();
@@ -490,6 +370,7 @@ mod win_tray {
                 0
             }
             WM_DESTROY => {
+                tray_popup::hide();
                 remove_tray_icon(hwnd);
                 PostQuitMessage(0);
                 0
@@ -556,9 +437,10 @@ mod win_tray {
             let icon = load_embedded_tray_icon();
             TRAY_ICON_HANDLE.store(icon as u64, Ordering::SeqCst);
 
-            // Install WH_KEYBOARD_LL and OSD toast directly on this GUI message-loop thread
+            // Install WH_KEYBOARD_LL, OSD toast, and custom dark tray popup directly on this GUI message-loop thread
             state.knob.install_on_main_thread(hwnd as usize);
             osd::init_on_main_thread();
+            tray_popup::init_on_main_thread(hwnd as usize);
 
             let tip = build_tooltip(&state);
             set_tray_icon(hwnd, NIM_ADD, &tip);
