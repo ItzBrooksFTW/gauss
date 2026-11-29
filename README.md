@@ -80,7 +80,7 @@ npm run installer:build  # Compress & bundle both into src-installer/target/rele
 
 ## Support Gauss
 
-If you find Gauss useful and would like to support its development, you can [buy me a coffee on Ko-fi](https://ko-fi.com/itzbrooksftw). Donations are entirely optional.
+If you find Gauss useful and would like to support its development, you can [throw me something on Ko-fi](https://ko-fi.com/itzbrooksftw). Donations are entirely optional.
 
 ---
 
