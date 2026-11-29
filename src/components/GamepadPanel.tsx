@@ -440,20 +440,44 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     void probeDriver();
   }, [hasNative]);
 
-  // Poll live Xbox preview at ~30 Hz while Gamepad tab is visible (0% CPU when closed/in tray)
+  // Poll live Xbox preview at ~30 Hz only while Gamepad Mode is enabled & tab is visible
   useEffect(() => {
     if (!hasNative) return;
     let active = true;
-    const id = window.setInterval(() => {
+    const syncOnce = () => {
       void gamepadGetPreview().then((st) => {
-        if (active && st) setPreview(st);
+        if (!active || !st) return;
+        setPreview((prev) =>
+          prev.active === st.active &&
+          prev.driverInstalled === st.driverInstalled &&
+          prev.error === st.error &&
+          prev.lx === st.lx &&
+          prev.ly === st.ly &&
+          prev.rx === st.rx &&
+          prev.ry === st.ry &&
+          prev.lt === st.lt &&
+          prev.rt === st.rt &&
+          prev.buttons === st.buttons
+            ? prev
+            : st
+        );
       });
+    };
+    syncOnce();
+    if (!config.enabled) {
+      return () => {
+        active = false;
+      };
+    }
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      syncOnce();
     }, 33);
     return () => {
       active = false;
       window.clearInterval(id);
     };
-  }, [hasNative]);
+  }, [hasNative, config.enabled]);
 
   // Track press-order sequence for local Demo Mode / Web preview Snappy Joystick + SOCD
   const localSeqRef = useRef<{ counter: number; seq: Record<number, number> }>({

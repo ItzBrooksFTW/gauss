@@ -919,7 +919,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   }}
                   className={`group absolute flex ${
                     isPaintingNow ? 'cursor-crosshair' : 'cursor-pointer'
-                  } flex-col justify-between overflow-hidden px-1.5 py-1.5 text-left transition-all duration-100 active:translate-y-[1.5px] active:scale-[0.985] ${
+                  } flex-col justify-between overflow-hidden px-1.5 py-1.5 text-left transition-[background-color,border-color,transform,opacity] duration-100 active:translate-y-[1.5px] active:scale-[0.985] ${
                     k.isIsoEnter
                       ? `bg-transparent border-0 ${isFnTab && !fnAssigned && !isSelected ? 'opacity-60 hover:opacity-100' : ''}`
                       : `rounded-[8px] border ${stateClasses}`

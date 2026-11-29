@@ -101,10 +101,11 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     );
   }, [adc]);
 
-  // Rolling oscilloscope waveform at ~25 FPS while stream is on
+  // Rolling oscilloscope waveform at ~25 FPS while stream is on and window is visible
   useEffect(() => {
     if (!streamEnabled) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       setWave((prev) => [...prev.slice(1), travelRef.current]);
     }, 40);
     return () => window.clearInterval(id);
