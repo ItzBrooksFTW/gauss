@@ -78,6 +78,12 @@ npm run installer:build  # Compress & bundle both into src-installer/target/rele
 
 ---
 
+## Support Gauss
+
+If you find Gauss useful and would like to support its development, you can [buy me a coffee on Ko-fi](https://ko-fi.com/itzbrooksftw). Donations are entirely optional.
+
+---
+
 ## License
 
 Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
