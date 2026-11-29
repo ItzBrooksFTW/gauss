@@ -374,6 +374,12 @@ export default function App() {
       setPerKeyUndoStack([]);
       setPerKeyRedoStack([]);
       setMacroSlots({});
+      try {
+        await transport.setLiveTravelStream(true);
+        setStreamEnabled(true);
+      } catch {
+        setStreamEnabled(false);
+      }
       flashStatus(
         transport.isSimulator
           ? 'Demo Mode active — all controls & live travel ready'
@@ -417,6 +423,12 @@ export default function App() {
       setPerKeyUndoStack([]);
       setPerKeyRedoStack([]);
       setMacroSlots({});
+      try {
+        await transport.setLiveTravelStream(true);
+        setStreamEnabled(true);
+      } catch {
+        setStreamEnabled(false);
+      }
       flashStatus('Synced settings from keyboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -547,6 +559,12 @@ export default function App() {
       setPerKeyUndoStack([]);
       setPerKeyRedoStack([]);
       setMacroSlots({});
+      try {
+        await transport.setLiveTravelStream(true);
+        setStreamEnabled(true);
+      } catch {
+        setStreamEnabled(false);
+      }
       flashStatus(`Switched to Profile ${profile + 1}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
