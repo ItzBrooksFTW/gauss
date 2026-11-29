@@ -144,7 +144,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   }
 
   return (
-    <div className="grid gap-3 lg:grid-cols-[235px_1fr]">
+    <div className="grid gap-3 lg:grid-cols-[268px_1fr]">
       {/* Left: Animated Switch Cross-Section SVG */}
       <SwitchVisualizer
         keyLabel={selectedList.length === 1 ? primaryLabel : `${selectedList.length} Keys`}
