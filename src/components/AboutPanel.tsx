@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { POLLING_RATES } from '../data/ukIsoLayout';
+import { isTauriDesktop } from '../protocol/desktopHid';
 import type { KeyboardSnapshot } from '../protocol/types';
 
 declare const __APP_VERSION__: string;
@@ -65,18 +66,19 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   const [copied, setCopied] = useState(false);
 
   const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.1.0';
+  const isDesktop = isTauriDesktop();
   const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
 
   const handleCopyInfo = async () => {
     const lines = [
-      `Gauss v${appVersion}`,
+      `Gauss v${appVersion} (${isDesktop ? 'Desktop' : 'Web'})`,
       `Device: ${snapshot.info.productName} (ID ${snapshot.info.deviceId})`,
-      `Connection: ${isSimulator ? 'Demo Mode' : 'WebHID Direct'}`,
+      `Connection: ${isSimulator ? 'Demo Mode' : isDesktop ? 'Native HID (Desktop)' : 'WebHID Direct'}`,
       `Firmware: ${snapshot.info.firmwareVersion}`,
       `Profile: P${snapshot.settings.profile + 1} | OS Mode: ${snapshot.settings.osMode.toUpperCase()}`,
       `Polling Rate: ${pollDef ? `${pollDef.label} (${pollDef.ms})` : 'Unknown'}`,
       `Keyboard Layout: ${osLayoutLabel}`,
-      `Browser: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
+      `Runtime: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -156,7 +158,11 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                       isSimulator ? 'bg-sky-400' : 'bg-emerald-400'
                     }`}
                   />
-                  {isSimulator ? 'Demo Simulator' : 'WebHID Direct'}
+                  {isSimulator
+                    ? 'Demo Simulator'
+                    : isDesktop
+                      ? 'Native HID (Desktop)'
+                      : 'WebHID Direct'}
                 </span>
               </dd>
             </div>
@@ -204,14 +210,18 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
-              <dt className="text-zinc-500">WebHID API</dt>
+              <dt className="text-zinc-500">HID Transport</dt>
               <dd
                 className={`inline-flex items-center gap-1 font-semibold ${
-                  webHidSupported ? 'text-emerald-300' : 'text-amber-300'
+                  isDesktop || webHidSupported ? 'text-emerald-300' : 'text-amber-300'
                 }`}
               >
                 <CheckCircle2 className="h-3 w-3" />
-                {webHidSupported ? 'Supported' : 'Unavailable (Demo Only)'}
+                {isDesktop
+                  ? 'Native Windows HID'
+                  : webHidSupported
+                    ? 'WebHID Supported'
+                    : 'Unavailable (Demo Only)'}
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2">

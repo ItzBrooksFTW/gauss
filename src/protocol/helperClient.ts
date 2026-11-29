@@ -1,0 +1,300 @@
+import type { HidLink, HidTransactRequest } from './desktopHid';
+
+export const HELPER_BASE = 'http://127.0.0.1:47629';
+
+export interface HelperHealth {
+  ok: boolean;
+  name: string;
+  version: string;
+  hidOpen: boolean;
+  gamepadEnabled: boolean;
+  knobFilterEnabled: boolean;
+}
+
+type StatusCb = (connected: boolean) => void;
+type EventCb = (payload: unknown) => void;
+
+let helperConnected = false;
+let helperVersion: string | null = null;
+let eventSource: EventSource | null = null;
+let monitorStarted = false;
+
+const statusListeners = new Set<StatusCb>();
+const eventListeners = new Map<string, Set<EventCb>>();
+
+function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function setConnected(next: boolean, version: string | null = null) {
+  const changed = helperConnected !== next || helperVersion !== version;
+  helperConnected = next;
+  helperVersion = next ? version : null;
+
+  if (next) {
+    ensureEventSource();
+  } else {
+    closeEventSource();
+  }
+
+  if (changed) {
+    for (const cb of statusListeners) cb(next);
+  }
+}
+
+function dispatchSse(eventName: string, rawData: string) {
+  const set = eventListeners.get(eventName);
+  if (!set || set.size === 0) return;
+  let parsed: unknown = rawData;
+  try {
+    parsed = JSON.parse(rawData);
+  } catch {
+    // keep raw string
+  }
+  for (const cb of set) cb(parsed);
+}
+
+const SSE_EVENTS = [
+  'hid-input-report',
+  'tray-gamepad-toggle',
+  'tray-knob-filter-changed',
+  'tray-switch-profile',
+  'gamepad-hotkey-pressed',
+];
+
+function ensureEventSource() {
+  if (eventSource || typeof EventSource === 'undefined' || isTauri()) return;
+  try {
+    const es = new EventSource(`${HELPER_BASE}/events`);
+    for (const evName of SSE_EVENTS) {
+      es.addEventListener(evName, (ev) => {
+        dispatchSse(evName, (ev as MessageEvent).data);
+      });
+    }
+    es.onerror = () => {
+      // Re-verify health if stream drops (helper may have exited)
+      void probeHelper(600);
+    };
+    eventSource = es;
+  } catch {
+    eventSource = null;
+  }
+}
+
+function closeEventSource() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+}
+
+export function isHelperConnected(): boolean {
+  return !isTauri() && helperConnected;
+}
+
+export function getHelperVersion(): string | null {
+  return helperConnected ? helperVersion : null;
+}
+
+export function subscribeHelperStatus(cb: StatusCb): () => void {
+  statusListeners.add(cb);
+  return () => statusListeners.delete(cb);
+}
+
+export function onHelperEvent<T = unknown>(eventName: string, cb: (payload: T) => void): () => void {
+  let set = eventListeners.get(eventName);
+  if (!set) {
+    set = new Set();
+    eventListeners.set(eventName, set);
+  }
+  const wrapped = cb as EventCb;
+  set.add(wrapped);
+  if (helperConnected) ensureEventSource();
+  return () => {
+    set?.delete(wrapped);
+  };
+}
+
+export async function probeHelper(timeoutMs = 700): Promise<boolean> {
+  if (isTauri() || typeof fetch === 'undefined') return false;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${HELPER_BASE}/api/health`, {
+      method: 'GET',
+      signal: ctrl.signal,
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      setConnected(false);
+      return false;
+    }
+    const data = (await res.json()) as Partial<HelperHealth>;
+    if (data?.ok && data.name === 'gauss-helper') {
+      setConnected(true, data.version ?? '0.1.0');
+      return true;
+    }
+    setConnected(false);
+    return false;
+  } catch {
+    setConnected(false);
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function startHelperMonitor(): void {
+  if (monitorStarted || isTauri() || typeof window === 'undefined') return;
+  monitorStarted = true;
+  void probeHelper(700);
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void probeHelper(700);
+    }
+  }, 4500);
+  window.addEventListener('focus', () => {
+    void probeHelper(700);
+  });
+}
+
+export async function helperGet<T>(path: string): Promise<T> {
+  const res = await fetch(`${HELPER_BASE}${path}`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(json?.error || `Gauss Helper error (${res.status})`);
+  }
+  return json;
+}
+
+export async function helperPost<T = { ok: boolean }>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${HELPER_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body !== undefined ? JSON.stringify(body) : '{}',
+  });
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(json?.error || `Gauss Helper error (${res.status})`);
+  }
+  return json;
+}
+
+interface HelperConnectResult {
+  productName: string;
+  hasTelemetry: boolean;
+}
+
+interface HelperInputReportPayload {
+  reportId: number;
+  data: number[];
+}
+
+export function createHelperHidLink(telemetryReportId: number): HidLink {
+  let opened = false;
+  let productName = '';
+  let hasTelemetry = false;
+  let unsub: (() => void) | null = null;
+
+  return {
+    get isOpen() {
+      return opened && helperConnected;
+    },
+    get productName() {
+      return productName;
+    },
+    get hasTelemetry() {
+      return hasTelemetry;
+    },
+
+    async open(onReport5) {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      ensureEventSource();
+      unsub = onHelperEvent<HelperInputReportPayload>('hid-input-report', (payload) => {
+        if (!payload || payload.reportId !== telemetryReportId) return;
+        onReport5(new Uint8Array(payload.data));
+      });
+
+      try {
+        const res = await helperPost<HelperConnectResult>('/api/hid/connect');
+        productName = res.productName ?? '';
+        hasTelemetry = !!res.hasTelemetry;
+        opened = true;
+      } catch (err) {
+        if (unsub) {
+          unsub();
+          unsub = null;
+        }
+        opened = false;
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    },
+
+    async ensureTelemetry() {
+      // Telemetry interface is opened automatically by Gauss Helper
+    },
+
+    async sendFeatureReport(reportId, data) {
+      await helperPost('/api/hid/send', {
+        reportId,
+        data: Array.from(data),
+      });
+    },
+
+    async receiveFeatureReport(reportId) {
+      const res = await helperPost<{ data: number[] }>('/api/hid/get', { reportId });
+      return new Uint8Array(res.data);
+    },
+
+    async transactFeatureReport(reportId, data, waitMs, expectEchoCmd) {
+      const res = await helperPost<{ data: number[] }>('/api/hid/transact', {
+        reportId,
+        data: Array.from(data),
+        waitMs,
+        expectEchoCmd: expectEchoCmd ?? null,
+      });
+      return new Uint8Array(res.data);
+    },
+
+    async transactFeatureBatch(reportId, requests: HidTransactRequest[]) {
+      const res = await helperPost<{ responses: number[][] }>('/api/hid/transact-batch', {
+        reportId,
+        requests: requests.map((r) => ({
+          data: Array.from(r.data),
+          waitMs: r.waitMs,
+          expectEchoCmd: r.expectEchoCmd ?? null,
+        })),
+      });
+      return res.responses.map((b) => new Uint8Array(b));
+    },
+
+    async sendFeatureBatch(reportId, packets, interDelayMs, finalDelayMs) {
+      await helperPost('/api/hid/send-batch', {
+        reportId,
+        packets: packets.map((p) => Array.from(p)),
+        interDelayMs,
+        finalDelayMs,
+      });
+    },
+
+    async close() {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      opened = false;
+      hasTelemetry = false;
+      try {
+        await helperPost('/api/hid/disconnect');
+      } catch {
+        // ignore disconnect errors
+      }
+    },
+  };
+}

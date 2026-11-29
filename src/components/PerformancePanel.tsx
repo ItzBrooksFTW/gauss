@@ -144,7 +144,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[235px_1fr]">
+    <div className="grid gap-3 lg:grid-cols-[235px_1fr]">
       {/* Left: Animated Switch Cross-Section SVG */}
       <SwitchVisualizer
         keyLabel={selectedList.length === 1 ? primaryLabel : `${selectedList.length} Keys`}
@@ -159,9 +159,9 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
       />
 
       {/* Right: Clean Flagship Tuning Controls */}
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* Preset Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017] px-4 py-2.5">
           <div className="text-xs font-semibold text-zinc-200">
             {selectedList.length === 1
               ? `Tuning ${primaryLabel}`
@@ -200,9 +200,9 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         </div>
 
         {/* Actuation + Rapid Trigger Grid */}
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-2">
           {/* Actuation Point Card */}
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-4">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <div className="text-xs font-semibold text-zinc-100">Actuation Point</div>
@@ -297,7 +297,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
           </div>
 
           {/* Rapid Trigger Card */}
-          <div className="rounded-2xl border border-sky-500/25 bg-gradient-to-b from-sky-500/[0.06] to-[#0d1017] p-4">
+          <div className="rounded-2xl border border-sky-500/25 bg-gradient-to-b from-sky-500/[0.06] to-[#0d1017] p-3.5">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Zap className="h-4 w-4 text-sky-400" />
@@ -412,8 +412,8 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         </div>
 
         {/* Deadzones & Switch LUT Row */}
-        <div className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-4">
+        <div className="grid gap-3 md:grid-cols-3">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-medium text-zinc-300">Top Deadzone</span>
               <span className="font-mono font-semibold text-emerald-300">
@@ -432,7 +432,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             />
           </div>
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-4">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-medium text-zinc-300">Bottom Deadzone</span>
               <span className="font-mono font-semibold text-emerald-300">
@@ -451,7 +451,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             />
           </div>
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-4">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-medium text-zinc-300">Switch Profile</span>
             </div>

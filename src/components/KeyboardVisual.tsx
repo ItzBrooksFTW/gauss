@@ -25,9 +25,11 @@ export type StudioTab =
   | 'advanced'
   | 'keymap'
   | 'macros'
+  | 'gamepad'
   | 'lighting'
   | 'diagnostics'
   | 'settings'
+  | 'appSettings'
   | 'about';
 
 interface KeyboardVisualProps {
@@ -36,6 +38,7 @@ interface KeyboardVisualProps {
   keys: Record<number, KeyHallConfig>;
   keymap: Record<number, number>;
   actionSlots?: Record<0 | 1 | 2 | 3, Record<number, number>>;
+  gamepadBadges?: Record<number, { short: string; analog: boolean }>;
   rgb: RgbSettings;
   perKeyRgb: Record<number, RgbColor>;
   paintBrushActive: boolean;
@@ -134,6 +137,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   keys,
   keymap,
   actionSlots,
+  gamepadBadges,
   rgb,
   perKeyRgb,
   paintBrushActive,
@@ -149,6 +153,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   physicalLayout,
 }) => {
   const boardKeys = getBoardKeys(physicalLayout);
+  const trayHostRef = useRef<HTMLDivElement | null>(null);
+  const [boardScale, setBoardScale] = useState(1);
   const [hoveredKeyIdx, setHoveredKeyIdx] = useState<number | null>(null);
   const [hoveredKnobPart, setHoveredKnobPart] = useState<90 | 91 | 92 | null>(null);
   const dragModeRef = useRef<'add' | 'remove' | 'paint' | null>(null);
@@ -228,6 +234,31 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
   const boardW = 16.3 * UNIT_PX;
   const boardH = 6.25 * UNIT_PX;
+  const trayW = boardW + 28;
+  const trayH = boardH + 28;
+
+  useEffect(() => {
+    const el = trayHostRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const w = el.clientWidth;
+      if (w > 0) {
+        const widthScale = w / trayW;
+        // Gently cap height relative to viewport so the keyboard + Performance panel fit without scrolling
+        const maxTrayH = Math.max(255, Math.min(trayH, window.innerHeight * 0.425));
+        const heightScale = maxTrayH / trayH;
+        setBoardScale(Math.min(1, Math.max(0.45, Math.min(widthScale, heightScale))));
+      }
+    };
+    updateScale();
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(el);
+    window.addEventListener('resize', updateScale);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateScale);
+    };
+  }, [trayW, trayH]);
 
   const globalRgbColor =
     rgb.mode === 0
@@ -265,9 +296,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   };
 
   return (
-    <div className="chassis-frame rounded-2xl border border-zinc-800/90 p-4 select-none">
+    <div className="chassis-frame rounded-2xl border border-zinc-800/90 p-3 select-none">
       {/* Top Quick Selection & Legend Strip */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="mr-1 font-semibold text-zinc-400">
             Selected: <span className="font-mono text-amber-400">{selectedKeys.size}</span>
@@ -325,6 +356,15 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-teal-400" /> Macro Assigned
             </span>
+          ) : activeTab === 'gamepad' ? (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-teal-400" /> Analog Axis / Trigger
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-sky-400" /> Digital Button
+              </span>
+            </>
           ) : (
             <>
               <span className="inline-flex items-center gap-1">
@@ -347,16 +387,28 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
         </div>
       </div>
 
-      {/* Sculpted Keywell Tray */}
-      <div className="overflow-x-auto pb-1">
+      {/* Sculpted Keywell Tray (auto-scales proportionally to fit window width with zero horizontal scroll) */}
+      <div ref={trayHostRef} className="w-full overflow-visible">
         <div
-          className="keywell-tray relative mx-auto rounded-xl border border-zinc-800/80 p-3.5"
-          style={{ width: boardW + 28, height: boardH + 28 }}
-          onPointerLeave={() => {
-            setHoveredKeyIdx(null);
-            setHoveredKnobPart(null);
+          className="relative mx-auto"
+          style={{
+            width: Math.round(trayW * boardScale),
+            height: Math.round(trayH * boardScale),
           }}
         >
+          <div
+            className="keywell-tray relative rounded-xl border border-zinc-800/80 p-3.5"
+            style={{
+              width: trayW,
+              height: trayH,
+              transform: boardScale < 0.999 ? `scale(${boardScale})` : undefined,
+              transformOrigin: 'top left',
+            }}
+            onPointerLeave={() => {
+              setHoveredKeyIdx(null);
+              setHoveredKnobPart(null);
+            }}
+          >
           <div className="relative" style={{ width: boardW, height: boardH }}>
             {/* Minimalist Matte Anodized Rotary Knob — flush 1u grid footprint (↺ k90 / ⏺ k92 / ↻ k91) */}
             {(() => {
@@ -731,8 +783,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     : globalRgbColor
                   : null;
 
+              const gpBadge = activeTab === 'gamepad' ? gamepadBadges?.[k.keyIdx] : undefined;
+
               let bottomReadout = '';
-              if (activeTab === 'diagnostics') {
+              if (activeTab === 'gamepad') {
+                bottomReadout = gpBadge ? gpBadge.short : '';
+              } else if (activeTab === 'diagnostics') {
                 bottomReadout =
                   travel > 0
                     ? `${unitsToMm(travel).toFixed(2)}`
@@ -763,7 +819,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
               const stateClasses = isSelected
                 ? 'keycap-selected border-amber-400/90 bg-gradient-to-b from-amber-500/20 to-amber-950/35'
-                : isFnTab
+                : gpBadge
+                  ? gpBadge.analog
+                    ? 'keycap-surface border-teal-400/65 bg-gradient-to-b from-teal-950/55 to-[#0d1519] hover:border-teal-300'
+                    : 'keycap-surface border-sky-400/60 bg-gradient-to-b from-sky-950/55 to-[#0d141c] hover:border-sky-300'
+                  : isFnTab
                   ? fnStyle
                     ? fnStyle.capClasses
                     : 'keycap-surface border-zinc-800/60 bg-gradient-to-b from-[#12141a] to-[#0d0f14] opacity-55 hover:opacity-100 hover:border-zinc-600'
@@ -983,7 +1043,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       className={`inline-flex items-center gap-0.5 font-mono text-[8.5px] tabular-nums tracking-tighter leading-[1.3] ${
                         activeTab === 'performance' ? 'shrink-0' : 'truncate'
                       } ${
-                        activeTab === 'diagnostics' && travel > 20
+                        activeTab === 'gamepad' && gpBadge
+                          ? gpBadge.analog
+                            ? 'font-bold text-teal-300'
+                            : 'font-bold text-sky-300'
+                          : activeTab === 'diagnostics' && travel > 20
                           ? 'font-semibold text-sky-300'
                           : cfg?.mode === 7 && activeTab === 'advanced'
                             ? 'font-semibold text-emerald-300'
@@ -1264,6 +1328,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               );
             })()}
           </div>
+        </div>
         </div>
       </div>
     </div>

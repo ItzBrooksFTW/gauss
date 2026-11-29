@@ -4,6 +4,8 @@ node_modules/
 # Production build & TypeScript incremental cache
 dist/
 *.tsbuildinfo
+src-tauri/target/
+src-helper/target/
 
 # Logs
 npm-debug.log*

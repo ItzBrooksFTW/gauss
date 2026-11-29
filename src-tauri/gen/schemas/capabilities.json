@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capability for Gauss main window","local":true,"windows":["main","tray-menu","osd-toast"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-close","core:window:allow-hide","core:window:allow-is-maximized"]}}

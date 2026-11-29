@@ -14,6 +14,13 @@
     min-height: 100vh;
     color: #f4f4f5;
   }
+
+  html.tray-popup,
+  html.tray-popup body {
+    background: transparent !important;
+    min-height: 0;
+    overflow: hidden;
+  }
 }
 
 /* Sculpted anodized keyboard chassis */
@@ -306,4 +313,11 @@ input[type='number'].no-spinner {
   .keycap-selected {
     animation: none !important;
   }
+}
+
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation: none !important;
+  transition-duration: 0.01ms !important;
 }

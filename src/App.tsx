@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Gamepad2,
   Info,
   Keyboard,
   Layers,
@@ -14,20 +15,61 @@ import {
   RefreshCw,
   Settings,
   Sliders,
+  SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
 import { AboutPanel, GaussMark } from './components/AboutPanel';
 import { AdvancedKeysPanel } from './components/AdvancedKeysPanel';
+import { AppSettingsPanel } from './components/AppSettingsPanel';
+import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel';
+import {
+  GAMEPAD_TARGET_BY_ID,
+  GamepadPanel,
+  buildGamepadPreset,
+} from './components/GamepadPanel';
 import { KeyboardVisual, type StudioTab } from './components/KeyboardVisual';
 import { KeymapPanel, LightingPanel } from './components/LightingAndKeymapPanel';
 import { MacroPanel } from './components/MacroPanel';
 import { PerformancePanel } from './components/PerformancePanel';
 import { ProtocolDrawer } from './components/ProtocolDrawer';
 import { SettingsPanel } from './components/SettingsPanel';
-import { KEY_BY_IDX, KNOB_BY_IDX, POLLING_RATES, RGB_EFFECTS } from './data/ukIsoLayout';
+import {
+  KEY_BY_IDX,
+  KNOB_BY_IDX,
+  POLLING_RATES,
+  RGB_EFFECTS,
+  formatAkkoKeycode,
+} from './data/ukIsoLayout';
 import { useOsKeyboardLayout } from './hooks/useOsKeyboardLayout';
 import { AkkoV509Transport } from './protocol/akkoV509';
+import {
+  LEGACY_KNOB_PROXY_CCW,
+  LEGACY_KNOB_PROXY_CW,
+  akkoCodeToWinVk,
+  gamepadConfigure,
+  gamepadPlayChime,
+  gamepadSetHotkey,
+  hideToTray,
+  isHelperConnected,
+  isTauriDesktop,
+  listenGamepadHotkeyPressed,
+  listenTrayGamepadToggle,
+  listenTrayKnobFilterToggle,
+  listenTrayProfileSwitch,
+  probeDesktopKeyboard,
+  quitDesktopApp,
+  setKnobFilter,
+  setMinimizeToTray,
+  showOsdToast,
+  startHelperMonitor,
+  subscribeHelperStatus,
+  syncHelperPrefs,
+  syncTrayState,
+  updateTrayTooltip,
+  type GamepadConfig,
+  type GamepadHotkey,
+} from './protocol/desktopHid';
 import { makeMacroKeycode } from './protocol/macroCodec';
 import { MockAkkoTransport } from './protocol/mockDevice';
 import type {
@@ -73,6 +115,134 @@ export default function App() {
   const [perKeyUndoStack, setPerKeyUndoStack] = useState<Record<number, RgbColor>[]>([]);
   const [perKeyRedoStack, setPerKeyRedoStack] = useState<Record<number, RgbColor>[]>([]);
   const [macroSlots, setMacroSlots] = useState<Record<number, MacroSlot>>({});
+  const [minimizeToTray, setMinimizeToTrayState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gauss-minimize-to-tray');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [autoConnect, setAutoConnectState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gauss-auto-connect');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [reduceMotion, setReduceMotionState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gauss-reduce-motion') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [knobFilterEnabled, setKnobFilterEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gauss-knob-filter') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [knobFilterWindowMs, setKnobFilterWindowMsState] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('gauss-knob-filter-ms-v2'));
+      return Number.isFinite(saved) && (saved === 0 || (saved >= 80 && saved <= 5000)) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const legacyKnobRestoreRef = useRef(false);
+
+  const [gamepadPresetName, setGamepadPresetName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('gauss-gamepad-preset') || 'Analog Movement';
+    } catch {
+      return 'Analog Movement';
+    }
+  });
+  const [gamepadConfig, setGamepadConfigState] = useState<GamepadConfig>(() => {
+    const def = buildGamepadPreset('movement');
+    try {
+      const raw = localStorage.getItem('gauss-gamepad-config');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<GamepadConfig>;
+        return {
+          enabled: false, // Always start OFF on boot so typing Windows PIN/passwords is never suppressed
+          suppressKeys: parsed.suppressKeys ?? true,
+          deadzoneMm: typeof parsed.deadzoneMm === 'number' ? parsed.deadzoneMm : 0.15,
+          maxTravelMm: typeof parsed.maxTravelMm === 'number' ? parsed.maxTravelMm : 3.3,
+          buttonThresholdMm:
+            typeof parsed.buttonThresholdMm === 'number' ? parsed.buttonThresholdMm : 1.2,
+          curveGamma: typeof parsed.curveGamma === 'number' ? parsed.curveGamma : def.curveGamma,
+          circularClamp: parsed.circularClamp ?? true,
+          stickSocdMode:
+            parsed.stickSocdMode === 'snappy' || parsed.stickSocdMode === 'lastInput'
+              ? parsed.stickSocdMode
+              : 'classic',
+          bindings: Array.isArray(parsed.bindings) ? parsed.bindings : def.bindings,
+        };
+      }
+    } catch {
+      // ignore malformed saved config
+    }
+    return {
+      enabled: false,
+      suppressKeys: true,
+      deadzoneMm: 0.15,
+      maxTravelMm: 3.3,
+      buttonThresholdMm: 1.2,
+      curveGamma: def.curveGamma,
+      circularClamp: true,
+      stickSocdMode: 'classic',
+      bindings: def.bindings,
+    };
+  });
+  const gamepadConfigRef = useRef(gamepadConfig);
+  gamepadConfigRef.current = gamepadConfig;
+
+  const [gamepadHotkey, setGamepadHotkeyState] = useState<GamepadHotkey | null>(() => {
+    try {
+      const raw = localStorage.getItem('gauss-gamepad-hotkey');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<GamepadHotkey>;
+        if (typeof parsed.vk === 'number' && parsed.vk > 0 && typeof parsed.label === 'string') {
+          return { vk: parsed.vk, mods: Number(parsed.mods) || 0, label: parsed.label };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [gamepadOsdEnabled, setGamepadOsdEnabledState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gauss-gamepad-osd');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const gamepadOsdRef = useRef(gamepadOsdEnabled);
+  gamepadOsdRef.current = gamepadOsdEnabled;
+  const gamepadPresetRef = useRef(gamepadPresetName);
+  gamepadPresetRef.current = gamepadPresetName;
+
+  const [gamepadChimeEnabled, setGamepadChimeEnabledState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gauss-gamepad-chime');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const gamepadChimeRef = useRef(gamepadChimeEnabled);
+  gamepadChimeRef.current = gamepadChimeEnabled;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('reduce-motion', reduceMotion);
+  }, [reduceMotion]);
 
   const flashStatus = useCallback((msg: string) => {
     setStatusMsg(msg);
@@ -203,6 +373,11 @@ export default function App() {
   const handleDisconnect = async () => {
     setBusyTask('Disconnecting…');
     try {
+      if (gamepadConfigRef.current.enabled) {
+        const off = { ...gamepadConfigRef.current, enabled: false };
+        setGamepadConfigState(off);
+        void gamepadConfigure(off).catch(() => {});
+      }
       await stopLiveTimers();
       await transportRef.current?.disconnect();
       transportRef.current = null;
@@ -774,15 +949,17 @@ export default function App() {
     if (!transportRef.current) return;
     const next = !streamEnabled;
     try {
-      await transportRef.current.setLiveTravelStream(next, (ev) => {
+      // Keep CMD 0x1B active if Gamepad Mode is still running in the background
+      const keepHwStream = next || gamepadConfigRef.current.enabled;
+      await transportRef.current.setLiveTravelStream(keepHwStream, (ev) => {
         setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
-        if (ev.travelUnits > 20) {
+        if (next && ev.travelUnits > 20) {
           travelSeqRef.current += 1;
           setLastTravelEvent({ keyIdx: ev.keyIdx, seq: travelSeqRef.current, ts: performance.now() });
         }
       });
       setStreamEnabled(next);
-      if (!next) {
+      if (!next && !gamepadConfigRef.current.enabled) {
         setLiveTravel({});
         setLastTravelEvent(null);
       }
@@ -851,37 +1028,476 @@ export default function App() {
     }
   };
 
+  const isDesktop = isTauriDesktop();
+  const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
+  useEffect(() => {
+    if (isDesktop) return;
+    startHelperMonitor();
+    return subscribeHelperStatus(setHelperConnected);
+  }, [isDesktop]);
+  const hasNative = isDesktop || helperConnected;
+
   const webHidSupported = typeof navigator !== 'undefined' && 'hid' in navigator;
+  const hidSupported = hasNative || webHidSupported;
+  const autoConnectAttemptedRef = useRef(false);
+  const switchProfileRef = useRef(handleSwitchProfile);
+  switchProfileRef.current = handleSwitchProfile;
+
+  // Sync minimize-to-tray preference with native Tauri tray state
+  useEffect(() => {
+    if (!isDesktop) return;
+    void setMinimizeToTray(minimizeToTray);
+  }, [isDesktop, minimizeToTray]);
+
+  // Sync rotary knob 2:1 click filter with native main-thread WH_KEYBOARD_LL hook (Desktop or Gauss Helper)
+  const knobCcwCode = snapshot?.keymaps.base?.[90] ?? 0x00ea0003; // default Vol -
+  const knobCwCode = snapshot?.keymaps.base?.[91] ?? 0x00e90003;  // default Vol +
+
+  useEffect(() => {
+    if (!hasNative) return;
+    const ccw = akkoCodeToWinVk(knobCcwCode);
+    const cw = akkoCodeToWinVk(knobCwCode);
+    const vks = [ccw.vk, cw.vk].filter((v): v is number => v !== null);
+    const effectiveVks = vks.length > 0 ? vks : [0xae, 0xaf];
+    void setKnobFilter(knobFilterEnabled, effectiveVks, knobFilterWindowMs).catch((err) =>
+      setError(err instanceof Error ? err.message : String(err))
+    );
+  }, [hasNative, knobFilterEnabled, knobFilterWindowMs, knobCcwCode, knobCwCode]);
+
+  // One-time cleanup: if a previous test build left F23/F24 on the knob, automatically restore Vol-/Vol+
+  useEffect(() => {
+    if (!hasNative || !snapshot || legacyKnobRestoreRef.current) return;
+    const tr = transportRef.current;
+    if (!tr?.isConnected || tr.isSimulator) return;
+    const ccw = snapshot.keymaps.base?.[90];
+    const cw = snapshot.keymaps.base?.[91];
+    if (ccw === LEGACY_KNOB_PROXY_CCW && cw === LEGACY_KNOB_PROXY_CW) {
+      legacyKnobRestoreRef.current = true;
+      let restoreCcw = 0x00ea0003;
+      let restoreCw = 0x00e90003;
+      try {
+        const savedCcw = Number(localStorage.getItem('gauss-knob-proxy-ccw'));
+        const savedCw = Number(localStorage.getItem('gauss-knob-proxy-cw'));
+        if (Number.isFinite(savedCcw) && savedCcw > 0) restoreCcw = savedCcw >>> 0;
+        if (Number.isFinite(savedCw) && savedCw > 0) restoreCw = savedCw >>> 0;
+      } catch {
+        // ignore
+      }
+      void (async () => {
+        try {
+          const { profile, osMode } = snapshot.settings;
+          const base = snapshot.keymaps.base ?? {};
+          await tr.writeKeymapEntry(profile, osMode, 'base', 90, restoreCcw, base);
+          await tr.writeKeymapEntry(profile, osMode, 'base', 91, restoreCw, base);
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  keymaps: {
+                    ...prev.keymaps,
+                    base: { ...prev.keymaps.base, 90: restoreCcw, 91: restoreCw },
+                  },
+                  actionSlots: {
+                    ...prev.actionSlots,
+                    0: { ...prev.actionSlots[0], 90: restoreCcw, 91: restoreCw },
+                  },
+                }
+              : prev
+          );
+          flashStatus('Restored knob binding back to Vol - / Vol +');
+        } catch {
+          // ignore
+        } finally {
+          legacyKnobRestoreRef.current = false;
+        }
+      })();
+    }
+  }, [hasNative, snapshot?.settings.profile, snapshot?.keymaps.base?.[90], snapshot?.keymaps.base?.[91], flashStatus]);
+
+  // Listen for Knob Filter toggle clicks from the Windows system tray menu (Desktop or Gauss Helper)
+  useEffect(() => {
+    if (!hasNative) return;
+    let unlisten: (() => void) | null = null;
+    void listenTrayKnobFilterToggle((enabled) => {
+      setKnobFilterEnabledState(enabled);
+      try {
+        localStorage.setItem('gauss-knob-filter', String(enabled));
+      } catch {
+        // ignore
+      }
+      flashStatus(enabled ? 'Knob 2:1 filter enabled' : 'Knob 2:1 filter disabled');
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [hasNative, flashStatus]);
+
+  const handleChangeKnobFilter = (enabled: boolean, windowMs: number) => {
+    const prevEnabled = knobFilterEnabled;
+    setKnobFilterEnabledState(enabled);
+    setKnobFilterWindowMsState(windowMs);
+    try {
+      localStorage.setItem('gauss-knob-filter', String(enabled));
+      localStorage.setItem('gauss-knob-filter-ms-v2', String(windowMs));
+    } catch {
+      // ignore
+    }
+    if (enabled !== prevEnabled) {
+      flashStatus(enabled ? 'Knob 2:1 click filter enabled' : 'Knob 2:1 click filter disabled');
+    }
+  };
+
+  // Listen for Quick Profile Switch clicks from the Windows system tray menu (Desktop or Gauss Helper)
+  useEffect(() => {
+    if (!hasNative) return;
+    let unlisten: (() => void) | null = null;
+    void listenTrayProfileSwitch((profileIdx) => {
+      if (transportRef.current?.isConnected && !busyRef.current) {
+        void switchProfileRef.current(profileIdx);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [hasNative]);
+
+  const handleChangeGamepadConfig = useCallback(
+    (next: GamepadConfig, presetLabel?: string) => {
+      const prevEnabled = gamepadConfigRef.current.enabled;
+      const toggled = next.enabled !== prevEnabled;
+
+      if (presetLabel) {
+        setGamepadPresetName(presetLabel);
+        try {
+          localStorage.setItem('gauss-gamepad-preset', presetLabel);
+        } catch {
+          // ignore
+        }
+      }
+
+      // Persist everything except `enabled` so next PC boot never blocks typing
+      try {
+        localStorage.setItem(
+          'gauss-gamepad-config',
+          JSON.stringify({ ...next, enabled: false })
+        );
+      } catch {
+        // ignore
+      }
+
+      if (!hasNative) {
+        setGamepadConfigState(next);
+        return;
+      }
+
+      setGamepadConfigState(next);
+      void (async () => {
+        try {
+          await gamepadConfigure(next);
+          if (presetLabel) {
+            void syncHelperPrefs({ presetName: presetLabel });
+          }
+          if (toggled) {
+            const tr = transportRef.current;
+            if (next.enabled) {
+              if (tr?.isConnected && !streamEnabled) {
+                await tr.setLiveTravelStream(true, (ev) => {
+                  setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
+                });
+              }
+              if (gamepadOsdRef.current) {
+                void showOsdToast(
+                  'Gamepad Mode',
+                  `${presetLabel ?? gamepadPresetRef.current} · Xbox 360`,
+                  true
+                );
+              }
+              if (gamepadChimeRef.current) void gamepadPlayChime(true);
+              flashStatus('Analog Gamepad Mode enabled (Virtual Xbox 360 active)');
+            } else {
+              if (tr?.isConnected && !streamEnabled) {
+                await tr.setLiveTravelStream(false);
+              }
+              if (gamepadOsdRef.current) {
+                void showOsdToast('Gamepad Mode', 'Controller disconnected', false);
+              }
+              if (gamepadChimeRef.current) void gamepadPlayChime(false);
+              flashStatus('Analog Gamepad Mode disabled');
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setError(msg);
+          if (next.enabled) {
+            setGamepadConfigState((prev) => ({ ...prev, enabled: false }));
+          }
+        }
+      })();
+    },
+    [hasNative, streamEnabled, flashStatus]
+  );
+
+  // Sync global Gamepad toggle hotkey & saved Gamepad config to native hook / Gauss Helper
+  useEffect(() => {
+    if (!hasNative) return;
+    void gamepadSetHotkey(
+      gamepadHotkey?.vk ?? 0,
+      gamepadHotkey?.mods ?? 0,
+      gamepadHotkey?.label ?? ''
+    );
+  }, [hasNative, gamepadHotkey]);
+
+  // When Gauss Helper connects from the Web App, push persisted gamepad prefs/bindings so standalone hotkey & tray work identically
+  useEffect(() => {
+    if (!helperConnected) return;
+    void syncHelperPrefs({
+      osdEnabled: gamepadOsdEnabled,
+      chimeEnabled: gamepadChimeEnabled,
+      presetName: gamepadPresetName,
+    });
+    void gamepadConfigure(gamepadConfigRef.current).catch(() => {});
+  }, [helperConnected]);
+
+  // Listen for global Gamepad toggle hotkey presses (Desktop Tauri mode; Helper handles autonomously via tray-gamepad-toggle)
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlisten: (() => void) | null = null;
+    void listenGamepadHotkeyPressed(() => {
+      if (!transportRef.current?.isConnected || transportRef.current.isSimulator) return;
+      handleChangeGamepadConfig({
+        ...gamepadConfigRef.current,
+        enabled: !gamepadConfigRef.current.enabled,
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [isDesktop, handleChangeGamepadConfig]);
+
+  const handleChangeGamepadHotkey = useCallback(
+    (next: GamepadHotkey | null) => {
+      setGamepadHotkeyState(next);
+      try {
+        if (next) {
+          localStorage.setItem('gauss-gamepad-hotkey', JSON.stringify(next));
+        } else {
+          localStorage.removeItem('gauss-gamepad-hotkey');
+        }
+      } catch {
+        // ignore
+      }
+      flashStatus(next ? `Gamepad toggle hotkey set to ${next.label}` : 'Cleared gamepad toggle hotkey');
+    },
+    [flashStatus]
+  );
+
+  const handleChangeGamepadOsd = useCallback((next: boolean) => {
+    setGamepadOsdEnabledState(next);
+    try {
+      localStorage.setItem('gauss-gamepad-osd', String(next));
+    } catch {
+      // ignore
+    }
+    void syncHelperPrefs({ osdEnabled: next });
+    if (next) {
+      void showOsdToast('Gamepad Mode', `${gamepadPresetRef.current} · Popup preview`, true);
+    }
+  }, []);
+
+  const handleChangeGamepadChime = useCallback(
+    (next: boolean) => {
+      setGamepadChimeEnabledState(next);
+      try {
+        localStorage.setItem('gauss-gamepad-chime', String(next));
+      } catch {
+        // ignore
+      }
+      void syncHelperPrefs({ chimeEnabled: next });
+      if (next) void gamepadPlayChime(true);
+    },
+    []
+  );
+
+  // Listen for Gamepad Mode toggle events from the system tray or Gauss Helper autonomous hotkey
+  useEffect(() => {
+    if (!hasNative) return;
+    let unlisten: (() => void) | null = null;
+    void listenTrayGamepadToggle((wantEnabled, alreadyApplied) => {
+      if (alreadyApplied) {
+        setGamepadConfigState((prev) => ({ ...prev, enabled: wantEnabled }));
+        flashStatus(
+          wantEnabled
+            ? 'Analog Gamepad Mode enabled (Virtual Xbox 360 active)'
+            : 'Analog Gamepad Mode disabled'
+        );
+        return;
+      }
+      if (!transportRef.current?.isConnected || transportRef.current.isSimulator) return;
+      handleChangeGamepadConfig({ ...gamepadConfigRef.current, enabled: wantEnabled });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [hasNative, handleChangeGamepadConfig, flashStatus]);
+
+  // Keep the system tray tooltip & custom tray popup synced with live Profile, Polling Rate, Knob Filter & Gamepad Mode
+  const knobActionsLabel = `${formatAkkoKeycode(knobCcwCode, osLayout.layoutMap)} / ${formatAkkoKeycode(knobCwCode, osLayout.layoutMap)}`;
+
+  useEffect(() => {
+    if (!hasNative) return;
+    if (!snapshot) {
+      if (isDesktop) {
+        void updateTrayTooltip('Gauss — Not Connected');
+      }
+      void syncTrayState({
+        connected: false,
+        isSimulator: false,
+        firmware: '',
+        profile: 0,
+        pollingLabel: '8K',
+        knobFilterEnabled,
+        knobActionsLabel,
+        gamepadEnabled: false,
+        gamepadPresetLabel: gamepadPresetName,
+      });
+      return;
+    }
+    const poll = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode)?.short ?? '8K';
+    const isSim = transportRef.current?.isSimulator ?? false;
+    const modeTag = isSim ? 'Demo' : snapshot.info.firmwareVersion;
+    if (isDesktop) {
+      void updateTrayTooltip(`Gauss — P${snapshot.settings.profile + 1} · ${poll} (${modeTag})`);
+    }
+    void syncTrayState({
+      connected: true,
+      isSimulator: isSim,
+      firmware: snapshot.info.firmwareVersion,
+      profile: snapshot.settings.profile,
+      pollingLabel: poll,
+      knobFilterEnabled,
+      knobActionsLabel,
+      gamepadEnabled: gamepadConfig.enabled,
+      gamepadPresetLabel: gamepadPresetName,
+    });
+  }, [
+    hasNative,
+    isDesktop,
+    snapshot?.settings.profile,
+    snapshot?.settings.pollingRateCode,
+    snapshot?.info.firmwareVersion,
+    knobFilterEnabled,
+    knobActionsLabel,
+    gamepadConfig.enabled,
+    gamepadPresetName,
+  ]);
+
+  const handleToggleMinimizeToTray = (next: boolean) => {
+    setMinimizeToTrayState(next);
+    try {
+      localStorage.setItem('gauss-minimize-to-tray', String(next));
+    } catch {
+      // ignore
+    }
+    void setMinimizeToTray(next);
+    flashStatus(next ? 'Close button minimizes to system tray' : 'Close button exits Gauss');
+  };
+
+  const handleToggleAutoConnect = (next: boolean) => {
+    setAutoConnectState(next);
+    try {
+      localStorage.setItem('gauss-auto-connect', String(next));
+    } catch {
+      // ignore
+    }
+    flashStatus(next ? 'Auto-connect on launch enabled' : 'Auto-connect on launch disabled');
+  };
+
+  const handleToggleReduceMotion = (next: boolean) => {
+    setReduceMotionState(next);
+    try {
+      localStorage.setItem('gauss-reduce-motion', String(next));
+    } catch {
+      // ignore
+    }
+    flashStatus(next ? 'Reduced motion enabled' : 'Animations enabled');
+  };
+
+  // On Desktop (Tauri) or Web + Gauss Helper, automatically connect if enabled and the Akko keyboard is plugged in
+  useEffect(() => {
+    if (!hasNative || !autoConnect || autoConnectAttemptedRef.current || snapshot) return;
+    autoConnectAttemptedRef.current = true;
+    void (async () => {
+      const detected = await probeDesktopKeyboard();
+      if (detected && !transportRef.current?.isConnected) {
+        void connectWith(new AkkoV509Transport());
+      }
+    })();
+  }, [hasNative, autoConnect, snapshot]);
+
   const activeKeymap = snapshot?.keymaps[activeLayer] ?? snapshot?.keymaps.base ?? {};
   const effectiveFloorMm = snapshot ? 0.1 + 0.05 * snapshot.settings.stabilizerLevel : 0.1;
+
+  const gamepadBadges = useMemo(() => {
+    const out: Record<number, { short: string; analog: boolean }> = {};
+    for (const b of gamepadConfig.bindings) {
+      const meta = GAMEPAD_TARGET_BY_ID.get(b.target);
+      if (meta) out[b.keyIdx] = { short: meta.short, analog: meta.analog };
+    }
+    return out;
+  }, [gamepadConfig.bindings]);
 
   const navItems: { id: StudioTab; label: string; icon: typeof Sliders }[] = [
     { id: 'performance', label: 'Performance', icon: Sliders },
     { id: 'advanced', label: 'Advanced Keys', icon: Layers },
     { id: 'keymap', label: 'Remap & Layers', icon: Keyboard },
     { id: 'macros', label: 'Macros', icon: ListVideo },
+    { id: 'gamepad', label: 'Gamepad', icon: Gamepad2 },
     { id: 'lighting', label: 'Lighting', icon: Lightbulb },
     { id: 'diagnostics', label: 'Live Telemetry', icon: Activity },
     { id: 'settings', label: 'Keyboard Settings', icon: Settings },
+    { id: 'appSettings', label: 'App Settings', icon: SlidersHorizontal },
     { id: 'about', label: 'About', icon: Info },
   ];
 
   // Landing screen before connecting
   if (!snapshot) {
     return (
-      <div className="mx-auto flex min-h-screen max-w-4xl flex-col items-center justify-center px-4 py-12">
-        <div className="animate-panel-in w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-8 text-center shadow-2xl">
+      <div className="flex h-screen flex-col overflow-hidden">
+        <DesktopTitlebar />
+        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
+          <div className="animate-panel-in w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-8 text-center shadow-2xl">
           <div className="animate-hero-glow mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-500/40 bg-gradient-to-br from-amber-500/20 to-amber-700/5">
             <GaussMark className="h-9 w-9 text-amber-400" />
           </div>
-          <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 font-mono text-[11px] text-zinc-400">
-            8000 Hz Hall Effect · {osLayout.detectedName}
+          <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
+            <span className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 font-mono text-[11px] text-zinc-400">
+              8000 Hz Hall Effect · {osLayout.detectedName}
+            </span>
+            {!isDesktop && helperConnected && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-3 py-1 font-mono text-[11px] font-semibold text-teal-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                Gauss Helper Connected
+              </span>
+            )}
           </div>
           <h1 className="mb-2 text-3xl font-bold tracking-tight text-zinc-100">Gauss</h1>
           <p className="mx-auto mb-7 max-w-lg text-sm text-zinc-400">
-            Open WebHID Hall-effect configurator for the{' '}
+            {isDesktop
+              ? 'Open native desktop'
+              : helperConnected
+                ? 'Fast native HID via Gauss Helper —'
+                : 'Open WebHID'}{' '}
+            Hall-effect configurator for the{' '}
             <strong className="text-zinc-200">Akko MOD007S V3 HE / YOTD V2</strong>. Close the official Akko Cloud
-            Driver before connecting so Chrome/Edge can access the keyboard.
+            Driver before connecting so {hasNative ? 'Gauss' : 'Chrome/Edge'} can access the keyboard.
           </p>
 
           {error && (
@@ -890,7 +1506,7 @@ export default function App() {
             </div>
           )}
 
-          {!webHidSupported && (
+          {!hidSupported && (
             <div className="mx-auto mb-5 max-w-md rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
               WebHID requires <strong>Chrome</strong>, <strong>Edge</strong>, or <strong>Opera</strong>. You can
               still explore everything in Demo Mode below.
@@ -899,7 +1515,7 @@ export default function App() {
 
           <div className="flex flex-wrap justify-center gap-3">
             <button
-              disabled={busy || !webHidSupported}
+              disabled={busy || !hidSupported}
               onClick={() => connectWith(new AkkoV509Transport())}
               className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-6 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-40"
             >
@@ -918,15 +1534,26 @@ export default function App() {
               <Play className="h-4 w-4" /> Launch Demo Mode
             </button>
           </div>
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-screen flex-col lg:flex-row">
-      {/* Flagship Left Navigation Rail */}
-      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-zinc-800/80 bg-[#0a0d13]/95 p-4 lg:w-60 lg:border-b-0 lg:border-r">
+    <div className="flex h-screen flex-col overflow-hidden">
+      <DesktopTitlebar
+        connected
+        isSimulator={transportRef.current?.isSimulator ?? false}
+        subtitle={
+          transportRef.current?.isSimulator
+            ? 'Demo Mode'
+            : `${snapshot.info.productName} · ${snapshot.info.firmwareVersion}`
+        }
+      />
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+        {/* Flagship Left Navigation Rail */}
+        <aside className="flex w-full shrink-0 flex-col justify-between overflow-y-auto border-b border-zinc-800/80 bg-[#0a0d13]/95 p-4 lg:w-60 lg:border-b-0 lg:border-r">
         <div>
           {/* Brand */}
           <div className="mb-5 flex items-center gap-2.5">
@@ -1051,10 +1678,10 @@ export default function App() {
       </aside>
 
       {/* Main Studio Workspace */}
-      <main className="flex-1 overflow-y-auto px-4 py-5 lg:px-7">
-        <div className="mx-auto max-w-[1260px] space-y-4">
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 lg:px-6">
+        <div className="mx-auto max-w-[1260px] space-y-3">
           {/* Quick Hardware Status Bar (convenient 1-click polling + V509 health!) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017]/90 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017]/90 px-4 py-1.5 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-zinc-300">Polling:</span>
               <div className="flex items-center gap-1">
@@ -1076,6 +1703,25 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {!isDesktop && helperConnected && (
+                <button
+                  onClick={() => setActiveTab('appSettings')}
+                  title="Connected to local Gauss Helper background service"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/35 bg-teal-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal-300 transition hover:border-teal-400"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                  Helper
+                </button>
+              )}
+              {gamepadConfig.enabled && (
+                <button
+                  onClick={() => setActiveTab('gamepad')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400"
+                >
+                  <Gamepad2 className="h-3 w-3" />
+                  Gamepad ON
+                </button>
+              )}
               {busy && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300"
@@ -1131,14 +1777,15 @@ export default function App() {
             </div>
           )}
 
-          {/* Sculpted 75% + Knob Showcase (hidden on About view for a clean info page) */}
-          {activeTab !== 'about' && (
+          {/* Sculpted 75% + Knob Showcase (hidden on App Settings / About for clean focused views) */}
+          {activeTab !== 'about' && activeTab !== 'appSettings' && (
             <KeyboardVisual
               activeTab={activeTab}
               activeLayer={activeLayer}
               keys={snapshot.keys}
               keymap={activeKeymap}
               actionSlots={snapshot.actionSlots}
+              gamepadBadges={gamepadBadges}
               rgb={snapshot.rgb}
               perKeyRgb={snapshot.perKeyRgb}
               paintBrushActive={paintBrushActive}
@@ -1216,6 +1863,27 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'gamepad' && (
+              <GamepadPanel
+                config={gamepadConfig}
+                presetName={gamepadPresetName}
+                hotkey={gamepadHotkey}
+                osdEnabled={gamepadOsdEnabled}
+                chimeEnabled={gamepadChimeEnabled}
+                selectedKeyIdx={Array.from(selectedKeys).find((k) => k < 90) ?? null}
+                baseKeymap={snapshot.keymaps.base ?? {}}
+                osLayoutMap={osLayout.layoutMap}
+                liveTravel={liveTravel}
+                isSimulator={transportRef.current?.isSimulator ?? false}
+                onChangeConfig={handleChangeGamepadConfig}
+                onChangeHotkey={handleChangeGamepadHotkey}
+                onChangeOsdEnabled={handleChangeGamepadOsd}
+                onChangeChimeEnabled={handleChangeGamepadChime}
+                onSelectKey={(idx) => setSelectedKeys(new Set([idx]))}
+                onNotify={flashStatus}
+              />
+            )}
+
             {activeTab === 'lighting' && (
               <LightingPanel
                 rgb={snapshot.rgb}
@@ -1263,9 +1931,6 @@ export default function App() {
             {activeTab === 'settings' && (
               <SettingsPanel
                 settings={snapshot.settings}
-                osLayoutOverride={osLayout.override}
-                osLayoutLabel={osLayout.detectedName}
-                onSetOsLayoutOverride={osLayout.setOverride}
                 busy={busy}
                 onUpdateSettings={handleUpdateSettings}
                 onUpdatePowerFlags={handleUpdatePowerFlags}
@@ -1296,6 +1961,27 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'appSettings' && (
+              <AppSettingsPanel
+                minimizeToTray={minimizeToTray}
+                onChangeMinimizeToTray={handleToggleMinimizeToTray}
+                autoConnect={autoConnect}
+                onChangeAutoConnect={handleToggleAutoConnect}
+                knobFilterEnabled={knobFilterEnabled}
+                knobFilterWindowMs={knobFilterWindowMs}
+                knobActionsLabel={knobActionsLabel}
+                onChangeKnobFilter={handleChangeKnobFilter}
+                reduceMotion={reduceMotion}
+                onChangeReduceMotion={handleToggleReduceMotion}
+                osLayoutOverride={osLayout.override}
+                osLayoutLabel={osLayout.detectedName}
+                onSetOsLayoutOverride={osLayout.setOverride}
+                onHideToTray={() => void hideToTray()}
+                onQuitDesktop={() => void quitDesktopApp()}
+                onNotify={flashStatus}
+              />
+            )}
+
             {activeTab === 'about' && (
               <AboutPanel
                 snapshot={snapshot}
@@ -1314,6 +2000,7 @@ export default function App() {
           />
         </div>
       </main>
+      </div>
 
       {/* Floating Status & Write Toasts (fixed overlay — zero layout shift) */}
       {(busy || statusMsg) && (

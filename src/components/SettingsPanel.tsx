@@ -4,23 +4,17 @@ import {
   Cpu,
   Download,
   Gauge,
-  Globe,
   RefreshCw,
   ShieldAlert,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { POLLING_RATES } from '../data/ukIsoLayout';
-import type { LayoutOverride } from '../hooks/useOsKeyboardLayout';
 import type { DeviceSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
-import { StudioSelect } from './StudioSelect';
 
 interface SettingsPanelProps {
   settings: DeviceSettings;
-  osLayoutOverride: LayoutOverride;
-  osLayoutLabel: string;
-  onSetOsLayoutOverride: (o: LayoutOverride) => void;
   busy: boolean;
   onUpdateSettings: (next: DeviceSettings) => Promise<void>;
   onUpdatePowerFlags: (ledPowerOff: boolean, winLock: boolean) => Promise<void>;
@@ -34,9 +28,6 @@ interface SettingsPanelProps {
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
-  osLayoutOverride,
-  osLayoutLabel,
-  onSetOsLayoutOverride,
   busy,
   onUpdateSettings,
   onUpdatePowerFlags,
@@ -149,11 +140,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
       </div>
 
-      {/* Column 2: System, Locks & OS Layout Display */}
+      {/* Column 2: System & Hardware Flags */}
       <div className="space-y-3 rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
         <div className="flex items-center gap-2">
           <Cpu className="h-4 w-4 text-amber-400" />
-          <h3 className="text-sm font-semibold text-zinc-100">System &amp; Keycap Legends</h3>
+          <h3 className="text-sm font-semibold text-zinc-100">System &amp; Hardware Flags</h3>
         </div>
 
         <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
@@ -236,29 +227,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </button>
           </div>
         ))}
-
-        {/* OS Layout & Physical Geometry Selector */}
-        <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
-          <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1.5 font-medium text-zinc-200">
-              <Globe className="h-3.5 w-3.5 text-sky-400" /> Keyboard Layout
-            </span>
-            <span className="font-mono text-[10px] text-sky-300">{osLayoutLabel}</span>
-          </div>
-          <StudioSelect<LayoutOverride>
-            ariaLabel="Keyboard Layout"
-            value={osLayoutOverride}
-            options={[
-              { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
-              { value: 'uk', label: 'UK ISO', hint: 'ISO' },
-              { value: 'us', label: 'US ANSI / International', hint: 'ANSI' },
-              { value: 'de', label: 'German', hint: 'QWERTZ' },
-              { value: 'fr', label: 'French', hint: 'AZERTY' },
-              { value: 'nordic', label: 'Nordic', hint: 'ISO' },
-            ]}
-            onChange={(val) => onSetOsLayoutOverride(val)}
-          />
-        </div>
       </div>
 
       {/* Column 3: Backup, Reset & Bootloader */}

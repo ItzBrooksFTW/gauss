@@ -1,0 +1,759 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AppWindow,
+  Bug,
+  CheckCircle2,
+  Disc3,
+  Download,
+  ExternalLink,
+  Gamepad2,
+  Globe,
+  Loader2,
+  Monitor,
+  PlugZap,
+  Power,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import type { LayoutOverride } from '../hooks/useOsKeyboardLayout';
+import {
+  gamepadInstallVigembus,
+  gamepadProbeDriver,
+  gamepadUninstallVigembus,
+  getAutostart,
+  getHelperVersion,
+  getKnobFilterStats,
+  isHelperConnected,
+  isTauriDesktop,
+  probeHelper,
+  resetKnobFilterCounts,
+  setAutostart,
+  subscribeHelperStatus,
+} from '../protocol/desktopHid';
+import { StudioNumberInput } from './StudioNumberInput';
+import { StudioSelect } from './StudioSelect';
+
+interface AppSettingsPanelProps {
+  minimizeToTray: boolean;
+  onChangeMinimizeToTray: (next: boolean) => void;
+  autoConnect: boolean;
+  onChangeAutoConnect: (next: boolean) => void;
+  knobFilterEnabled: boolean;
+  knobFilterWindowMs: number;
+  knobActionsLabel: string;
+  onChangeKnobFilter: (enabled: boolean, windowMs: number) => void;
+  reduceMotion: boolean;
+  onChangeReduceMotion: (next: boolean) => void;
+  osLayoutOverride: LayoutOverride;
+  osLayoutLabel: string;
+  onSetOsLayoutOverride: (o: LayoutOverride) => void;
+  onHideToTray: () => void;
+  onQuitDesktop: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
+  minimizeToTray,
+  onChangeMinimizeToTray,
+  autoConnect,
+  onChangeAutoConnect,
+  knobFilterEnabled,
+  knobFilterWindowMs,
+  knobActionsLabel,
+  onChangeKnobFilter,
+  reduceMotion,
+  onChangeReduceMotion,
+  osLayoutOverride,
+  osLayoutLabel,
+  onSetOsLayoutOverride,
+  onHideToTray,
+  onQuitDesktop,
+  onNotify,
+}) => {
+  const isDesktop = isTauriDesktop();
+  const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
+  const [helperChecking, setHelperChecking] = useState(false);
+  useEffect(() => {
+    if (isDesktop) return;
+    return subscribeHelperStatus(setHelperConnected);
+  }, [isDesktop]);
+  const hasNative = isDesktop || helperConnected;
+
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [startMinimized, setStartMinimized] = useState(true);
+  const [disabledByTaskManager, setDisabledByTaskManager] = useState(false);
+  const [autostartLoading, setAutostartLoading] = useState(hasNative);
+  const [autostartErr, setAutostartErr] = useState<string | null>(null);
+  const [showDebugCounter, setShowDebugCounter] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gauss-knob-debug-counter') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [passedCount, setPassedCount] = useState<number>(0);
+  const [filteredCount, setFilteredCount] = useState<number>(0);
+  const [hookError, setHookError] = useState<string | null>(null);
+  const [vigemInstalled, setVigemInstalled] = useState<boolean>(false);
+  const [vigemChecking, setVigemChecking] = useState<boolean>(hasNative);
+  const [vigemBusy, setVigemBusy] = useState<'install' | 'uninstall' | null>(null);
+  const [vigemErr, setVigemErr] = useState<string | null>(null);
+
+  const handleRecheckHelper = async () => {
+    if (isDesktop || helperChecking) return;
+    setHelperChecking(true);
+    try {
+      const ok = await probeHelper(1000);
+      setHelperConnected(ok);
+      onNotify(ok ? 'Connected to Gauss Helper background service' : 'Gauss Helper not detected on 127.0.0.1:47629');
+    } finally {
+      setHelperChecking(false);
+    }
+  };
+
+  const refreshVigem = async () => {
+    if (!hasNative) return;
+    setVigemChecking(true);
+    try {
+      const st = await gamepadProbeDriver();
+      if (st) setVigemInstalled(st.driverInstalled);
+    } finally {
+      setVigemChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshVigem();
+  }, [hasNative]);
+
+  const handleInstallVigem = async () => {
+    if (!hasNative || vigemBusy) return;
+    setVigemErr(null);
+    setVigemBusy('install');
+    try {
+      const st = await gamepadInstallVigembus();
+      if (st) {
+        setVigemInstalled(st.driverInstalled);
+        if (st.driverInstalled) {
+          onNotify('ViGEmBus v1.22.0 installed — Analog Gamepad Mode is ready');
+        } else {
+          setVigemErr('Installer closed, but ViGEmBus was not detected yet. Click Re-check.');
+        }
+      }
+    } catch (err) {
+      setVigemErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVigemBusy(null);
+    }
+  };
+
+  const handleUninstallVigem = async () => {
+    if (!hasNative || vigemBusy) return;
+    setVigemErr(null);
+    setVigemBusy('uninstall');
+    try {
+      const st = await gamepadUninstallVigembus();
+      if (st) {
+        setVigemInstalled(st.driverInstalled);
+        if (!st.driverInstalled) {
+          onNotify('ViGEmBus driver uninstalled');
+        } else {
+          setVigemErr('Uninstaller closed, but ViGEmBus is still detected (a reboot may be pending).');
+        }
+      }
+    } catch (err) {
+      setVigemErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVigemBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!hasNative) return;
+    let active = true;
+    const poll = () => {
+      void getKnobFilterStats().then((st) => {
+        if (active && st) {
+          setPassedCount(st.passedCount);
+          setFilteredCount(st.filteredCount);
+          setHookError(st.hookError);
+        }
+      });
+    };
+    poll();
+    const id = knobFilterEnabled && showDebugCounter ? window.setInterval(poll, 500) : null;
+    return () => {
+      active = false;
+      if (id !== null) window.clearInterval(id);
+    };
+  }, [hasNative, knobFilterEnabled, showDebugCounter]);
+
+  const handleToggleDebugCounter = () => {
+    const next = !showDebugCounter;
+    setShowDebugCounter(next);
+    try {
+      localStorage.setItem('gauss-knob-debug-counter', String(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResetCounter = async () => {
+    await resetKnobFilterCounts();
+    setPassedCount(0);
+    setFilteredCount(0);
+  };
+
+  useEffect(() => {
+    if (!hasNative) return;
+    let mounted = true;
+    const refresh = () => {
+      void getAutostart()
+        .then((res) => {
+          if (!mounted) return;
+          setAutostartEnabled(res.enabled);
+          setStartMinimized(res.startMinimized);
+          setDisabledByTaskManager(res.disabledByTaskManager);
+        })
+        .finally(() => {
+          if (mounted) setAutostartLoading(false);
+        });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      mounted = false;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [hasNative]);
+
+  const applyAutostart = async (nextEnabled: boolean, nextMinimized: boolean) => {
+    setAutostartErr(null);
+    setAutostartLoading(true);
+    try {
+      await setAutostart(nextEnabled, nextMinimized);
+      setAutostartEnabled(nextEnabled);
+      setStartMinimized(nextMinimized);
+      setDisabledByTaskManager(false);
+      onNotify(
+        nextEnabled
+          ? nextMinimized
+            ? 'Gauss will start minimized to tray with Windows'
+            : 'Gauss will start with Windows'
+          : 'Removed Gauss from Windows startup'
+      );
+    } catch (err) {
+      setAutostartErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutostartLoading(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      {/* Page Header */}
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 px-5 py-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/12">
+            <SlidersHorizontal className="h-5 w-5 text-amber-400" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold tracking-tight text-zinc-100">App Settings</h2>
+            <p className="text-xs text-zinc-400">
+              Preferences for Gauss itself — stored locally on this PC, separate from your keyboard&apos;s onboard profiles.
+            </p>
+          </div>
+        </div>
+        <span className="shrink-0 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-[10.5px] text-zinc-400">
+          {isDesktop ? 'Desktop App' : helperConnected ? 'Web + Gauss Helper' : 'Web App'}
+        </span>
+      </div>
+
+      {/* Background Companion Service Card (Web App only) */}
+      {!isDesktop && (
+        <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PlugZap className={`h-4 w-4 ${helperConnected ? 'text-teal-400' : 'text-zinc-500'}`} />
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Background Companion (Gauss Helper)
+              </h3>
+            </div>
+            <div className="flex items-center gap-2">
+              {helperConnected ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-teal-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                  Connected{getHelperVersion() ? ` · v${getHelperVersion()}` : ''}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
+                  Not Running
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={helperChecking}
+                onClick={() => void handleRecheckHelper()}
+                title="Check for local Gauss Helper on 127.0.0.1:47629"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${helperChecking ? 'animate-spin' : ''}`} />
+                Re-check
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 text-[11px] leading-relaxed text-zinc-400">
+            {helperConnected ? (
+              <>
+                Connected to <span className="font-mono text-teal-300">gauss-helper.exe</span> on{' '}
+                <span className="font-mono text-zinc-300">127.0.0.1:47629</span>. Fast batched
+                native HID, Rotary Knob 2:1 Filter, Analog Gamepad Mode (with Snappy Joystick,
+                global hotkey &amp; OSD), and tray profile switching are active—and keep running in
+                the background even after you close this browser tab.
+              </>
+            ) : (
+              <>
+                Run the lightweight <span className="font-mono text-zinc-200">gauss-helper.exe</span>{' '}
+                tray companion (~650 KB, no WebView2) to unlock Rotary Knob 2:1 Filter, Analog
+                Gamepad Mode (ViGEmBus + Snappy Joystick), global hotkeys, and 5× faster batched
+                native HID directly inside the Web App.
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Desktop / Helper Startup & Window Behavior */}
+      {hasNative && (
+        <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+          <div className="flex items-center gap-2">
+            <Monitor className="h-4 w-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-zinc-100">
+              {isDesktop ? 'Windows Startup & System Tray' : 'Gauss Helper Startup & Auto-Connect'}
+            </h3>
+          </div>
+
+          {autostartErr && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+              {autostartErr}
+            </div>
+          )}
+
+          {/* Start with Windows */}
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+            <div className="flex items-start gap-2.5">
+              <Rocket className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-zinc-100">Start with Windows</span>
+                  {disabledByTaskManager && (
+                    <span className="rounded-md border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                      Disabled in Task Manager
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  {isDesktop
+                    ? 'Automatically launch Gauss on sign-in (synced with Windows Task Manager → Startup apps)'
+                    : 'Automatically launch Gauss Helper quietly in the system tray on Windows sign-in'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={autostartLoading}
+              onClick={() => void applyAutostart(!autostartEnabled, startMinimized)}
+              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition disabled:opacity-40 ${
+                autostartEnabled
+                  ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/20'
+                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {autostartEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          {/* Start Minimized to Tray (Desktop App only) */}
+          {isDesktop && (
+            <div
+              className={`flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition ${
+                autostartEnabled ? '' : 'opacity-50'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <AppWindow className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                <div>
+                  <div className="text-xs font-semibold text-zinc-100">Start Minimized to Tray</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Launch quietly in the system tray on Windows boot without opening a window
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={autostartLoading || !autostartEnabled}
+                onClick={() => void applyAutostart(autostartEnabled, !startMinimized)}
+                className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  startMinimized
+                    ? 'bg-sky-400 text-zinc-950'
+                    : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {startMinimized ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          )}
+
+          {/* Close Button (X) Behavior (Desktop App only) */}
+          {isDesktop && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+              <div>
+                <div className="text-xs font-semibold text-zinc-100">Close Button (×) Action</div>
+                <div className="text-[11px] text-zinc-400">
+                  Choose whether clicking × hides Gauss to the system tray or exits completely
+                </div>
+              </div>
+              <div className="flex rounded-xl border border-zinc-800 bg-zinc-900 p-1 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onChangeMinimizeToTray(true)}
+                  className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                    minimizeToTray
+                      ? 'bg-amber-500 text-zinc-950 shadow'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Minimize to Tray
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeMinimizeToTray(false)}
+                  className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                    !minimizeToTray
+                      ? 'bg-amber-500 text-zinc-950 shadow'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Quit App
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Auto-Connect on Launch */}
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+            <div className="flex items-start gap-2.5">
+              <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              <div>
+                <div className="text-xs font-semibold text-zinc-100">Auto-Connect Keyboard on Launch</div>
+                <div className="text-[11px] text-zinc-400">
+                  Immediately connect to your Akko MOD007 HE over native HID when Gauss opens
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeAutoConnect(!autoConnect)}
+              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
+                autoConnect
+                  ? 'bg-emerald-400 text-zinc-950'
+                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {autoConnect ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          {/* Quick Tray & Exit Actions (Desktop App only) */}
+          {isDesktop && (
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onHideToTray}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 transition hover:border-amber-400/70 hover:text-amber-200 active:scale-[0.98]"
+              >
+                <AppWindow className="h-3.5 w-3.5" /> Hide to Tray Now
+              </button>
+              <button
+                type="button"
+                onClick={onQuitDesktop}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-400 transition hover:border-red-500/50 hover:text-red-300 active:scale-[0.98]"
+              >
+                <Power className="h-3.5 w-3.5" /> Quit Gauss
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Rotary Knob Double-Input Filter (Desktop or Gauss Helper Background Service) */}
+      {hasNative && (
+        <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Disc3 className="h-4 w-4 text-teal-400" />
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Rotary Knob 2:1 Click Filter
+              </h3>
+            </div>
+            {knobFilterEnabled && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-teal-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                Active
+              </span>
+            )}
+          </div>
+
+          {hookError && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+              {hookError}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+            <div>
+              <div className="text-xs font-semibold text-zinc-100">
+                Filter Duplicate Knob Pulses (1 Input per Detent)
+              </div>
+              <div className="mt-0.5 text-[11px] text-zinc-400">
+                Blocks the in-between 1st pulse directly in Windows before it registers and lets the
+                detent click through cleanly. Currently watching:{' '}
+                <span className="font-mono text-teal-300">{knobActionsLabel}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeKnobFilter(!knobFilterEnabled, knobFilterWindowMs)}
+              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
+                knobFilterEnabled
+                  ? 'bg-teal-400 text-zinc-950 shadow shadow-teal-500/20'
+                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {knobFilterEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition ${
+              knobFilterEnabled ? '' : 'opacity-50'
+            }`}
+          >
+            <div>
+              <div className="text-xs font-semibold text-zinc-100">Parity Reset Timeout</div>
+              <div className="text-[11px] text-zinc-400">
+                Set to <span className="font-mono text-zinc-300">0 ms</span> for strict 2:1 counting
+                (recommended), or set a timeout to reset half-step parity after idling
+              </div>
+            </div>
+            <StudioNumberInput
+              compact
+              disabled={!knobFilterEnabled}
+              min={0}
+              max={5000}
+              step={50}
+              suffix="ms"
+              accent="teal"
+              value={knobFilterWindowMs}
+              onChange={(ms) => onChangeKnobFilter(knobFilterEnabled, ms)}
+              ariaLabel="Knob parity reset timeout in milliseconds"
+              className="w-[96px]"
+            />
+          </div>
+
+          {/* Optional Developer Debug Counter Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-950/55 px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <Bug className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+              <span className="text-[11px] font-medium text-zinc-400">Debug Pulse Counter</span>
+              {showDebugCounter && (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 font-mono text-[10.5px] text-teal-300">
+                  {passedCount} passed · {filteredCount} blocked
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {showDebugCounter && (
+                <button
+                  type="button"
+                  onClick={() => void handleResetCounter()}
+                  title="Reset pulse counter"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                >
+                  <RotateCcw className="h-3 w-3" /> Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleToggleDebugCounter}
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                  showDebugCounter
+                    ? 'bg-zinc-200 text-zinc-950'
+                    : 'border border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {showDebugCounter ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Optional Virtual Gamepad Driver (ViGEmBus) Management */}
+      {hasNative && (
+        <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Gamepad2 className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Virtual Gamepad Driver (ViGEmBus)
+              </h3>
+            </div>
+            {vigemChecking ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
+                <Loader2 className="h-3 w-3 animate-spin" /> Checking…
+              </span>
+            ) : vigemInstalled ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" /> Installed
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
+                Not Installed
+              </span>
+            )}
+          </div>
+
+          {vigemErr && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+              {vigemErr}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-zinc-100">
+                Nefarius ViGEmBus v1.22.0 (Microsoft WHQL-Signed)
+              </div>
+              <div className="mt-0.5 text-[11px] text-zinc-400">
+                Optional Windows virtual Xbox 360 driver used by Analog Gamepad Mode. Downloaded
+                directly from GitHub with SHA-256 verification — install or remove anytime.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {vigemInstalled ? (
+                <button
+                  type="button"
+                  disabled={vigemBusy !== null}
+                  onClick={() => void handleUninstallVigem()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/12 px-3.5 py-1.5 text-[11px] font-bold text-red-200 transition hover:bg-red-500/20 disabled:cursor-wait disabled:opacity-50"
+                >
+                  {vigemBusy === 'uninstall' ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uninstalling…
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="h-3.5 w-3.5" /> Uninstall ViGEmBus
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={vigemBusy !== null}
+                  onClick={() => void handleInstallVigem()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-[11px] font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-wait disabled:opacity-50"
+                >
+                  {vigemBusy === 'install' ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Installing…
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" /> Install ViGEmBus
+                    </>
+                  )}
+                </button>
+              )}
+              <a
+                href="https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+              >
+                Release <ExternalLink className="h-3 w-3" />
+              </a>
+              <button
+                type="button"
+                disabled={vigemBusy !== null || vigemChecking}
+                onClick={() => void refreshVigem()}
+                title="Re-check ViGEmBus driver status"
+                className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${vigemChecking ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interface & Display Preferences (Desktop + Web) */}
+      <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-sky-400" />
+          <h3 className="text-sm font-semibold text-zinc-100">Display &amp; Interface</h3>
+        </div>
+
+        {/* Keyboard Layout & Physical Geometry */}
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-200">
+              <Globe className="h-3.5 w-3.5 text-sky-400" /> Keyboard Layout &amp; Physical Geometry
+            </span>
+            <span className="font-mono text-[10px] text-sky-300">{osLayoutLabel}</span>
+          </div>
+          <StudioSelect<LayoutOverride>
+            ariaLabel="Keyboard Layout"
+            value={osLayoutOverride}
+            options={[
+              { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
+              { value: 'uk', label: 'UK ISO', hint: 'ISO' },
+              { value: 'us', label: 'US ANSI / International', hint: 'ANSI' },
+              { value: 'de', label: 'German', hint: 'QWERTZ' },
+              { value: 'fr', label: 'French', hint: 'AZERTY' },
+              { value: 'nordic', label: 'Nordic', hint: 'ISO' },
+            ]}
+            onChange={(val) => onSetOsLayoutOverride(val)}
+          />
+        </div>
+
+        {/* Reduce Animations */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+          <div>
+            <div className="text-xs font-semibold text-zinc-100">Reduce Motion &amp; Animations</div>
+            <div className="text-[11px] text-zinc-400">
+              Disable panel transitions, glow pulses, and animated micro-interactions
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeReduceMotion(!reduceMotion)}
+            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
+              reduceMotion
+                ? 'bg-amber-500 text-zinc-950'
+                : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {reduceMotion ? 'ON' : 'OFF'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

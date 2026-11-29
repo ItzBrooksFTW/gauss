@@ -1,0 +1,913 @@
+import {
+  createHelperHidLink,
+  getHelperVersion,
+  helperGet,
+  helperPost,
+  isHelperConnected,
+  onHelperEvent,
+  probeHelper,
+  startHelperMonitor,
+  subscribeHelperStatus,
+} from './helperClient';
+
+export {
+  createHelperHidLink,
+  getHelperVersion,
+  isHelperConnected,
+  probeHelper,
+  startHelperMonitor,
+  subscribeHelperStatus,
+};
+
+export function isTauriDesktop(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function hasNativeBackend(): boolean {
+  return isTauriDesktop() || isHelperConnected();
+}
+
+export async function probeDesktopKeyboard(): Promise<boolean> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<boolean>('hid_probe_connected');
+    } catch {
+      return false;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      const res = await helperGet<{ connected: boolean }>('/api/hid/probe');
+      return !!res.connected;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function setMinimizeToTray(enabled: boolean): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_minimize_to_tray', { enabled });
+  } catch {
+    // ignore
+  }
+}
+
+export interface AutostartStatus {
+  enabled: boolean;
+  startMinimized: boolean;
+  disabledByTaskManager: boolean;
+}
+
+export async function getAutostart(): Promise<AutostartStatus> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<AutostartStatus>('get_autostart');
+    } catch {
+      return { enabled: false, startMinimized: true, disabledByTaskManager: false };
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<AutostartStatus>('/api/autostart');
+    } catch {
+      return { enabled: false, startMinimized: true, disabledByTaskManager: false };
+    }
+  }
+  return { enabled: false, startMinimized: true, disabledByTaskManager: false };
+}
+
+export async function setAutostart(enabled: boolean, startMinimized: boolean): Promise<void> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_autostart', { enabled, startMinimized });
+    return;
+  }
+  if (isHelperConnected()) {
+    await helperPost('/api/autostart', { enabled });
+  }
+}
+
+export async function syncHelperPrefs(prefs: {
+  osdEnabled?: boolean;
+  chimeEnabled?: boolean;
+  presetName?: string;
+  profile?: number;
+  webLiveStream?: boolean;
+}): Promise<void> {
+  if (!isHelperConnected()) return;
+  try {
+    await helperPost('/api/prefs', prefs);
+  } catch {
+    // ignore
+  }
+}
+
+export async function hideToTray(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('hide_to_tray');
+  } catch {
+    // ignore
+  }
+}
+
+export interface TraySnapshot {
+  connected: boolean;
+  isSimulator: boolean;
+  firmware: string;
+  profile: number;
+  pollingLabel: string;
+  knobFilterEnabled: boolean;
+  knobActionsLabel: string;
+  gamepadEnabled: boolean;
+  gamepadPresetLabel: string;
+}
+
+export type GamepadTarget =
+  | 'lsUp'
+  | 'lsDown'
+  | 'lsLeft'
+  | 'lsRight'
+  | 'rsUp'
+  | 'rsDown'
+  | 'rsLeft'
+  | 'rsRight'
+  | 'lt'
+  | 'rt'
+  | 'a'
+  | 'b'
+  | 'x'
+  | 'y'
+  | 'lb'
+  | 'rb'
+  | 'l3'
+  | 'r3'
+  | 'start'
+  | 'back'
+  | 'guide'
+  | 'dpadUp'
+  | 'dpadDown'
+  | 'dpadLeft'
+  | 'dpadRight';
+
+export interface GamepadBinding {
+  keyIdx: number;
+  target: GamepadTarget;
+  vkCode: number;
+}
+
+export type StickSocdMode = 'classic' | 'snappy' | 'lastInput';
+
+export interface GamepadConfig {
+  enabled: boolean;
+  suppressKeys: boolean;
+  deadzoneMm: number;
+  maxTravelMm: number;
+  buttonThresholdMm: number;
+  curveGamma: number;
+  circularClamp: boolean;
+  stickSocdMode: StickSocdMode;
+  bindings: GamepadBinding[];
+}
+
+export interface GamepadLivePreview {
+  active: boolean;
+  driverInstalled: boolean;
+  error: string | null;
+  lx: number;
+  ly: number;
+  rx: number;
+  ry: number;
+  lt: number;
+  rt: number;
+  buttons: number;
+}
+
+export async function gamepadProbeDriver(): Promise<GamepadLivePreview | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<GamepadLivePreview>('gamepad_probe_driver');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<GamepadLivePreview>('/api/gamepad/probe');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function gamepadInstallVigembus(): Promise<GamepadLivePreview | null> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<GamepadLivePreview>('gamepad_install_vigembus');
+  }
+  if (isHelperConnected()) {
+    return await helperPost<GamepadLivePreview>('/api/gamepad/install-vigembus');
+  }
+  return null;
+}
+
+export async function gamepadUninstallVigembus(): Promise<GamepadLivePreview | null> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<GamepadLivePreview>('gamepad_uninstall_vigembus');
+  }
+  if (isHelperConnected()) {
+    return await helperPost<GamepadLivePreview>('/api/gamepad/uninstall-vigembus');
+  }
+  return null;
+}
+
+export async function gamepadConfigure(config: GamepadConfig): Promise<GamepadLivePreview | null> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<GamepadLivePreview>('gamepad_configure', { config });
+  }
+  if (isHelperConnected()) {
+    return await helperPost<GamepadLivePreview>('/api/gamepad/configure', config);
+  }
+  return null;
+}
+
+export async function gamepadGetPreview(): Promise<GamepadLivePreview | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<GamepadLivePreview>('gamepad_get_preview');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<GamepadLivePreview>('/api/gamepad/preview');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function trayToggleGamepad(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('tray_toggle_gamepad');
+  } catch {
+    // ignore
+  }
+}
+
+export interface GamepadHotkey {
+  vk: number;
+  mods: number; // 1=Ctrl, 2=Shift, 4=Alt, 8=Win
+  label: string;
+}
+
+/** Map a DOM KeyboardEvent.code (including F13–F24, Pause, ScrollLock, etc.) to a Win32 VK code */
+export function domCodeToWinVk(code: string): { vk: number; name: string } | null {
+  if (/^Key[A-Z]$/.test(code)) {
+    const ch = code.charAt(3);
+    return { vk: ch.charCodeAt(0), name: ch };
+  }
+  if (/^Digit[0-9]$/.test(code)) {
+    const d = code.charAt(5);
+    return { vk: d.charCodeAt(0), name: d };
+  }
+  const fnMatch = /^F(\d+)$/.exec(code);
+  if (fnMatch) {
+    const n = Number(fnMatch[1]);
+    if (n >= 1 && n <= 24) return { vk: 0x70 + (n - 1), name: `F${n}` };
+  }
+  const numMatch = /^Numpad([0-9])$/.exec(code);
+  if (numMatch) {
+    const n = Number(numMatch[1]);
+    return { vk: 0x60 + n, name: `Num ${n}` };
+  }
+  const MAP: Record<string, { vk: number; name: string }> = {
+    Pause: { vk: 0x13, name: 'Pause' },
+    ScrollLock: { vk: 0x91, name: 'Scroll Lock' },
+    PrintScreen: { vk: 0x2c, name: 'PrtSc' },
+    Insert: { vk: 0x2d, name: 'Insert' },
+    Delete: { vk: 0x2e, name: 'Delete' },
+    Home: { vk: 0x24, name: 'Home' },
+    End: { vk: 0x23, name: 'End' },
+    PageUp: { vk: 0x21, name: 'PgUp' },
+    PageDown: { vk: 0x22, name: 'PgDn' },
+    ArrowUp: { vk: 0x26, name: '↑' },
+    ArrowDown: { vk: 0x28, name: '↓' },
+    ArrowLeft: { vk: 0x25, name: '←' },
+    ArrowRight: { vk: 0x27, name: '→' },
+    Tab: { vk: 0x09, name: 'Tab' },
+    Space: { vk: 0x20, name: 'Space' },
+    Enter: { vk: 0x0d, name: 'Enter' },
+    Backspace: { vk: 0x08, name: 'Bksp' },
+    Backquote: { vk: 0xdf, name: '`' },
+    Minus: { vk: 0xbd, name: '-' },
+    Equal: { vk: 0xbb, name: '=' },
+    BracketLeft: { vk: 0xdb, name: '[' },
+    BracketRight: { vk: 0xdd, name: ']' },
+    Semicolon: { vk: 0xba, name: ';' },
+    Quote: { vk: 0xc0, name: "'" },
+    Backslash: { vk: 0xdc, name: '\\' },
+    Comma: { vk: 0xbc, name: ',' },
+    Period: { vk: 0xbe, name: '.' },
+    Slash: { vk: 0xbf, name: '/' },
+    NumpadAdd: { vk: 0x6b, name: 'Num +' },
+    NumpadSubtract: { vk: 0x6d, name: 'Num -' },
+    NumpadMultiply: { vk: 0x6a, name: 'Num *' },
+    NumpadDivide: { vk: 0x6f, name: 'Num /' },
+  };
+  return MAP[code] ?? null;
+}
+
+export async function gamepadSetHotkey(
+  vk: number,
+  mods: number,
+  label = ''
+): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('gamepad_set_hotkey', { vk, mods });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/gamepad/hotkey', { vk, mods, label });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function gamepadSetHotkeySuspended(suspended: boolean): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('gamepad_set_hotkey_suspended', { suspended });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/gamepad/hotkey-suspended', { suspended });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function gamepadPlayChime(enabled: boolean): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('gamepad_play_chime', { enabled });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/gamepad/chime', { enabled });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function showOsdToast(
+  title: string,
+  subtitle: string,
+  active: boolean
+): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('show_osd_toast', { title, subtitle, active });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/osd', { title, subtitle, active });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function listenGamepadHotkeyPressed(cb: () => void): Promise<() => void> {
+  if (isTauriDesktop()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      return await listen('gamepad-hotkey-pressed', () => cb());
+    } catch {
+      return () => {};
+    }
+  }
+  // In Gauss Helper mode, hotkey toggles autonomously in Rust and emits tray-gamepad-toggle with alreadyApplied state
+  return () => {};
+}
+
+export async function listenTrayGamepadToggle(
+  cb: (enabled: boolean, alreadyApplied?: boolean) => void
+): Promise<() => void> {
+  if (isTauriDesktop()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      return await listen<boolean>('tray-gamepad-toggle', (ev) => {
+        if (typeof ev.payload === 'boolean') cb(ev.payload, false);
+      });
+    } catch {
+      return () => {};
+    }
+  }
+  if (isHelperConnected()) {
+    return onHelperEvent<{ enabled: boolean }>('tray-gamepad-toggle', (ev) => {
+      if (ev && typeof ev.enabled === 'boolean') cb(ev.enabled, true);
+    });
+  }
+  return () => {};
+}
+
+export async function syncTrayState(snapshot: TraySnapshot): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('sync_tray_state', { snapshot });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    await syncHelperPrefs({
+      presetName: snapshot.gamepadPresetLabel,
+      profile: snapshot.profile,
+    });
+  }
+}
+
+export async function getTrayState(): Promise<TraySnapshot | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<TraySnapshot>('get_tray_state');
+  } catch {
+    return null;
+  }
+}
+
+export async function listenTrayStateUpdated(
+  cb: (snap: TraySnapshot) => void
+): Promise<() => void> {
+  if (!isTauriDesktop()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<TraySnapshot>('tray-state-updated', (ev) => {
+      if (ev.payload) cb(ev.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function trayOpenMain(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('tray_open_main');
+  } catch {
+    // ignore
+  }
+}
+
+export async function trayHideMenu(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('tray_hide_menu');
+  } catch {
+    // ignore
+  }
+}
+
+export async function traySelectProfile(profile: number): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('tray_select_profile', { profile });
+  } catch {
+    // ignore
+  }
+}
+
+export async function trayToggleKnobFilter(): Promise<boolean | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('tray_toggle_knob_filter');
+  } catch {
+    return null;
+  }
+}
+
+export async function resetKnobFilterCounts(): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('reset_knob_filter_counts');
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/knob-filter/reset');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function updateTrayTooltip(tooltip: string): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('update_tray_tooltip', { tooltip });
+  } catch {
+    // ignore
+  }
+}
+
+export async function quitDesktopApp(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('app_quit');
+  } catch {
+    // ignore
+  }
+}
+
+export async function listenTrayProfileSwitch(
+  cb: (profile: number) => void
+): Promise<() => void> {
+  if (isTauriDesktop()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      return await listen<number>('tray-switch-profile', (ev) => {
+        if (typeof ev.payload === 'number' && ev.payload >= 0 && ev.payload <= 3) {
+          cb(ev.payload);
+        }
+      });
+    } catch {
+      return () => {};
+    }
+  }
+  if (isHelperConnected()) {
+    return onHelperEvent<number>('tray-switch-profile', (p) => {
+      if (typeof p === 'number' && p >= 0 && p <= 3) cb(p);
+    });
+  }
+  return () => {};
+}
+
+export const LEGACY_KNOB_PROXY_CCW = 0x00720000; // HID F23
+export const LEGACY_KNOB_PROXY_CW = 0x00730000;  // HID F24
+
+export interface KnobFilterStats {
+  enabled: boolean;
+  hookInstalled: boolean;
+  hookError: string | null;
+  passedCount: number;
+  filteredCount: number;
+  trackedVks: number[];
+  resetWindowMs: number;
+}
+
+/** Map an Akko 32-bit keycode to its Windows Virtual Key (VK) code for the desktop knob filter */
+export function akkoCodeToWinVk(code: number): { vk: number | null; isWheel: boolean } {
+  const u = code >>> 0;
+  if (u === 0) return { vk: null, isWheel: false };
+  // Mouse Wheel Up / Down
+  if (u === 0x01f50001 || u === 0xfff50001) return { vk: null, isWheel: true };
+
+  // Consumer / Media controls (type 0x03)
+  const CONSUMER_VK: Record<number, number> = {
+    0x00e90003: 0xaf, // VK_VOLUME_UP
+    0x00ea0003: 0xae, // VK_VOLUME_DOWN
+    0x00e20003: 0xad, // VK_VOLUME_MUTE
+    0x00b50003: 0xb0, // VK_MEDIA_NEXT_TRACK
+    0x00b60003: 0xb1, // VK_MEDIA_PREV_TRACK
+    0x00b70003: 0xb2, // VK_MEDIA_STOP
+    0x00cd0003: 0xb3, // VK_MEDIA_PLAY_PAUSE
+  };
+  if (CONSUMER_VK[u]) return { vk: CONSUMER_VK[u], isWheel: false };
+
+  // Standard HID Keyboard usage (type 0x00)
+  if ((u & 0xff) === 0) {
+    const usage = (u >>> 16) & 0xff;
+    if (usage >= 0x04 && usage <= 0x1d) return { vk: 0x41 + (usage - 0x04), isWheel: false }; // A-Z
+    if (usage >= 0x1e && usage <= 0x26) return { vk: 0x31 + (usage - 0x1e), isWheel: false }; // 1-9
+    if (usage === 0x27) return { vk: 0x30, isWheel: false }; // 0
+    if (usage >= 0x3a && usage <= 0x45) return { vk: 0x70 + (usage - 0x3a), isWheel: false }; // F1-F12
+    if (usage >= 0x68 && usage <= 0x73) return { vk: 0x7c + (usage - 0x68), isWheel: false }; // F13-F24
+    const MISC_VK: Record<number, number> = {
+      0x28: 0x0d, // Enter
+      0x29: 0x1b, // Esc
+      0x2a: 0x08, // Backspace
+      0x2b: 0x09, // Tab
+      0x2c: 0x20, // Space
+      0x2d: 0xbd, // -
+      0x2e: 0xbb, // =
+      0x2f: 0xdb, // [
+      0x30: 0xdd, // ]
+      0x31: 0xdc, // ANSI \
+      0x32: 0xde, // ISO #
+      0x33: 0xba, // ;
+      0x34: 0xc0, // '
+      0x35: 0xdf, // `
+      0x36: 0xbc, // ,
+      0x37: 0xbe, // .
+      0x38: 0xbf, // /
+      0x39: 0x14, // CapsLock
+      0x49: 0x2d, // Insert
+      0x4a: 0x24, // Home
+      0x4b: 0x21, // PgUp
+      0x4c: 0x2e, // Delete
+      0x4d: 0x23, // End
+      0x4e: 0x22, // PgDn
+      0x4f: 0x27, // Right
+      0x50: 0x25, // Left
+      0x51: 0x28, // Down
+      0x52: 0x26, // Up
+      0x56: 0x6d, // Num -
+      0x57: 0x6b, // Num +
+      0x64: 0xe2, // ISO \
+      0xe0: 0xa2, // LCtrl
+      0xe1: 0xa0, // LShift
+      0xe2: 0xa4, // LAlt
+      0xe3: 0x5b, // LWin
+      0xe4: 0xa3, // RCtrl
+      0xe5: 0xa1, // RShift
+      0xe6: 0xa5, // RAlt / AltGr
+      0xe7: 0x5c, // RWin
+    };
+    if (MISC_VK[usage]) return { vk: MISC_VK[usage], isWheel: false };
+  }
+  return { vk: null, isWheel: false };
+}
+
+export async function setKnobFilter(
+  enabled: boolean,
+  vks: number[],
+  resetWindowMs: number
+): Promise<KnobFilterStats | null> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<KnobFilterStats>('set_knob_filter', {
+      enabled,
+      vks,
+      resetWindowMs,
+    });
+  }
+  if (isHelperConnected()) {
+    return await helperPost<KnobFilterStats>('/api/knob-filter', {
+      enabled,
+      vks,
+      resetWindowMs,
+    });
+  }
+  return null;
+}
+
+export async function getKnobFilterStats(): Promise<KnobFilterStats | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<KnobFilterStats>('get_knob_filter_stats');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<KnobFilterStats>('/api/knob-filter/stats');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function listenTrayKnobFilterToggle(
+  cb: (enabled: boolean) => void
+): Promise<() => void> {
+  if (isTauriDesktop()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      return await listen<boolean>('tray-knob-filter-changed', (ev) => {
+        if (typeof ev.payload === 'boolean') cb(ev.payload);
+      });
+    } catch {
+      return () => {};
+    }
+  }
+  if (isHelperConnected()) {
+    return onHelperEvent<boolean>('tray-knob-filter-changed', (enabled) => {
+      if (typeof enabled === 'boolean') cb(enabled);
+    });
+  }
+  return () => {};
+}
+
+export interface HidTransactRequest {
+  data: Uint8Array<ArrayBuffer>;
+  waitMs: number;
+  expectEchoCmd?: number | null;
+}
+
+export interface HidLink {
+  readonly isOpen: boolean;
+  readonly productName: string;
+  readonly hasTelemetry: boolean;
+  open(onReport5: (bytes: Uint8Array) => void): Promise<void>;
+  ensureTelemetry(onReport5: (bytes: Uint8Array) => void): Promise<void>;
+  sendFeatureReport(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void>;
+  receiveFeatureReport(reportId: number): Promise<Uint8Array>;
+  transactFeatureReport?(
+    reportId: number,
+    data: Uint8Array<ArrayBuffer>,
+    waitMs: number,
+    expectEchoCmd?: number | null
+  ): Promise<Uint8Array>;
+  transactFeatureBatch?(
+    reportId: number,
+    requests: HidTransactRequest[]
+  ): Promise<Uint8Array[]>;
+  sendFeatureBatch?(
+    reportId: number,
+    packets: Uint8Array<ArrayBuffer>[],
+    interDelayMs: number,
+    finalDelayMs: number
+  ): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface TauriConnectResult {
+  productName: string;
+  hasTelemetry: boolean;
+}
+
+interface TauriInputReportPayload {
+  reportId: number;
+  data: number[];
+}
+
+export function createTauriHidLink(telemetryReportId: number): HidLink {
+  let opened = false;
+  let productName = '';
+  let hasTelemetry = false;
+  let unlisten: (() => void) | null = null;
+  let invokeCached: typeof import('@tauri-apps/api/core').invoke | null = null;
+
+  const getInvoke = async () => {
+    if (!invokeCached) {
+      const mod = await import('@tauri-apps/api/core');
+      invokeCached = mod.invoke;
+    }
+    return invokeCached;
+  };
+
+  return {
+    get isOpen() {
+      return opened;
+    },
+    get productName() {
+      return productName;
+    },
+    get hasTelemetry() {
+      return hasTelemetry;
+    },
+
+    async open(onReport5) {
+      const invoke = await getInvoke();
+      const { listen } = await import('@tauri-apps/api/event');
+
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+
+      unlisten = await listen<TauriInputReportPayload>('hid-input-report', (event) => {
+        if (event.payload.reportId !== telemetryReportId) return;
+        onReport5(new Uint8Array(event.payload.data));
+      });
+
+      try {
+        const res = await invoke<TauriConnectResult>('hid_connect');
+        productName = res.productName ?? '';
+        hasTelemetry = !!res.hasTelemetry;
+        opened = true;
+      } catch (err) {
+        if (unlisten) {
+          unlisten();
+          unlisten = null;
+        }
+        opened = false;
+        throw new Error(typeof err === 'string' ? err : err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    async ensureTelemetry() {
+      // Telemetry interface (0xFFFF:0x01) is opened automatically in hid_connect on Desktop
+    },
+
+    async sendFeatureReport(reportId, data) {
+      const invoke = await getInvoke();
+      await invoke('hid_send_feature', {
+        reportId,
+        data: Array.from(data),
+      });
+    },
+
+    async receiveFeatureReport(reportId) {
+      const invoke = await getInvoke();
+      const bytes = await invoke<number[]>('hid_get_feature', { reportId });
+      return new Uint8Array(bytes);
+    },
+
+    async transactFeatureReport(reportId, data, waitMs, expectEchoCmd) {
+      const invoke = await getInvoke();
+      const bytes = await invoke<number[]>('hid_transact', {
+        reportId,
+        data: Array.from(data),
+        waitMs,
+        expectEchoCmd: expectEchoCmd ?? null,
+      });
+      return new Uint8Array(bytes);
+    },
+
+    async transactFeatureBatch(reportId, requests) {
+      const invoke = await getInvoke();
+      const responses = await invoke<number[][]>('hid_transact_batch', {
+        reportId,
+        requests: requests.map((r) => ({
+          data: Array.from(r.data),
+          waitMs: r.waitMs,
+          expectEchoCmd: r.expectEchoCmd ?? null,
+        })),
+      });
+      return responses.map((b) => new Uint8Array(b));
+    },
+
+    async sendFeatureBatch(reportId, packets, interDelayMs, finalDelayMs) {
+      const invoke = await getInvoke();
+      await invoke('hid_send_feature_batch', {
+        reportId,
+        packets: packets.map((p) => Array.from(p)),
+        interDelayMs,
+        finalDelayMs,
+      });
+    },
+
+    async close() {
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+      opened = false;
+      hasTelemetry = false;
+      try {
+        const invoke = await getInvoke();
+        await invoke('hid_disconnect');
+      } catch {
+        // ignore disconnect errors
+      }
+    },
+  };
+}

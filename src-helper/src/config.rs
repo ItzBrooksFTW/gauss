@@ -1,0 +1,190 @@
+use crate::gamepad::GamepadConfig;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const WEB_APP_URL: &str = "https://itzbrooksftw.github.io/gauss/";
+pub const HELPER_PORT: u16 = 47629;
+
+const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const STARTUP_APPROVED_PATH: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const RUN_VALUE_NAME: &str = "GaussHelper";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyConfig {
+    pub vk: u32,
+    pub mods: u32,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnobConfig {
+    pub enabled: bool,
+    pub vks: Vec<u32>,
+    pub reset_window_ms: u32,
+}
+
+impl Default for KnobConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            vks: vec![0xAE, 0xAF], // VK_VOLUME_DOWN, VK_VOLUME_UP
+            reset_window_ms: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedConfig {
+    #[serde(default)]
+    pub knob: KnobConfig,
+    #[serde(default)]
+    pub gamepad: GamepadConfig,
+    #[serde(default)]
+    pub hotkey: Option<HotkeyConfig>,
+    #[serde(default = "default_true")]
+    pub osd_enabled: bool,
+    #[serde(default = "default_true")]
+    pub chime_enabled: bool,
+    #[serde(default = "default_preset_name")]
+    pub preset_name: String,
+    #[serde(default)]
+    pub profile: u8,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_preset_name() -> String {
+    "Analog Movement".to_string()
+}
+
+impl Default for PersistedConfig {
+    fn default() -> Self {
+        Self {
+            knob: KnobConfig::default(),
+            gamepad: GamepadConfig::default(),
+            hotkey: None,
+            osd_enabled: true,
+            chime_enabled: true,
+            preset_name: default_preset_name(),
+            profile: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartStatus {
+    pub enabled: bool,
+    pub start_minimized: bool,
+    pub disabled_by_task_manager: bool,
+}
+
+pub fn config_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("GaussHelper").join("config.json")
+}
+
+pub fn load_config() -> PersistedConfig {
+    let path = config_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return PersistedConfig::default();
+    };
+    let mut cfg: PersistedConfig = serde_json::from_str(&text).unwrap_or_default();
+    // Always start with Gamepad Mode OFF on boot so typing Windows login/PIN is never suppressed
+    cfg.gamepad.enabled = false;
+    cfg
+}
+
+pub fn save_config(cfg: &PersistedConfig) {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut to_save = cfg.clone();
+    // Persist gamepad.enabled as false on disk so boot always starts safely with keyboard normal
+    to_save.gamepad.enabled = false;
+    if let Ok(json) = serde_json::to_string_pretty(&to_save) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+pub fn get_autostart() -> AutostartStatus {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(run_key) = hkcu.open_subkey(RUN_KEY_PATH) {
+            if run_key.get_value::<String, _>(RUN_VALUE_NAME).is_ok() {
+                let mut disabled_by_tm = false;
+                if let Ok(approved_key) = hkcu.open_subkey(STARTUP_APPROVED_PATH) {
+                    if let Ok(raw) = approved_key.get_raw_value(RUN_VALUE_NAME) {
+                        if let Some(&first) = raw.bytes.first() {
+                            disabled_by_tm = (first & 1) == 1;
+                        }
+                    }
+                }
+                return AutostartStatus {
+                    enabled: !disabled_by_tm,
+                    start_minimized: true,
+                    disabled_by_task_manager: disabled_by_tm,
+                };
+            }
+        }
+    }
+    AutostartStatus {
+        enabled: false,
+        start_minimized: true,
+        disabled_by_task_manager: false,
+    }
+}
+
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE, REG_BINARY};
+        use winreg::{RegKey, RegValue};
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (run_key, _) = hkcu
+            .create_subkey_with_flags(RUN_KEY_PATH, KEY_SET_VALUE)
+            .map_err(|e| format!("Failed to open Windows startup registry key: {e}"))?;
+
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Could not resolve Gauss Helper executable path: {e}"))?;
+            let cmd = format!("\"{}\"", exe.to_string_lossy());
+            run_key
+                .set_value(RUN_VALUE_NAME, &cmd)
+                .map_err(|e| format!("Failed to write startup entry: {e}"))?;
+
+            if let Ok((approved_key, _)) =
+                hkcu.create_subkey_with_flags(STARTUP_APPROVED_PATH, KEY_SET_VALUE)
+            {
+                let enabled_val = RegValue {
+                    vtype: REG_BINARY,
+                    bytes: vec![0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
+                };
+                let _ = approved_key.set_raw_value(RUN_VALUE_NAME, &enabled_val);
+            }
+        } else {
+            let _ = run_key.delete_value(RUN_VALUE_NAME);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}

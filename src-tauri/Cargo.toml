@@ -1,0 +1,28 @@
+[package]
+name = "gauss"
+version = "0.1.0"
+description = "Open-source Hall-effect keyboard configurator for Akko MOD007S V3 HE / YOTD V2"
+authors = ["ItzBrooksFTW"]
+license = "AGPL-3.0-only"
+edition = "2021"
+
+[lib]
+name = "gauss_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hidapi = "2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+vigem-client = "0.1"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
