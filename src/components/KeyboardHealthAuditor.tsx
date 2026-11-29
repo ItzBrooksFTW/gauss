@@ -116,7 +116,8 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       for (let s = 0; s < ADC_SAMPLES; s++) {
         const t0 = performance.now();
         const snap = await onReadAdcSnapshot();
-        rttSamples.push(performance.now() - t0);
+        // Each full-board ADC snapshot executes 3 sequential EP0 feature report round-trips (each with a 3 ms firmware settle wait)
+        rttSamples.push((performance.now() - t0) / 3);
         for (const k of boardKeys) {
           const val = snap[k.keyIdx];
           if (val === undefined) continue;
@@ -139,7 +140,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       for (let s = 0; s < TRAVEL_SAMPLES; s++) {
         const t0 = performance.now();
         const snap = await onReadTravelSnapshot();
-        rttSamples.push(performance.now() - t0);
+        rttSamples.push((performance.now() - t0) / 3);
         for (const k of boardKeys) {
           const u = snap[k.keyIdx] ?? 0;
           const prev = travelMax.get(k.keyIdx) ?? 0;
@@ -523,23 +524,24 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         });
       }
 
-      // 7e. USB HID Transport Latency
-      if (deepScan.usbMaxMs > 30 || deepScan.usbAvgMs > 16) {
+      // 7e. USB Config HID Transport Health (per-packet EP0 Feature Report RTT; includes 3 ms firmware settle wait)
+      // Note: EP0 control transfers are separate from the 8000 Hz keystroke interrupt pipe.
+      if (deepScan.usbMaxMs > 50 || deepScan.usbAvgMs > 20) {
         outIssues.push({
           id: 'usb-latency',
           severity: 'warn',
           category: 'USB',
-          title: `USB HID latency spikes detected (avg ${deepScan.usbAvgMs.toFixed(1)} ms · peak ${deepScan.usbMaxMs.toFixed(1)} ms)`,
+          title: `Slow USB Config HID responses (avg ${deepScan.usbAvgMs.toFixed(1)} ms/pkt · peak ${deepScan.usbMaxMs.toFixed(1)} ms/pkt)`,
           detail:
-            'Connect directly to a rear motherboard USB port (avoid unpowered hubs) and verify Akko Cloud Driver is closed.',
+            'Feature report round-trips on the USB control pipe are unusually slow or retrying. Verify Akko Cloud Driver is closed and try a rear motherboard port.',
         });
       } else {
         outPassed.push({
           id: 'usb-ok',
           severity: 'pass',
           category: 'USB',
-          title: `Stable USB Link (${deepScan.usbAvgMs.toFixed(1)} ms avg)`,
-          detail: `Peak WebHID poll round-trip ${deepScan.usbMaxMs.toFixed(1)} ms.`,
+          title: `Stable USB Config Link (${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg)`,
+          detail: `Peak EP0 control round-trip ${deepScan.usbMaxMs.toFixed(1)} ms/pkt (includes 3 ms firmware settle delay; separate from 8000 Hz keystroke polling).`,
         });
       }
     }
@@ -563,7 +565,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       `Firmware: ${snapshot.info.firmwareVersion} | Profile: P${snapshot.settings.profile + 1} | Polling: ${pollDef?.label ?? '?'}`,
       `Anti-Jitter: ${snapshot.settings.antiJitter ? 'ON' : 'OFF'} | Min Step: Lv ${snapshot.settings.stabilizerLevel} | RGB Mode: ${snapshot.rgb.mode} (Br ${snapshot.rgb.brightness})`,
       deepScan
-        ? `Deep Scan (${deepScan.samples} samples): Median ADC ${deepScan.medianAdc} cts | Avg Jitter ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts | Max Jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts | Max Resting Drift ${deepScan.maxDriftMm.toFixed(2)} mm | USB RTT ${deepScan.usbAvgMs.toFixed(1)} ms avg / ${deepScan.usbMaxMs.toFixed(1)} ms peak`
+        ? `Deep Scan (${deepScan.samples} samples): Median ADC ${deepScan.medianAdc} cts | Avg Jitter ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts | Max Jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts | Max Resting Drift ${deepScan.maxDriftMm.toFixed(2)} mm | Config HID RTT ${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg / ${deepScan.usbMaxMs.toFixed(1)} ms/pkt peak`
         : `Deep Hardware Scan: Not run yet`,
       '',
       `Findings (${issues.length}):`,
@@ -728,10 +730,10 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">USB Poll RTT (Avg / Peak)</div>
+            <div className="text-[10px] uppercase tracking-wider text-zinc-500">Config HID RTT / Pkt</div>
             <div
               className={`mt-0.5 font-mono text-sm font-bold ${
-                deepScan.usbMaxMs <= 25 ? 'text-sky-300' : 'text-amber-300'
+                deepScan.usbMaxMs <= 50 && deepScan.usbAvgMs <= 20 ? 'text-sky-300' : 'text-amber-300'
               }`}
             >
               {deepScan.usbAvgMs.toFixed(1)} / {deepScan.usbMaxMs.toFixed(1)} ms

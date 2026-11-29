@@ -221,6 +221,36 @@ fn get_feature_pkt(dev: &HidDevice, report_id: u8) -> Result<Vec<u8>, String> {
     }
 }
 
+#[cfg(windows)]
+struct WinTimerGuard(bool);
+
+#[cfg(windows)]
+impl WinTimerGuard {
+    fn acquire() -> Self {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(u_period: u32) -> u32;
+        }
+        let ok = unsafe { timeBeginPeriod(1) == 0 };
+        Self(ok)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinTimerGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            #[link(name = "winmm")]
+            extern "system" {
+                fn timeEndPeriod(u_period: u32) -> u32;
+            }
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 fn transact_one(
     dev: &HidDevice,
     report_id: u8,
@@ -294,6 +324,8 @@ pub async fn hid_transact(
 ) -> Result<Vec<u8>, String> {
     let dev_arc = Arc::clone(&state.config_dev);
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let _timer = WinTimerGuard::acquire();
         let guard = dev_arc
             .lock()
             .map_err(|_| "HID lock poisoned".to_string())?;
@@ -315,6 +347,8 @@ pub async fn hid_transact_batch(
 ) -> Result<Vec<Vec<u8>>, String> {
     let dev_arc = Arc::clone(&state.config_dev);
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let _timer = WinTimerGuard::acquire();
         let guard = dev_arc
             .lock()
             .map_err(|_| "HID lock poisoned".to_string())?;
@@ -346,6 +380,8 @@ pub async fn hid_send_feature_batch(
     }
     let dev_arc = Arc::clone(&state.config_dev);
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let _timer = WinTimerGuard::acquire();
         let guard = dev_arc
             .lock()
             .map_err(|_| "HID lock poisoned".to_string())?;
