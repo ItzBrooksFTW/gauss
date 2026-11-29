@@ -131,7 +131,7 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
     }
     const data = (await res.json()) as Partial<HelperHealth>;
     if (data?.ok && data.name === 'gauss-helper') {
-      setConnected(true, data.version ?? '0.1.0');
+      setConnected(true, data.version ?? '1.0.0');
       return true;
     }
     setConnected(false);
