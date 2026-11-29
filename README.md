@@ -1,5 +1,11 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" alt="Gauss logo" width="160">
+  <svg width="160" height="160" viewBox="0 0 512 512" role="img" aria-label="Gauss logo">
+    <rect width="512" height="512" rx="112" fill="#071D50"/>
+    <rect x="10" y="10" width="492" height="492" rx="102" fill="none" stroke="#F79A00" stroke-width="16"/>
+    <circle cx="256" cy="256" r="150" fill="none" stroke="#F79A00" stroke-width="64"/>
+    <path d="M256 196H402" fill="none" stroke="#F79A00" stroke-width="64" stroke-linecap="round"/>
+    <circle cx="256" cy="256" r="32" fill="#F79A00"/>
+  </svg>
 </p>
 
 # Gauss
