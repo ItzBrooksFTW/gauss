@@ -39,9 +39,14 @@ import {
   tryLaunchHelper,
   type HelperPhase,
 } from '../protocol/desktopHid';
-import type { UpdateCheckResult } from '../protocol/updateChecker';
+import {
+  refreshToUpdateWebApp,
+  type AllUpdatesStatus,
+} from '../protocol/updateChecker';
 import { StudioNumberInput } from './StudioNumberInput';
 import { StudioSelect } from './StudioSelect';
+
+declare const __APP_VERSION__: string;
 
 interface AppSettingsPanelProps {
   minimizeToTray: boolean;
@@ -59,7 +64,7 @@ interface AppSettingsPanelProps {
   onSetOsLayoutOverride: (o: LayoutOverride) => void;
   onHideToTray: () => void;
   onQuitDesktop: () => void;
-  updateInfo: UpdateCheckResult | null;
+  updateStatus: AllUpdatesStatus | null;
   checkingUpdate: boolean;
   onCheckUpdates: (force?: boolean) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -81,11 +86,12 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   onSetOsLayoutOverride,
   onHideToTray,
   onQuitDesktop,
-  updateInfo,
+  updateStatus,
   checkingUpdate,
   onCheckUpdates,
   onNotify,
 }) => {
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.3';
   const isDesktop = isTauriDesktop();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
@@ -296,51 +302,139 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
         </span>
       </div>
 
-      {/* Live Update Available Banner (Desktop App or Gauss Helper) */}
-      {updateInfo?.hasUpdate && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-3.5 text-xs text-amber-100">
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold text-amber-200">
-              {updateInfo.target === 'desktop'
-                ? 'Gauss Desktop Update Available'
-                : 'Gauss Helper Update Available'}
-            </div>
-            <div className="mt-0.5 text-[11px] text-amber-200/80">
-              Current:{' '}
-              <span className="font-mono text-amber-100">v{updateInfo.currentVersion}</span> →
-              Latest: <span className="font-mono font-bold text-amber-300">v{updateInfo.latestVersion}</span>
-              . Run <span className="font-mono">Gauss-Setup.exe</span> to update cleanly in place.
-            </div>
+      {/* Updates Card — Desktop App, Web App & Gauss Helper (Manual + Auto Check) */}
+      <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Download className="h-4 w-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-zinc-100">Updates</h3>
+            {updateStatus?.checkedAt && (
+              <span className="font-mono text-[10px] text-zinc-500">
+                Checked {new Date(updateStatus.checkedAt).toLocaleTimeString()}
+              </span>
+            )}
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <a
-              href={updateInfo.downloadUrl}
+              href={updateStatus?.binary?.releaseUrl ?? GAUSS_RELEASES_URL}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-[11px] font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
             >
-              <Download className="h-3.5 w-3.5" /> Download Gauss Setup
-            </a>
-            <a
-              href={updateInfo.releaseUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-medium text-amber-200 transition hover:border-amber-400"
-            >
-              Release Notes <ExternalLink className="h-3 w-3" />
+              Releases <ExternalLink className="h-3 w-3" />
             </a>
             <button
               type="button"
               disabled={checkingUpdate}
               onClick={() => void onCheckUpdates(true)}
-              title="Re-check GitHub Releases"
-              className="inline-flex items-center rounded-xl border border-amber-500/35 bg-zinc-950/60 p-2 text-amber-200 transition hover:border-amber-400 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1 text-[11px] font-semibold text-zinc-200 transition hover:border-amber-400/70 hover:text-amber-200 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? 'Checking…' : 'Check for Updates'}
             </button>
           </div>
         </div>
-      )}
+
+        <div className="space-y-2">
+          {/* Web App Row (browser mode) */}
+          {!isDesktop && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                updateStatus?.web?.hasUpdate
+                  ? 'border-sky-500/45 bg-sky-500/10'
+                  : 'border-zinc-800 bg-zinc-950/75'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-zinc-100">Gauss Web App</span>
+                  <span className="font-mono text-[10.5px] text-zinc-400">v{appVersion}</span>
+                  {updateStatus?.web?.hasUpdate ? (
+                    <span className="rounded-full border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200">
+                      {updateStatus.web.latestVersion !== updateStatus.web.currentVersion
+                        ? `v${updateStatus.web.currentVersion} → v${updateStatus.web.latestVersion}`
+                        : 'New Build Ready'}
+                    </span>
+                  ) : updateStatus?.web ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <CheckCircle2 className="h-3 w-3" /> Up to date
+                    </span>
+                  ) : updateStatus?.webCheckFailed ? (
+                    <span className="font-mono text-[10px] text-zinc-500">Check failed</span>
+                  ) : null}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">
+                  {updateStatus?.web?.hasUpdate
+                    ? 'A newer Web App update was pushed. Click Update to refresh and load it.'
+                    : 'Checks the live deployed web build manifest on demand.'}
+                </div>
+              </div>
+              {updateStatus?.web?.hasUpdate && (
+                <button
+                  type="button"
+                  onClick={() => void refreshToUpdateWebApp()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-1.5 text-[11px] font-bold text-zinc-950 shadow shadow-sky-500/20 transition hover:bg-sky-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Update
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Desktop App or Gauss Helper Row */}
+          {(isDesktop || helperConnected) && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                updateStatus?.binary?.hasUpdate
+                  ? 'border-amber-500/45 bg-amber-500/10'
+                  : 'border-zinc-800 bg-zinc-950/75'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-zinc-100">
+                    {isDesktop ? 'Gauss Desktop App' : 'Gauss Helper'}
+                  </span>
+                  <span className="font-mono text-[10.5px] text-zinc-400">
+                    v{isDesktop ? appVersion : (getHelperVersion() ?? appVersion)}
+                  </span>
+                  {updateStatus?.binary?.hasUpdate ? (
+                    <span className="rounded-full border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                      v{updateStatus.binary.currentVersion} → v{updateStatus.binary.latestVersion}
+                    </span>
+                  ) : updateStatus?.binary ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <CheckCircle2 className="h-3 w-3" /> Up to date
+                    </span>
+                  ) : updateStatus?.binaryCheckFailed ? (
+                    <span className="font-mono text-[10px] text-zinc-500">GitHub unreachable</span>
+                  ) : null}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">
+                  {updateStatus?.binary?.hasUpdate ? (
+                    <>
+                      Run <span className="font-mono text-amber-200">Gauss-Setup.exe</span> to
+                      update seamlessly in place.
+                    </>
+                  ) : (
+                    'Checks GitHub Releases for newer Windows builds.'
+                  )}
+                </div>
+              </div>
+              {updateStatus?.binary?.hasUpdate && (
+                <a
+                  href={updateStatus.binary.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-[11px] font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Setup
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Background Companion Service Card (Web App only) */}
       {!isDesktop && (

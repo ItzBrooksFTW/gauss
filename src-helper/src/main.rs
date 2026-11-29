@@ -31,6 +31,7 @@ mod win_tray {
     use std::mem::{size_of, zeroed};
 
     const WM_DESTROY: u32 = 0x0002;
+    const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
@@ -110,6 +111,7 @@ mod win_tray {
         fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
         fn GetProcAddress(hmodule: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
         fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+        fn OpenMutexW(desired_access: u32, inherit: i32, name: *const u16) -> *mut c_void;
         fn GetLastError() -> u32;
         fn CloseHandle(h: *mut c_void) -> i32;
     }
@@ -118,6 +120,12 @@ mod win_tray {
     extern "system" {
         fn SetProcessDPIAware() -> i32;
         fn GetSystemMetrics(n_index: i32) -> i32;
+        fn MessageBoxW(
+            hwnd: *mut c_void,
+            text: *const u16,
+            caption: *const u16,
+            utype: u32,
+        ) -> i32;
         fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
         fn CreateWindowExW(
             ex_style: u32,
@@ -369,6 +377,17 @@ mod win_tray {
                 }
                 0
             }
+            WM_CLOSE => {
+                if let Some(st) = GLOBAL_STATE.get() {
+                    tray_popup::hide();
+                    st.gamepad.stop();
+                    st.knob.stop();
+                    st.hid.close_all();
+                }
+                remove_tray_icon(hwnd);
+                DestroyWindow(hwnd);
+                0
+            }
             WM_DESTROY => {
                 tray_popup::hide();
                 remove_tray_icon(hwnd);
@@ -379,18 +398,79 @@ mod win_tray {
         }
     }
 
-    pub fn acquire_single_instance() -> Option<*mut c_void> {
-        let name = to_wide("Local\\GaussHelperSingleInstance");
+    pub struct SingleInstanceGuard {
+        helper_mutex: *mut c_void,
+        runtime_mutex: *mut c_void,
+    }
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.runtime_mutex.is_null() {
+                    CloseHandle(self.runtime_mutex);
+                }
+                if !self.helper_mutex.is_null() {
+                    CloseHandle(self.helper_mutex);
+                }
+            }
+        }
+    }
+
+    pub fn acquire_single_instance(silent_on_desktop_conflict: bool) -> Option<SingleInstanceGuard> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const MB_OK: u32 = 0x0000_0000;
+        const MB_ICONINFORMATION: u32 = 0x0000_0040;
+
+        let helper_name = to_wide("Local\\GaussHelperSingleInstance");
+        let desktop_name = to_wide("Local\\GaussDesktopSingleInstance");
+        let runtime_name = to_wide("Local\\GaussRuntimeSingleInstance");
         unsafe {
-            let h = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
-            if h.is_null() {
-                return Some(std::ptr::null_mut());
+            let helper_h = CreateMutexW(std::ptr::null_mut(), 0, helper_name.as_ptr());
+            if helper_h.is_null() {
+                return Some(SingleInstanceGuard {
+                    helper_mutex: std::ptr::null_mut(),
+                    runtime_mutex: std::ptr::null_mut(),
+                });
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                CloseHandle(h);
+                CloseHandle(helper_h);
                 return None;
             }
-            Some(h)
+
+            // Check both the shared runtime mutex and legacy Desktop mutex so Helper never starts alongside Desktop
+            let desktop_existing = OpenMutexW(SYNCHRONIZE, 0, desktop_name.as_ptr());
+            let desktop_running = !desktop_existing.is_null();
+            if desktop_running {
+                CloseHandle(desktop_existing);
+            }
+
+            let runtime_h = CreateMutexW(std::ptr::null_mut(), 0, runtime_name.as_ptr());
+            let runtime_busy = !runtime_h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
+
+            if desktop_running || runtime_busy {
+                if !runtime_h.is_null() {
+                    CloseHandle(runtime_h);
+                }
+                CloseHandle(helper_h);
+                if !silent_on_desktop_conflict {
+                    let title = to_wide("Gauss Helper");
+                    let body = to_wide(
+                        "Gauss Desktop is already running.\n\nGauss Desktop and Gauss Helper cannot run at the same time. Close Gauss Desktop first if you want to use Gauss Helper instead.",
+                    );
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        body.as_ptr(),
+                        title.as_ptr(),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                return None;
+            }
+
+            Some(SingleInstanceGuard {
+                helper_mutex: helper_h,
+                runtime_mutex: runtime_h,
+            })
         }
     }
 
@@ -459,7 +539,10 @@ fn main() {
     win_tray::enable_high_dpi();
 
     #[cfg(windows)]
-    let _single_instance = match win_tray::acquire_single_instance() {
+    let silent_conflict = std::env::args().any(|a| a == "--from-uri" || a == "--silent");
+
+    #[cfg(windows)]
+    let _single_instance = match win_tray::acquire_single_instance(silent_conflict) {
         Some(h) => h,
         None => return,
     };

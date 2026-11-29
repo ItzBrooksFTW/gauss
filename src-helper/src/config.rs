@@ -9,6 +9,7 @@ const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_PATH: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_VALUE_NAME: &str = "GaussHelper";
+const DESKTOP_RUN_VALUE_NAME: &str = "Gauss";
 const URI_PROTOCOL_KEY: &str = r"Software\Classes\gauss-helper";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -177,7 +178,10 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
                     bytes: vec![0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
                 };
                 let _ = approved_key.set_raw_value(RUN_VALUE_NAME, &enabled_val);
+                let _ = approved_key.delete_value(DESKTOP_RUN_VALUE_NAME);
             }
+            // Ensure Gauss Desktop is not also scheduled at Windows startup
+            let _ = run_key.delete_value(DESKTOP_RUN_VALUE_NAME);
         } else {
             let _ = run_key.delete_value(RUN_VALUE_NAME);
         }
@@ -212,7 +216,7 @@ pub fn register_uri_protocol() {
             if let Ok((cmd_key, _)) =
                 root.create_subkey_with_flags(r"shell\open\command", KEY_SET_VALUE)
             {
-                let _ = cmd_key.set_value("", &format!("\"{exe_str}\""));
+                let _ = cmd_key.set_value("", &format!("\"{exe_str}\" --from-uri"));
             }
         }
     }

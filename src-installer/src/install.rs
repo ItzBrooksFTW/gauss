@@ -342,7 +342,10 @@ fn register_helper_uri_protocol(helper_exe: &Path, icon_path: &Path) {
         if let Ok((cmd_key, _)) =
             root.create_subkey_with_flags(r"shell\open\command", KEY_SET_VALUE)
         {
-            let _ = cmd_key.set_value("", &format!("\"{}\"", helper_exe.to_string_lossy()));
+            let _ = cmd_key.set_value(
+                "",
+                &format!("\"{}\" --from-uri", helper_exe.to_string_lossy()),
+            );
         }
     }
 }

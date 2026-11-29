@@ -88,6 +88,8 @@ const STARTUP_APPROVED_PATH: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 #[cfg(windows)]
 const RUN_VALUE_NAME: &str = "Gauss";
+#[cfg(windows)]
+const HELPER_RUN_VALUE_NAME: &str = "GaussHelper";
 
 fn hide_tray_popup(app: &AppHandle) {
     let ts = app.state::<TrayState>();
@@ -426,7 +428,10 @@ fn set_autostart(enabled: bool, start_minimized: bool) -> Result<(), String> {
                     bytes: vec![0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
                 };
                 let _ = approved_key.set_raw_value(RUN_VALUE_NAME, &approved_val);
+                let _ = approved_key.delete_value(HELPER_RUN_VALUE_NAME);
             }
+            // Ensure Gauss Helper is not also scheduled at Windows startup
+            let _ = run_key.delete_value(HELPER_RUN_VALUE_NAME);
         } else {
             let _ = run_key.delete_value(RUN_VALUE_NAME);
             if let Ok(approved_key) =
@@ -745,11 +750,40 @@ fn app_quit(
 }
 
 #[cfg(windows)]
-fn acquire_single_instance_or_focus() -> Option<usize> {
+struct SingleInstanceGuard {
+    desktop_mutex: usize,
+    runtime_mutex: usize,
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h: *mut c_void) -> i32;
+        }
+        unsafe {
+            if self.runtime_mutex != 0 {
+                CloseHandle(self.runtime_mutex as *mut c_void);
+            }
+            if self.desktop_mutex != 0 {
+                CloseHandle(self.desktop_mutex as *mut c_void);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
     use std::ffi::c_void;
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
+    const WM_COMMAND: u32 = 0x0111;
+    const HELPER_ID_QUIT: usize = 1099;
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONINFORMATION: u32 = 0x0000_0040;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -763,16 +797,29 @@ fn acquire_single_instance_or_focus() -> Option<usize> {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut c_void;
         fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
         fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn PostMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn MessageBoxW(
+            hwnd: *mut c_void,
+            text: *const u16,
+            caption: *const u16,
+            utype: u32,
+        ) -> i32;
     }
 
-    let mutex_name: Vec<u16> = "Local\\GaussDesktopSingleInstance\0".encode_utf16().collect();
+    let desktop_name: Vec<u16> = "Local\\GaussDesktopSingleInstance\0".encode_utf16().collect();
+    let runtime_name: Vec<u16> = "Local\\GaussRuntimeSingleInstance\0".encode_utf16().collect();
+    let helper_class: Vec<u16> = "GaussHelperTrayWindow\0".encode_utf16().collect();
+
     unsafe {
-        let handle = CreateMutexW(std::ptr::null_mut(), 0, mutex_name.as_ptr());
-        if handle.is_null() {
-            return Some(0);
+        let desktop_handle = CreateMutexW(std::ptr::null_mut(), 0, desktop_name.as_ptr());
+        if desktop_handle.is_null() {
+            return Some(SingleInstanceGuard {
+                desktop_mutex: 0,
+                runtime_mutex: 0,
+            });
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(handle);
+            CloseHandle(desktop_handle);
             let title: Vec<u16> = "Gauss\0".encode_utf16().collect();
             let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
             if !hwnd.is_null() {
@@ -782,7 +829,56 @@ fn acquire_single_instance_or_focus() -> Option<usize> {
             }
             return None;
         }
-        Some(handle as usize)
+
+        // If Gauss Helper is running, gracefully ask it to quit so Desktop & Helper never run together
+        let helper_hwnd = FindWindowW(helper_class.as_ptr(), std::ptr::null());
+        if !helper_hwnd.is_null() {
+            PostMessageW(helper_hwnd, WM_COMMAND, HELPER_ID_QUIT, 0);
+        }
+
+        let mut runtime_handle: *mut c_void = std::ptr::null_mut();
+        for attempt in 0..50 {
+            let h = CreateMutexW(std::ptr::null_mut(), 0, runtime_name.as_ptr());
+            if h.is_null() {
+                runtime_handle = std::ptr::null_mut();
+                break;
+            }
+            let already = GetLastError() == ERROR_ALREADY_EXISTS;
+            let helper_still_up = !FindWindowW(helper_class.as_ptr(), std::ptr::null()).is_null();
+            if !already && !helper_still_up {
+                runtime_handle = h;
+                break;
+            }
+            CloseHandle(h);
+            if attempt == 0 || attempt == 10 {
+                let hw = FindWindowW(helper_class.as_ptr(), std::ptr::null());
+                if !hw.is_null() {
+                    PostMessageW(hw, WM_COMMAND, HELPER_ID_QUIT, 0);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        if runtime_handle.is_null() {
+            CloseHandle(desktop_handle);
+            let title: Vec<u16> = "Gauss\0".encode_utf16().collect();
+            let body: Vec<u16> =
+                "Gauss Helper is currently running and could not be closed automatically.\n\nClose Gauss Helper from the system tray and try launching Gauss Desktop again.\0"
+                    .encode_utf16()
+                    .collect();
+            MessageBoxW(
+                std::ptr::null_mut(),
+                body.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONINFORMATION,
+            );
+            return None;
+        }
+
+        Some(SingleInstanceGuard {
+            desktop_mutex: desktop_handle as usize,
+            runtime_mutex: runtime_handle as usize,
+        })
     }
 }
 

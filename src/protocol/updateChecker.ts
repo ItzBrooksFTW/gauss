@@ -25,6 +25,27 @@ export interface UpdateCheckResult {
   offlineFallback?: boolean;
 }
 
+export interface WebUpdateResult {
+  currentVersion: string;
+  currentBuildId: string;
+  latestVersion: string;
+  latestBuildId: string;
+  hasUpdate: boolean;
+  checkedAt: number;
+}
+
+export interface AllUpdatesStatus {
+  /** Desktop App update (in Desktop mode) or Gauss Helper update (in Web mode when Helper is connected). */
+  binary: UpdateCheckResult | null;
+  /** Web App update (in Web mode, comparing deployed version.json against the currently loaded bundle). */
+  web: WebUpdateResult | null;
+  /** Whether the GitHub release check failed (e.g. offline or rate-limited). */
+  binaryCheckFailed?: boolean;
+  /** Whether the Web App version.json check failed. */
+  webCheckFailed?: boolean;
+  checkedAt: number;
+}
+
 export function normalizeVersion(raw: string): string {
   return raw.trim().replace(/^v/i, '').split(/[-+]/)[0] || '0.0.0';
 }
@@ -126,52 +147,130 @@ export async function fetchLatestGithubRelease(force = false): Promise<LatestRel
   }
 }
 
+/**
+ * Fetches the live deployed `version.json` with cache bypassed to detect any new
+ * Web App deploy (new version OR hotfix rebuild pushed to GitHub Pages).
+ */
+export async function checkWebAppUpdate(opts: {
+  currentVersion: string;
+  currentBuildId: string;
+}): Promise<WebUpdateResult | null> {
+  const { currentVersion, currentBuildId } = opts;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const url = new URL(`version.json?_=${Date.now()}`, window.location.href).toString();
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { version?: string; buildId?: string };
+    const latestVersion = normalizeVersion(
+      typeof data.version === 'string' ? data.version : currentVersion
+    );
+    const latestBuildId = typeof data.buildId === 'string' ? data.buildId.trim() : '';
+    const normCurrent = normalizeVersion(currentVersion);
+
+    const versionNewer = compareSemver(latestVersion, normCurrent) > 0;
+    const buildChanged =
+      Boolean(latestBuildId) &&
+      Boolean(currentBuildId) &&
+      latestBuildId !== currentBuildId;
+
+    return {
+      currentVersion: normCurrent,
+      currentBuildId,
+      latestVersion,
+      latestBuildId,
+      hasUpdate: versionNewer || buildChanged,
+      checkedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/** Revalidates the entry HTML in the browser cache and refreshes to load the newly pushed Web App. */
+export async function refreshToUpdateWebApp(): Promise<void> {
+  try {
+    await fetch(window.location.href, { cache: 'reload' });
+  } catch {
+    // ignore and still trigger reload
+  }
+  window.location.reload();
+}
+
 export async function checkForUpdates(opts: {
   isDesktop: boolean;
   appVersion: string;
+  buildId: string;
   helperVersion: string | null;
   force?: boolean;
-}): Promise<UpdateCheckResult | null> {
-  const { isDesktop, appVersion, helperVersion, force = false } = opts;
-  if (!isDesktop && !helperVersion) return null;
+}): Promise<AllUpdatesStatus> {
+  const { isDesktop, appVersion, buildId, helperVersion, force = false } = opts;
+  const now = Date.now();
 
-  const target: 'desktop' | 'helper' = isDesktop ? 'desktop' : 'helper';
-  const currentVersion = normalizeVersion(isDesktop ? appVersion : helperVersion!);
+  // Run Web App manifest check (web mode only) and GitHub Releases check (Desktop or connected Helper) in parallel
+  const webPromise: Promise<WebUpdateResult | null> = !isDesktop
+    ? checkWebAppUpdate({ currentVersion: appVersion, currentBuildId: buildId })
+    : Promise.resolve(null);
 
-  const release = await fetchLatestGithubRelease(force);
-  if (release) {
-    // For the helper in the Web App, also treat the live Web App's own version as a floor
-    let latestVersion = release.version;
-    if (target === 'helper' && compareSemver(appVersion, latestVersion) > 0) {
-      latestVersion = normalizeVersion(appVersion);
+  const shouldCheckBinary = isDesktop || Boolean(helperVersion);
+  const releasePromise: Promise<LatestReleaseInfo | null> = shouldCheckBinary
+    ? fetchLatestGithubRelease(force)
+    : Promise.resolve(null);
+
+  const [web, release] = await Promise.all([webPromise, releasePromise]);
+
+  let binary: UpdateCheckResult | null = null;
+  let binaryCheckFailed = false;
+
+  if (shouldCheckBinary) {
+    const target: 'desktop' | 'helper' = isDesktop ? 'desktop' : 'helper';
+    const currentVersion = normalizeVersion(isDesktop ? appVersion : helperVersion!);
+    const effectiveWebVersion = web?.latestVersion ?? normalizeVersion(appVersion);
+
+    if (release) {
+      let latestVersion = release.version;
+      if (target === 'helper' && compareSemver(effectiveWebVersion, latestVersion) > 0) {
+        latestVersion = effectiveWebVersion;
+      }
+      binary = {
+        target,
+        currentVersion,
+        latestVersion,
+        hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+        releaseUrl: release.releaseUrl,
+        downloadUrl: release.downloadUrl,
+        publishedAt: release.publishedAt,
+        checkedAt: Date.now(),
+      };
+    } else if (target === 'helper') {
+      binary = {
+        target: 'helper',
+        currentVersion,
+        latestVersion: effectiveWebVersion,
+        hasUpdate: compareSemver(effectiveWebVersion, currentVersion) > 0,
+        releaseUrl: GAUSS_RELEASES_URL,
+        downloadUrl: GAUSS_INSTALLER_URL,
+        publishedAt: null,
+        checkedAt: Date.now(),
+        offlineFallback: true,
+      };
+    } else {
+      binaryCheckFailed = true;
     }
-    return {
-      target,
-      currentVersion,
-      latestVersion,
-      hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
-      releaseUrl: release.releaseUrl,
-      downloadUrl: release.downloadUrl,
-      publishedAt: release.publishedAt,
-      checkedAt: Date.now(),
-    };
   }
 
-  // Fallback when GitHub API is unreachable/rate-limited: Web App can still compare Helper against Web App version
-  if (target === 'helper') {
-    const webVer = normalizeVersion(appVersion);
-    return {
-      target: 'helper',
-      currentVersion,
-      latestVersion: webVer,
-      hasUpdate: compareSemver(webVer, currentVersion) > 0,
-      releaseUrl: GAUSS_RELEASES_URL,
-      downloadUrl: GAUSS_INSTALLER_URL,
-      publishedAt: null,
-      checkedAt: Date.now(),
-      offlineFallback: true,
-    };
-  }
-
-  return null;
+  return {
+    binary,
+    web,
+    binaryCheckFailed,
+    webCheckFailed: !isDesktop && web === null,
+    checkedAt: now,
+  };
 }
