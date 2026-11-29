@@ -6,7 +6,7 @@ Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD
 - **Windows Installer (`Gauss-Setup.exe`):** https://github.com/ItzBrooksFTW/gauss/releases/latest
 
 > [!NOTE]
-> **Development Note:** This project is vibe coded (AI-assisted), with every feature, firmware behavior, and UI detail tested directly on my own keyboard and iterated on until everything works and feels the way I like it.
+> **Development Note:** This project is vibe coded (AI-assisted). If you're completely averse to that you can stop reading. If you're a bit more openminded, I can assure you that every feature, firmware behavior, and UI detail is tested directly on my own keyboard and iterated on until everything works and feels the way I like it (I am extremely nitpicky).
 
 Use Gauss 100% locally in your browser over WebHID with zero installation, pair the Web App with the lightweight **Gauss Helper** (~670 KB tray service) for native background features, or install the standalone **Gauss Desktop App** — all from one unified Windows installer (no admin required).
 
