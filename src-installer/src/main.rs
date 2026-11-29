@@ -3,8 +3,8 @@
 mod install;
 
 use install::{
-    install_dir, is_already_installed, run_install, run_uninstall, InstallOptions, APP_VERSION,
-    ICON_BYTES,
+    compare_semver, install_dir, installed_version, is_already_installed, run_install,
+    run_uninstall, InstallOptions, APP_VERSION, ICON_BYTES,
 };
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -81,6 +81,7 @@ struct UiState {
     stage: Stage,
     opts: InstallOptions,
     already_installed: bool,
+    installed_ver: Option<String>,
     progress: u32,
     status: String,
     error: String,
@@ -384,10 +385,10 @@ fn opt_rect(idx: usize) -> R {
     R::new(24.0 + col * (cw + 12.0), 300.0 + row * 34.0, cw, 28.0)
 }
 fn primary_btn_rect() -> R {
-    R::new(W - 24.0 - 160.0, H - 62.0, 160.0, 40.0)
+    R::new(W - 24.0 - 172.0, H - 62.0, 172.0, 40.0)
 }
 fn secondary_btn_rect() -> R {
-    R::new(W - 24.0 - 160.0 - 10.0 - 96.0, H - 62.0, 96.0, 40.0)
+    R::new(W - 24.0 - 172.0 - 10.0 - 92.0, H - 62.0, 92.0, 40.0)
 }
 fn left_btn_rect() -> R {
     R::new(24.0, H - 62.0, 114.0, 40.0)
@@ -896,22 +897,76 @@ unsafe fn paint(hwnd: *mut c_void) {
     let old_bmp = SelectObject(mem, bmp);
     let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
 
-    let (stage, opts, already_installed, progress, status, error_msg) = match STATE.lock() {
-        Ok(g) => match g.as_ref() {
-            Some(st) => (
-                st.stage,
-                st.opts.clone(),
-                st.already_installed,
-                st.progress,
-                st.status.clone(),
-                st.error.clone(),
+    let (stage, opts, already_installed, installed_ver, progress, status, error_msg) =
+        match STATE.lock() {
+            Ok(g) => match g.as_ref() {
+                Some(st) => (
+                    st.stage,
+                    st.opts.clone(),
+                    st.already_installed,
+                    st.installed_ver.clone(),
+                    st.progress,
+                    st.status.clone(),
+                    st.error.clone(),
+                ),
+                None => (
+                    Stage::Setup,
+                    InstallOptions::default(),
+                    false,
+                    None,
+                    0,
+                    String::new(),
+                    String::new(),
+                ),
+            },
+            Err(_) => (
+                Stage::Setup,
+                InstallOptions::default(),
+                false,
+                None,
+                0,
+                String::new(),
+                String::new(),
             ),
-            None => (Stage::Setup, InstallOptions::default(), false, 0, String::new(), String::new()),
-        },
-        Err(_) => (Stage::Setup, InstallOptions::default(), false, 0, String::new(), String::new()),
-    };
+        };
     let hover = HOVER.load(Ordering::Relaxed);
     let can_install = opts.install_desktop || opts.install_helper;
+
+    // Version comparison state for header pill, subtitle, and button text
+    let cmp_ver = installed_ver
+        .as_deref()
+        .map(|cur| compare_semver(APP_VERSION, cur));
+    let (pill_text, pill_w, pill_fill, pill_stroke, pill_txt_color) = match (&installed_ver, cmp_ver) {
+        (Some(cur), Some(c)) if c > 0 => (
+            format!("v{cur} \u{2192} v{APP_VERSION}"),
+            126.0f32,
+            0x2234_D399u32,
+            0x6634_D399u32,
+            cref(110, 231, 183),
+        ),
+        (Some(cur), Some(c)) if c < 0 => (
+            format!("v{cur} \u{2192} v{APP_VERSION}"),
+            126.0f32,
+            0x22F5_9E0Bu32,
+            0x66F5_9E0Bu32,
+            cref(252, 211, 77),
+        ),
+        (Some(_), Some(0)) => (
+            format!("v{APP_VERSION} · Installed"),
+            122.0f32,
+            0x1F2D_D4BFu32,
+            0x552D_D4BFu32,
+            cref(94, 234, 212),
+        ),
+        _ => (
+            format!("v{APP_VERSION}"),
+            54.0f32,
+            0x1FF5_9E0Bu32,
+            0x4DF5_9E0Bu32,
+            cref(252, 211, 77),
+        ),
+    };
+    let pill_r = R::new(182.0, 20.0, pill_w, 21.0);
 
     let bg = CreateSolidBrush(cref(11, 14, 21));
     FillRect(mem, &rc, bg);
@@ -939,8 +994,8 @@ unsafe fn paint(hwnd: *mut c_void) {
         p.stroke_round(logo, 12.0, 0x59F5_9E0B, 1.0);
 
         // Version pill
-        p.fill_round(R::new(178.0, 21.0, 50.0, 20.0), 10.0, 0x1FF5_9E0B);
-        p.stroke_round(R::new(178.0, 21.0, 50.0, 20.0), 10.0, 0x4DF5_9E0B, 1.0);
+        p.fill_round(pill_r, 10.5, pill_fill);
+        p.stroke_round(pill_r, 10.5, pill_stroke, 1.0);
 
         // Close button
         if stage != Stage::Working {
@@ -1125,13 +1180,19 @@ unsafe fn paint(hwnd: *mut c_void) {
     let old_font = SelectObject(mem, f_h1);
 
     draw_text(mem, f_h1, cref(244, 244, 245), "Gauss Setup", R::new(76.0, 17.0, 106.0, 26.0), s, DT_LEFT);
-    draw_text(mem, f_pill, cref(252, 211, 77), &format!("v{APP_VERSION}"), R::new(178.0, 21.0, 50.0, 20.0), s, DT_CENTER);
+    draw_text(mem, f_pill, pill_txt_color, &pill_text, pill_r, s, DT_CENTER);
+    let header_sub = match (&installed_ver, cmp_ver) {
+        (Some(cur), Some(c)) if c > 0 => format!("Updating installed v{cur} to v{APP_VERSION} · Desktop App & Web Companion"),
+        (Some(cur), Some(c)) if c < 0 => format!("Changing installed v{cur} to v{APP_VERSION} · Desktop App & Web Companion"),
+        (Some(cur), Some(0)) => format!("Current v{cur} installed · Reinstall or modify components"),
+        _ => "Akko MOD007S V3 HE · Desktop App & Web Companion".to_string(),
+    };
     draw_text(
         mem,
         f_sub,
         cref(148, 152, 164),
-        "Akko MOD007S V3 HE · Desktop App & Web Companion",
-        R::new(76.0, 42.0, 380.0, 18.0),
+        &header_sub,
+        R::new(76.0, 42.0, 392.0, 18.0),
         s,
         DT_LEFT,
     );
@@ -1228,13 +1289,18 @@ unsafe fn paint(hwnd: *mut c_void) {
                 );
             }
             draw_btn_label(mem, f_icon_sm, f_body, None, "Cancel", cref(212, 212, 216), secondary_btn_rect(), s);
-            let install_lbl = if already_installed { "Update / Install" } else { "Install" };
+            let install_lbl = match cmp_ver {
+                Some(c) if c > 0 => format!("Update to v{APP_VERSION}"),
+                Some(0) => "Reinstall / Apply".to_string(),
+                _ if already_installed => format!("Update to v{APP_VERSION}"),
+                _ => format!("Install v{APP_VERSION}"),
+            };
             draw_btn_label(
                 mem,
                 f_icon_sm,
                 f_body,
                 Some(GLYPH_DOWNLOAD),
-                install_lbl,
+                &install_lbl,
                 if can_install { cref(11, 14, 21) } else { cref(113, 113, 122) },
                 primary_btn_rect(),
                 s,
@@ -1260,17 +1326,30 @@ unsafe fn paint(hwnd: *mut c_void) {
         }
         Stage::DoneInstall => {
             draw_text(mem, f_icon_lg, cref(52, 211, 153), GLYPH_CHECK, R::new(W / 2.0 - 28.0, 144.0, 56.0, 56.0), s, DT_CENTER);
-            draw_text(mem, f_h2, cref(244, 244, 245), "Installation Complete", R::new(40.0, 212.0, W - 80.0, 24.0), s, DT_CENTER);
-            let detail = match (opts.install_desktop, opts.install_helper) {
-                (true, true) => "Installed Gauss Desktop App and Gauss Helper. You can launch either from the Start Menu.",
-                (true, false) => "Installed Gauss Desktop App to your Start Menu and AppData folder.",
-                _ => "Installed Gauss Helper! Open the Gauss Web App to use fast native HID, Knob Filter & Gamepad Mode.",
+            let done_title = match (&installed_ver, cmp_ver) {
+                (Some(_), Some(c)) if c > 0 => "Update Complete",
+                _ => "Installation Complete",
+            };
+            draw_text(mem, f_h2, cref(244, 244, 245), done_title, R::new(40.0, 212.0, W - 80.0, 24.0), s, DT_CENTER);
+            let detail = match (&installed_ver, cmp_ver, opts.install_desktop, opts.install_helper) {
+                (Some(cur), Some(c), _, _) if c > 0 => format!(
+                    "Updated Gauss from v{cur} to v{APP_VERSION}. Your saved settings and onboard profiles were preserved."
+                ),
+                (_, _, true, true) => format!(
+                    "Installed Gauss Desktop App and Gauss Helper v{APP_VERSION}. You can launch either from the Start Menu."
+                ),
+                (_, _, true, false) => format!(
+                    "Installed Gauss Desktop App v{APP_VERSION} to your Start Menu and AppData folder."
+                ),
+                _ => format!(
+                    "Installed Gauss Helper v{APP_VERSION}! Open the Gauss Web App to use fast native HID, Knob Filter & Gamepad Mode."
+                ),
             };
             draw_text_px(
                 mem,
                 f_sub,
                 cref(161, 161, 170),
-                detail,
+                &detail,
                 R::new(48.0, 242.0, W - 96.0, 48.0).to_px(s),
                 DT_CENTER | DT_WORDBREAK,
             );
@@ -1436,6 +1515,11 @@ fn main() {
         let uninstall_mode = args.iter().any(|a| a.eq_ignore_ascii_case("--uninstall"));
         let helper_only = args.iter().any(|a| a.eq_ignore_ascii_case("--helper"));
         let (has_desk, has_help) = is_already_installed();
+        let installed_ver = if has_desk || has_help {
+            installed_version()
+        } else {
+            None
+        };
 
         let mut opts = InstallOptions::default();
         if helper_only {
@@ -1455,6 +1539,7 @@ fn main() {
                 },
                 opts,
                 already_installed: has_desk || has_help,
+                installed_ver,
                 progress: 0,
                 status: String::new(),
                 error: String::new(),

@@ -1,37 +1,75 @@
 # Gauss
 
-Open-source WebHID Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
+Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
 
-**Live Web App:** https://itzbrooksftw.github.io/gauss/
+- **Live Web App:** https://itzbrooksftw.github.io/gauss/
+- **Windows Installer (`Gauss-Setup.exe`):** https://github.com/ItzBrooksFTW/gauss/releases/latest
 
-Runs 100% locally in Chromium-based browsers (Chrome, Edge, Opera) with no cloud account, telemetry, or background driver required.
+Use Gauss 100% locally in your browser over WebHID with zero installation, pair the Web App with the lightweight **Gauss Helper** (~670 KB tray service) for native background features, or install the standalone **Gauss Desktop App** — all from one unified Windows installer (no admin required).
+
+---
+
+## Three Ways to Run Gauss
+
+| Mode | Footprint | Highlights |
+| --- | --- | --- |
+| **Web App (WebHID)** | Zero install | Full Hall-effect tuning, DKS, Mod-Tap, SOCD, remapping, macros, RGB painter & diagnostics in Chrome/Edge/Opera. |
+| **Web App + Gauss Helper** | ~670 KB (pure Win32, no WebView2) | Auto-launches via `gauss-helper://`, adds **5× faster batched native HID** (works in any browser with auto-connect), **Rotary Knob 2:1 Filter**, **Analog Gamepad Mode** (ViGEmBus + Snappy Joystick + global hotkey + OSD), and a custom dark tray popup that keeps working even after closing your browser. |
+| **Gauss Desktop App** | Standalone Tauri v2 app | Everything in one native Windows app with custom titlebar, custom tray popup, auto-connect, minimize-to-tray, automatic GitHub update checks, and all background features built in. |
+
+---
 
 ## Features
 
+### Hall Effect & Keyboard Configuration
 - **Per-Key Hall Effect Tuning**: Actuation point (`0.10–3.60 mm`), Continuous Rapid Trigger, top/bottom deadzones, switch profiles, and an interactive switch travel visualizer.
 - **Advanced Key Modes**: SOCD Snap Key, Dynamic Keystroke (DKS), Mod-Tap (MT), and Toggle Key (TGL).
 - **Multi-Layer Remapping & Rotary Knob**: Full Base, Fn Layer 1, and Fn Layer 2 remapping (including rotary knob turn/press actions) with automatic OS keyboard layout detection and ISO/ANSI physical geometry.
 - **Onboard Hardware Macros**: 16 onboard flash slots (`M1`–`M16`) with live keystroke recording, timeline editor, mouse clicks, text insertion, and Play N× / Toggle Loop / Hold to Loop modes.
 - **Lighting & Per-Key RGB Painter**: Built-in lighting modes, brightness/speed controls, and an interactive per-key brush painter with undo/redo.
 - **Live Telemetry & Performance Diagnostics**: Automated Performance Health Check (resting drift, 83-key sensor baseline & noise floor, USB latency, and config bottlenecks), live travel oscilloscope, input timing / chatter / micro-drop monitor, and guided Hall sensor calibration wizard.
+- **Fast Batched Native HID**: Desktop App & Gauss Helper batch HID reads/writes in Rust (`hid_transact_batch` / `hid_send_feature_batch`), skip unchanged keys, and skip unused DKS/MT sub-layers for ~4–6× faster reads and bulk writes.
 - **Demo Mode**: Explore and test the full interface even without a keyboard connected.
 
-## Getting Started
+### Windows Native Background Features *(Gauss Helper or Desktop App)*
+- **Analog Gamepad Mode (Virtual Xbox 360)**: Pure-software Hall-effect analog sticks, triggers, and buttons over Microsoft WHQL-signed **ViGEmBus v1.22.0** (with 1-click SHA-256-verified in-app install & uninstall in Settings) — never modifies your onboard keyboard profiles.
+  - **Snappy Joystick & Analog SOCD**: Choose between **Classic** (`pos − neg`), Wooting-style **Snappy** (deeper opposing key wins at full analog value with last-pressed tie-breaker), or **Last Input** (newest opposing key immediately takes over).
+  - **Circular / Square Stick Clamp**, custom response curves, deadzone & full-travel sliders, 1-click presets (**Movement**, **Racing**, **Dual-Stick**), and lock-free keyboard key suppression.
+  - **Global Toggle Hotkey**: Toggle Gamepad Mode anywhere (even in-game or when bound modifiers are suppressed), with optional subtle audio chime and click-through non-focus-stealing **OSD popup**.
+- **Rotary Knob 2:1 Click Filter**: Fixes the MOD007S V3 HE encoder sending two volume pulses per tactile detent by filtering the in-between pulse cleanly via a Windows `WH_KEYBOARD_LL` hook — zero profile edits and zero volume-bar flicker.
+- **Custom Dark System Tray Popup**: Per-Monitor HiDPI dark Gauss popup with quick P1–P4 profile switching, Knob 2:1 Filter toggle, Gamepad Mode toggle, and Start with Windows toggle (keeps the Windows 11 `^` tray overflow flyout open).
+- **Automatic Update Checks**: Desktop App checks GitHub Releases for new versions of itself, and the Web App checks for new versions of your running **Gauss Helper** — while `Gauss-Setup.exe` cleanly updates in place showing your current vs. target version.
 
-> Close the official Akko Cloud Driver before connecting so your browser can access the keyboard over WebHID.
+---
 
+## Installation (Windows)
+
+> Close the official Akko Cloud Driver before connecting so Gauss can access the keyboard's vendor HID interfaces.
+
+1. Download **`Gauss-Setup.exe`** from the [latest GitHub Release](https://github.com/ItzBrooksFTW/gauss/releases/latest).
+2. Run `Gauss-Setup.exe` (installs per-user to `%LOCALAPPDATA%\Gauss`, no UAC admin prompt required) and pick **Gauss Desktop App**, **Gauss Helper (Web Companion)**, or both.
+3. Uninstall anytime cleanly from **Windows Settings → Installed Apps** or by re-running `Gauss-Setup.exe`.
+
+---
+
+## Development & Building from Source
+
+### Web App
 ```bash
 npm install
-npm run dev
+npm run dev       # http://localhost:5173/
+npm run build     # Type-check + production Vite bundle (dist/)
 ```
 
-Open `http://localhost:5173/` in Chrome, Edge, or Opera.
-
-### Production Build
-
+### Desktop App, Helper & Unified Installer (Windows, requires Rust toolchain)
 ```bash
-npm run build
+npm run desktop:dev      # Run Tauri v2 desktop app in dev mode
+npx tauri build --no-bundle   # Build src-tauri/target/release/gauss.exe
+npm run helper:build     # Build src-helper/target/release/gauss-helper.exe (~670 KB)
+npm run installer:build  # Compress & bundle both into src-installer/target/release/Gauss-Setup.exe
 ```
+
+---
 
 ## Development Note
 

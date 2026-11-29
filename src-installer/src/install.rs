@@ -66,6 +66,51 @@ pub fn is_already_installed() -> (bool, bool) {
     (dir.join("gauss.exe").exists(), dir.join("gauss-helper.exe").exists())
 }
 
+/// Reads the currently installed version from the per-user Uninstall registry key, if present.
+pub fn installed_version() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = hkcu.open_subkey(UNINSTALL_KEY_PATH) {
+            if let Ok(ver) = key.get_value::<String, _>("DisplayVersion") {
+                let clean = ver.trim().trim_start_matches(['v', 'V']).to_string();
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Compares two dot-separated semver strings (>0 if a > b, <0 if a < b, 0 if equal).
+pub fn compare_semver(a: &str, b: &str) -> i32 {
+    let parse = |s: &str| -> Vec<u32> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect()
+    };
+    let pa = parse(a);
+    let pb = parse(b);
+    let len = pa.len().max(pb.len()).max(3);
+    for i in 0..len {
+        let da = *pa.get(i).unwrap_or(&0);
+        let db = *pb.get(i).unwrap_or(&0);
+        if da != db {
+            return if da > db { 1 } else { -1 };
+        }
+    }
+    0
+}
+
 #[cfg(windows)]
 fn decompress_lznt1(framed: &[u8]) -> Result<Vec<u8>, String> {
     use std::ffi::c_void;

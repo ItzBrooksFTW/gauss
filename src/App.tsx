@@ -54,6 +54,7 @@ import {
   gamepadPlayChime,
   gamepadSetHotkey,
   getHelperPhase,
+  getHelperVersion,
   hideToTray,
   isHelperConnected,
   isTauriDesktop,
@@ -79,6 +80,9 @@ import {
 } from './protocol/desktopHid';
 import { makeMacroKeycode } from './protocol/macroCodec';
 import { MockAkkoTransport } from './protocol/mockDevice';
+import { checkForUpdates, type UpdateCheckResult } from './protocol/updateChecker';
+
+declare const __APP_VERSION__: string;
 import type {
   DeviceSettings,
   KeyHallConfig,
@@ -1051,6 +1055,54 @@ export default function App() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.1';
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const handleCheckUpdates = useCallback(
+    async (force = false) => {
+      if (!isDesktop && !helperConnected) {
+        setUpdateInfo(null);
+        return;
+      }
+      setCheckingUpdate(true);
+      try {
+        const res = await checkForUpdates({
+          isDesktop,
+          appVersion,
+          helperVersion: isDesktop ? null : getHelperVersion(),
+          force,
+        });
+        setUpdateInfo(res);
+        if (force) {
+          if (!res) {
+            flashStatus('Could not reach GitHub Releases to check for updates');
+          } else if (res.hasUpdate) {
+            flashStatus(
+              `${res.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper'} update available: v${res.currentVersion} → v${res.latestVersion}`
+            );
+          } else {
+            flashStatus(
+              `${res.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper'} v${res.currentVersion} is up to date`
+            );
+          }
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [isDesktop, helperConnected, appVersion, flashStatus]
+  );
+
+  // Check GitHub Releases automatically on Desktop launch or when Gauss Helper connects in Web App
+  useEffect(() => {
+    if (isDesktop || helperConnected) {
+      void handleCheckUpdates(false);
+    } else {
+      setUpdateInfo(null);
+    }
+  }, [isDesktop, helperConnected, handleCheckUpdates]);
+
   const webHidSupported = typeof navigator !== 'undefined' && 'hid' in navigator;
   const hidSupported = hasNative || webHidSupported;
   const autoConnectAttemptedRef = useRef(false);
@@ -1549,6 +1601,39 @@ export default function App() {
             </button>
           </div>
 
+          {updateInfo?.hasUpdate && (
+            <div className="mx-auto mt-5 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-amber-200">
+                  {updateInfo.target === 'desktop'
+                    ? 'New Gauss Desktop Version Available'
+                    : 'New Gauss Helper Version Available'}
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] text-amber-200/80">
+                  v{updateInfo.currentVersion} → v{updateInfo.latestVersion}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <a
+                  href={updateInfo.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Update
+                </a>
+                <a
+                  href={updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-medium text-amber-200 transition hover:border-amber-400"
+                >
+                  Notes
+                </a>
+              </div>
+            </div>
+          )}
+
           {!hasNative && helperTrying && (
             <div className="mx-auto mt-6 inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-2 text-xs font-medium text-teal-200">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
@@ -1788,6 +1873,18 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {updateInfo?.hasUpdate && (
+                <a
+                  href={updateInfo.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`Download Gauss Setup to update ${updateInfo.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper'} from v${updateInfo.currentVersion} to v${updateInfo.latestVersion}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
+                >
+                  <Download className="h-3 w-3 text-amber-400" />
+                  {updateInfo.target === 'desktop' ? 'Update' : 'Helper'} v{updateInfo.latestVersion}
+                </a>
+              )}
               {!isDesktop && helperConnected && (
                 <button
                   onClick={() => setActiveTab('appSettings')}
@@ -2063,6 +2160,9 @@ export default function App() {
                 onSetOsLayoutOverride={osLayout.setOverride}
                 onHideToTray={() => void hideToTray()}
                 onQuitDesktop={() => void quitDesktopApp()}
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                onCheckUpdates={handleCheckUpdates}
                 onNotify={flashStatus}
               />
             )}
@@ -2073,6 +2173,9 @@ export default function App() {
                 isSimulator={transportRef.current?.isSimulator ?? false}
                 osLayoutLabel={osLayout.detectedName}
                 webHidSupported={webHidSupported}
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                onCheckUpdates={handleCheckUpdates}
               />
             )}
           </div>

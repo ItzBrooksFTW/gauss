@@ -4,15 +4,25 @@ import {
   ClipboardCheck,
   Copy,
   Cpu,
+  Download,
+  ExternalLink,
   Globe,
   HardDrive,
   Keyboard,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { POLLING_RATES } from '../data/ukIsoLayout';
-import { isHelperConnected, isTauriDesktop } from '../protocol/desktopHid';
+import {
+  GAUSS_INSTALLER_URL,
+  GAUSS_RELEASES_URL,
+  getHelperVersion,
+  isHelperConnected,
+  isTauriDesktop,
+} from '../protocol/desktopHid';
 import type { KeyboardSnapshot } from '../protocol/types';
+import type { UpdateCheckResult } from '../protocol/updateChecker';
 
 declare const __APP_VERSION__: string;
 
@@ -43,6 +53,9 @@ interface AboutPanelProps {
   isSimulator: boolean;
   osLayoutLabel: string;
   webHidSupported: boolean;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  onCheckUpdates: (force?: boolean) => Promise<void>;
 }
 
 const FEATURES = [
@@ -50,11 +63,16 @@ const FEATURES = [
   'Continuous Rapid Trigger',
   'SOCD Snap Key',
   'DKS · Mod-Tap · Toggle',
+  'Analog Gamepad Mode (Xbox 360)',
+  'Snappy Joystick & Analog SOCD',
+  'Rotary Knob 2:1 Click Filter',
   'Base / Fn1 / Fn2 + Rotary Knob',
   '16 Onboard Hardware Macros',
   'Per-Key RGB Painter',
   'Guided Hall Calibration',
   'Performance Health Diagnostics',
+  'Batched Native HID (Gauss Helper)',
+  'Custom Dark Tray Popup & OSD',
 ];
 
 export const AboutPanel: React.FC<AboutPanelProps> = ({
@@ -62,17 +80,27 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   isSimulator,
   osLayoutLabel,
   webHidSupported,
+  updateInfo,
+  checkingUpdate,
+  onCheckUpdates,
 }) => {
   const [copied, setCopied] = useState(false);
 
   const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.1';
   const isDesktop = isTauriDesktop();
   const helperActive = !isDesktop && isHelperConnected();
+  const helperVer = helperActive ? getHelperVersion() : null;
   const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
 
   const handleCopyInfo = async () => {
     const lines = [
-      `Gauss v${appVersion} (${isDesktop ? 'Desktop' : helperActive ? 'Web + Gauss Helper' : 'Web'})`,
+      `Gauss v${appVersion} (${
+        isDesktop
+          ? 'Desktop App'
+          : helperActive
+            ? `Web + Gauss Helper v${helperVer ?? '?'}`
+            : 'Web App'
+      })`,
       `Device: ${snapshot.info.productName} (ID ${snapshot.info.deviceId})`,
       `Connection: ${
         isSimulator
@@ -108,34 +136,147 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               <GaussMark className="h-8 w-8 text-amber-400" />
             </div>
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-bold tracking-tight text-zinc-100">Gauss</h2>
                 <span className="rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300">
                   v{appVersion}
                 </span>
+                {helperActive && helperVer && (
+                  <span className="rounded-full border border-teal-500/35 bg-teal-500/12 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-teal-300">
+                    Helper v{helperVer}
+                  </span>
+                )}
               </div>
-              <p className="mt-1 text-xs text-zinc-400">
-                Open-source WebHID Hall-effect keyboard configurator — 100% local in your browser with
-                zero cloud account or background driver required.
+              <p className="mt-1 max-w-md text-xs text-zinc-400">
+                Open-source Hall-effect keyboard configurator for the Akko MOD007S V3 HE / YOTD V2 —
+                available as a zero-install WebHID app, with an optional lightweight Windows Helper
+                companion or standalone Desktop App.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleCopyInfo}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 transition hover:border-amber-400/70 hover:text-amber-200 active:scale-[0.98]"
-          >
-            {copied ? (
-              <>
-                <ClipboardCheck className="h-3.5 w-3.5 text-emerald-400" /> Copied Info
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" /> Copy System Info
-              </>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="https://github.com/ItzBrooksFTW/gauss"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+            >
+              GitHub <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyInfo}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 transition hover:border-amber-400/70 hover:text-amber-200 active:scale-[0.98]"
+            >
+              {copied ? (
+                <>
+                  <ClipboardCheck className="h-3.5 w-3.5 text-emerald-400" /> Copied Info
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" /> Copy System Info
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Updates & Companion Version Card */}
+      <div className="rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-zinc-100">
+                {isDesktop
+                  ? 'Desktop App Updates'
+                  : helperActive
+                    ? 'Gauss Helper Updates'
+                    : 'Windows Desktop App & Helper'}
+              </h3>
+              {updateInfo ? (
+                updateInfo.hasUpdate ? (
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-amber-300">
+                    v{updateInfo.currentVersion} → v{updateInfo.latestVersion}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" /> Up to date (v{updateInfo.currentVersion})
+                  </span>
+                )
+              ) : null}
+            </div>
+            <p className="mt-1 text-xs text-zinc-400">
+              {isDesktop ? (
+                updateInfo?.hasUpdate ? (
+                  <>
+                    A newer version of <strong>Gauss Desktop</strong> (v{updateInfo.latestVersion})
+                    is ready. Download <span className="font-mono text-zinc-200">Gauss-Setup.exe</span>{' '}
+                    to update seamlessly without losing your settings.
+                  </>
+                ) : (
+                  <>
+                    Running <strong>Gauss Desktop v{appVersion}</strong>. Checks GitHub Releases
+                    automatically on launch.
+                  </>
+                )
+              ) : helperActive ? (
+                updateInfo?.hasUpdate ? (
+                  <>
+                    A newer version of <strong>Gauss Helper</strong> (v{updateInfo.latestVersion}) is
+                    available. Run <span className="font-mono text-zinc-200">Gauss-Setup.exe</span>{' '}
+                    to update from v{updateInfo.currentVersion} in place.
+                  </>
+                ) : (
+                  <>
+                    Connected to <strong>Gauss Helper v{helperVer ?? appVersion}</strong>. The Web App
+                    updates automatically and checks GitHub Releases for new Helper builds.
+                  </>
+                )
+              ) : (
+                <>
+                  Want Rotary Knob 2:1 Filter, Analog Gamepad Mode (Xbox 360 + Snappy Joystick),
+                  global hotkeys, and 5× faster batched HID? Install the unified{' '}
+                  <span className="font-mono text-zinc-200">Gauss-Setup.exe</span> (Desktop App +
+                  670 KB Web Helper).
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {(updateInfo?.hasUpdate || (!isDesktop && !helperActive)) && (
+              <a
+                href={updateInfo?.downloadUrl ?? GAUSS_INSTALLER_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {updateInfo?.hasUpdate ? 'Download Update' : 'Download Gauss Setup'}
+              </a>
             )}
-          </button>
+            <a
+              href={updateInfo?.releaseUrl ?? GAUSS_RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+            >
+              Releases <ExternalLink className="h-3 w-3" />
+            </a>
+            {(isDesktop || helperActive) && (
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void onCheckUpdates(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:border-teal-400/70 hover:text-teal-200 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                {checkingUpdate ? 'Checking…' : 'Check Now'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -229,9 +370,9 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               >
                 <CheckCircle2 className="h-3 w-3" />
                 {isDesktop
-                  ? 'Native Windows HID'
+                  ? 'Native Windows HID (Batched)'
                   : helperActive
-                    ? 'Native HID (Gauss Helper)'
+                    ? 'Native HID via Gauss Helper'
                     : webHidSupported
                       ? 'WebHID Supported'
                       : 'Unavailable (Demo Only)'}
@@ -240,7 +381,12 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             <div className="flex items-center justify-between gap-2">
               <dt className="text-zinc-500">Storage</dt>
               <dd className="inline-flex items-center gap-1 text-zinc-300">
-                <HardDrive className="h-3 w-3 text-zinc-500" /> Onboard Flash + Local Browser
+                <HardDrive className="h-3 w-3 text-zinc-500" />
+                {isDesktop
+                  ? 'Onboard Flash + Local AppData'
+                  : helperActive
+                    ? 'Onboard Flash + Helper Config'
+                    : 'Onboard Flash + Local Browser'}
               </dd>
             </div>
           </dl>
@@ -269,7 +415,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 text-[11px] text-zinc-500">
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
-          Runs locally via WebHID — no analytics, no telemetry, no external servers.
+          100% local HID — no accounts, no analytics, no telemetry (only checks GitHub Releases for updates).
         </span>
         <span>Licensed under AGPL-3.0 · Not affiliated with Akko.</span>
       </div>
