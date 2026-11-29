@@ -1055,7 +1055,7 @@ export default function App() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.1';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.2';
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
