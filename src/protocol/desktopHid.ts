@@ -1,5 +1,6 @@
 import {
   createHelperHidLink,
+  getHelperPhase,
   getHelperVersion,
   helperGet,
   helperPost,
@@ -7,16 +8,23 @@ import {
   onHelperEvent,
   probeHelper,
   startHelperMonitor,
+  subscribeHelperPhase,
   subscribeHelperStatus,
+  tryLaunchHelper,
+  type HelperPhase,
 } from './helperClient';
 
 export {
   createHelperHidLink,
+  getHelperPhase,
   getHelperVersion,
   isHelperConnected,
   probeHelper,
   startHelperMonitor,
+  subscribeHelperPhase,
   subscribeHelperStatus,
+  tryLaunchHelper,
+  type HelperPhase,
 };
 
 export const GAUSS_RELEASES_URL = 'https://github.com/ItzBrooksFTW/gauss/releases/latest';

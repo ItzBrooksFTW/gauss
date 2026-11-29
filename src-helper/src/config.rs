@@ -9,6 +9,7 @@ const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_PATH: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_VALUE_NAME: &str = "GaussHelper";
+const URI_PROTOCOL_KEY: &str = r"Software\Classes\gauss-helper";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,5 +187,33 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     {
         let _ = enabled;
         Ok(())
+    }
+}
+
+/// Registers per-user `gauss-helper://` URI handler in HKCU\Software\Classes so the Web App can
+/// launch Gauss Helper on demand without UAC admin privileges.
+pub fn register_uri_protocol() {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+        use winreg::RegKey;
+
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let exe_str = exe.to_string_lossy();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok((root, _)) = hkcu.create_subkey_with_flags(URI_PROTOCOL_KEY, KEY_SET_VALUE) {
+            let _ = root.set_value("", &"URL:Gauss Helper Protocol");
+            let _ = root.set_value("URL Protocol", &"");
+            if let Ok((icon_key, _)) = root.create_subkey_with_flags("DefaultIcon", KEY_SET_VALUE) {
+                let _ = icon_key.set_value("", &format!("\"{exe_str}\",0"));
+            }
+            if let Ok((cmd_key, _)) =
+                root.create_subkey_with_flags(r"shell\open\command", KEY_SET_VALUE)
+            {
+                let _ = cmd_key.set_value("", &format!("\"{exe_str}\""));
+            }
+        }
     }
 }

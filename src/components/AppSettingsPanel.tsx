@@ -27,14 +27,17 @@ import {
   gamepadProbeDriver,
   gamepadUninstallVigembus,
   getAutostart,
+  getHelperPhase,
   getHelperVersion,
   getKnobFilterStats,
   isHelperConnected,
   isTauriDesktop,
-  probeHelper,
   resetKnobFilterCounts,
   setAutostart,
+  subscribeHelperPhase,
   subscribeHelperStatus,
+  tryLaunchHelper,
+  type HelperPhase,
 } from '../protocol/desktopHid';
 import { StudioNumberInput } from './StudioNumberInput';
 import { StudioSelect } from './StudioSelect';
@@ -78,12 +81,19 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
 }) => {
   const isDesktop = isTauriDesktop();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
+  const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   const [helperChecking, setHelperChecking] = useState(false);
   useEffect(() => {
     if (isDesktop) return;
-    return subscribeHelperStatus(setHelperConnected);
+    const unsubStatus = subscribeHelperStatus(setHelperConnected);
+    const unsubPhase = subscribeHelperPhase(setHelperPhase);
+    return () => {
+      unsubStatus();
+      unsubPhase();
+    };
   }, [isDesktop]);
   const hasNative = isDesktop || helperConnected;
+  const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [startMinimized, setStartMinimized] = useState(true);
@@ -109,9 +119,13 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
     if (isDesktop || helperChecking) return;
     setHelperChecking(true);
     try {
-      const ok = await probeHelper(1000);
+      const ok = await tryLaunchHelper();
       setHelperConnected(ok);
-      onNotify(ok ? 'Connected to Gauss Helper background service' : 'Gauss Helper not detected on 127.0.0.1:47629');
+      onNotify(
+        ok
+          ? 'Connected to Gauss Helper background service'
+          : 'Gauss Helper did not respond — install Gauss Setup if not installed yet'
+      );
     } finally {
       setHelperChecking(false);
     }
@@ -291,6 +305,11 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
                   Connected{getHelperVersion() ? ` · v${getHelperVersion()}` : ''}
                 </span>
+              ) : helperTrying ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/10 px-2.5 py-0.5 font-mono text-[10.5px] text-teal-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  {helperPhase === 'launching' ? 'Starting…' : 'Checking…'}
+                </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
                   Not Running
@@ -298,13 +317,13 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
               )}
               <button
                 type="button"
-                disabled={helperChecking}
+                disabled={helperChecking || helperTrying}
                 onClick={() => void handleRecheckHelper()}
-                title="Check for local Gauss Helper on 127.0.0.1:47629"
+                title="Try launching or connecting to local Gauss Helper"
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-50"
               >
-                <RefreshCw className={`h-3 w-3 ${helperChecking ? 'animate-spin' : ''}`} />
-                Re-check
+                <RefreshCw className={`h-3 w-3 ${helperChecking || helperTrying ? 'animate-spin' : ''}`} />
+                {helperConnected ? 'Re-check' : 'Launch / Retry'}
               </button>
             </div>
           </div>
@@ -319,6 +338,12 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   global hotkey &amp; OSD), and tray profile switching are active—and keep running in
                   the background even after you close this browser tab.
                 </>
+              ) : helperTrying ? (
+                <>
+                  Attempting to start <span className="font-mono text-teal-300">gauss-helper.exe</span>{' '}
+                  via <span className="font-mono text-zinc-300">gauss-helper://</span> and connect on{' '}
+                  <span className="font-mono text-zinc-300">127.0.0.1:47629</span>…
+                </>
               ) : (
                 <>
                   Install the lightweight <span className="font-mono text-zinc-200">Gauss Helper</span>{' '}
@@ -329,7 +354,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 </>
               )}
             </div>
-            {!helperConnected && (
+            {!helperConnected && !helperTrying && (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <a
                   href={GAUSS_INSTALLER_URL}

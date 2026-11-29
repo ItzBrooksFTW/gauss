@@ -53,6 +53,7 @@ import {
   gamepadConfigure,
   gamepadPlayChime,
   gamepadSetHotkey,
+  getHelperPhase,
   hideToTray,
   isHelperConnected,
   isTauriDesktop,
@@ -66,12 +67,15 @@ import {
   setMinimizeToTray,
   showOsdToast,
   startHelperMonitor,
+  subscribeHelperPhase,
   subscribeHelperStatus,
   syncHelperPrefs,
   syncTrayState,
+  tryLaunchHelper,
   updateTrayTooltip,
   type GamepadConfig,
   type GamepadHotkey,
+  type HelperPhase,
 } from './protocol/desktopHid';
 import { makeMacroKeycode } from './protocol/macroCodec';
 import { MockAkkoTransport } from './protocol/mockDevice';
@@ -1033,12 +1037,19 @@ export default function App() {
 
   const isDesktop = isTauriDesktop();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
+  const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   useEffect(() => {
     if (isDesktop) return;
     startHelperMonitor();
-    return subscribeHelperStatus(setHelperConnected);
+    const unsubStatus = subscribeHelperStatus(setHelperConnected);
+    const unsubPhase = subscribeHelperPhase(setHelperPhase);
+    return () => {
+      unsubStatus();
+      unsubPhase();
+    };
   }, [isDesktop]);
   const hasNative = isDesktop || helperConnected;
+  const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
   const webHidSupported = typeof navigator !== 'undefined' && 'hid' in navigator;
   const hidSupported = hasNative || webHidSupported;
@@ -1538,7 +1549,16 @@ export default function App() {
             </button>
           </div>
 
-          {!hasNative && (
+          {!hasNative && helperTrying && (
+            <div className="mx-auto mt-6 inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-2 text-xs font-medium text-teal-200">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
+              {helperPhase === 'launching'
+                ? 'Starting Gauss Helper…'
+                : 'Checking for Gauss Helper…'}
+            </div>
+          )}
+
+          {!hasNative && !helperTrying && (
             <div className="mx-auto mt-6 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/75 px-4 py-3 text-left">
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-zinc-200">
@@ -1551,7 +1571,14 @@ export default function App() {
                   admin required).
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void tryLaunchHelper()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:border-teal-400/70 hover:text-teal-200"
+                >
+                  <Play className="h-3.5 w-3.5 text-teal-400" /> Launch Helper
+                </button>
                 <a
                   href={GAUSS_INSTALLER_URL}
                   target="_blank"

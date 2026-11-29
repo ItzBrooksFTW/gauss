@@ -11,6 +11,7 @@ const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_PATH: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const UNINSTALL_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Gauss";
+const URI_PROTOCOL_KEY: &str = r"Software\Classes\gauss-helper";
 
 #[derive(Clone, Debug)]
 pub struct InstallOptions {
@@ -282,6 +283,26 @@ fn set_startup_entry(value_name: &str, cmd: Option<&str>) {
 }
 
 #[cfg(windows)]
+fn register_helper_uri_protocol(helper_exe: &Path, icon_path: &Path) {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok((root, _)) = hkcu.create_subkey_with_flags(URI_PROTOCOL_KEY, KEY_SET_VALUE) {
+        let _ = root.set_value("", &"URL:Gauss Helper Protocol");
+        let _ = root.set_value("URL Protocol", &"");
+        if let Ok((icon_key, _)) = root.create_subkey_with_flags("DefaultIcon", KEY_SET_VALUE) {
+            let _ = icon_key.set_value("", &icon_path.to_string_lossy().to_string());
+        }
+        if let Ok((cmd_key, _)) =
+            root.create_subkey_with_flags(r"shell\open\command", KEY_SET_VALUE)
+        {
+            let _ = cmd_key.set_value("", &format!("\"{}\"", helper_exe.to_string_lossy()));
+        }
+    }
+}
+
+#[cfg(windows)]
 fn register_uninstall_entry(
     dir: &Path,
     uninstaller_exe: &Path,
@@ -399,8 +420,11 @@ pub fn run_install<F: Fn(u32, &str)>(opts: &InstallOptions, on_progress: F) -> R
         on_progress(58, "Extracting Gauss Helper (Web Companion)…");
         let raw = decompress_lznt1(HELPER_PAYLOAD)?;
         total_bytes += raw.len();
-        fs::write(dir.join("gauss-helper.exe"), &raw)
+        let helper_path = dir.join("gauss-helper.exe");
+        fs::write(&helper_path, &raw)
             .map_err(|e| format!("Failed to write gauss-helper.exe: {e}"))?;
+        #[cfg(windows)]
+        register_helper_uri_protocol(&helper_path, &icon_path);
     }
 
     on_progress(74, "Registering Windows uninstaller…");
@@ -509,6 +533,7 @@ pub fn run_uninstall<F: Fn(u32, &str)>(on_progress: F) -> Result<(), String> {
         set_startup_entry("GaussHelper", None);
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let _ = hkcu.delete_subkey_all(UNINSTALL_KEY_PATH);
+        let _ = hkcu.delete_subkey_all(URI_PROTOCOL_KEY);
     }
 
     on_progress(65, "Removing shortcuts…");

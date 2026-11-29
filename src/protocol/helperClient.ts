@@ -1,6 +1,9 @@
 import type { HidLink, HidTransactRequest } from './desktopHid';
 
 export const HELPER_BASE = 'http://127.0.0.1:47629';
+export const HELPER_URI = 'gauss-helper://start';
+
+export type HelperPhase = 'checking' | 'launching' | 'connected' | 'unavailable';
 
 export interface HelperHealth {
   ok: boolean;
@@ -12,18 +15,33 @@ export interface HelperHealth {
 }
 
 type StatusCb = (connected: boolean) => void;
+type PhaseCb = (phase: HelperPhase) => void;
 type EventCb = (payload: unknown) => void;
 
 let helperConnected = false;
 let helperVersion: string | null = null;
+let helperPhase: HelperPhase = isTauri() ? 'unavailable' : 'checking';
 let eventSource: EventSource | null = null;
 let monitorStarted = false;
+let launchInFlight: Promise<boolean> | null = null;
 
 const statusListeners = new Set<StatusCb>();
+const phaseListeners = new Set<PhaseCb>();
 const eventListeners = new Map<string, Set<EventCb>>();
 
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function isWindowsBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Windows/i.test(navigator.userAgent);
+}
+
+function setPhase(next: HelperPhase) {
+  if (helperPhase === next) return;
+  helperPhase = next;
+  for (const cb of phaseListeners) cb(next);
 }
 
 function setConnected(next: boolean, version: string | null = null) {
@@ -32,13 +50,37 @@ function setConnected(next: boolean, version: string | null = null) {
   helperVersion = next ? version : null;
 
   if (next) {
+    setPhase('connected');
     ensureEventSource();
   } else {
     closeEventSource();
+    if (helperPhase === 'connected') {
+      setPhase('unavailable');
+    }
   }
 
   if (changed) {
     for (const cb of statusListeners) cb(next);
+  }
+}
+
+function triggerHelperUri(): void {
+  if (typeof document === 'undefined' || !isWindowsBrowser()) return;
+  try {
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.src = HELPER_URI;
+    document.body.appendChild(iframe);
+    window.setTimeout(() => {
+      try {
+        iframe.remove();
+      } catch {
+        // ignore
+      }
+    }, 800);
+  } catch {
+    // ignore
   }
 }
 
@@ -92,6 +134,10 @@ export function isHelperConnected(): boolean {
   return !isTauri() && helperConnected;
 }
 
+export function getHelperPhase(): HelperPhase {
+  return isTauri() ? 'unavailable' : helperPhase;
+}
+
 export function getHelperVersion(): string | null {
   return helperConnected ? helperVersion : null;
 }
@@ -99,6 +145,11 @@ export function getHelperVersion(): string | null {
 export function subscribeHelperStatus(cb: StatusCb): () => void {
   statusListeners.add(cb);
   return () => statusListeners.delete(cb);
+}
+
+export function subscribeHelperPhase(cb: PhaseCb): () => void {
+  phaseListeners.add(cb);
+  return () => phaseListeners.delete(cb);
 }
 
 export function onHelperEvent<T = unknown>(eventName: string, cb: (payload: T) => void): () => void {
@@ -144,17 +195,61 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
   }
 }
 
+/**
+ * Attempts to launch an installed Gauss Helper via `gauss-helper://start` and polls
+ * `127.0.0.1:47629/api/health` for ~2.1s before declaring it unavailable.
+ */
+export function tryLaunchHelper(): Promise<boolean> {
+  if (isTauri() || typeof window === 'undefined') return Promise.resolve(false);
+  if (helperConnected) {
+    setPhase('connected');
+    return Promise.resolve(true);
+  }
+  if (launchInFlight) return launchInFlight;
+
+  launchInFlight = (async () => {
+    setPhase('checking');
+    if (await probeHelper(450)) {
+      return true;
+    }
+
+    if (isWindowsBrowser()) {
+      setPhase('launching');
+      triggerHelperUri();
+      // Poll for up to ~2.1s while gauss-helper.exe starts its loopback server
+      for (let i = 0; i < 7; i++) {
+        await new Promise((r) => window.setTimeout(r, 300));
+        if (await probeHelper(350)) {
+          return true;
+        }
+      }
+    }
+
+    if (!helperConnected) {
+      setPhase('unavailable');
+    }
+    return helperConnected;
+  })().finally(() => {
+    launchInFlight = null;
+  });
+
+  return launchInFlight;
+}
+
 export function startHelperMonitor(): void {
   if (monitorStarted || isTauri() || typeof window === 'undefined') return;
   monitorStarted = true;
-  void probeHelper(700);
+  // On initial page load, check health and try launching installed Gauss Helper before showing Download UI
+  void tryLaunchHelper();
   window.setInterval(() => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible' && !launchInFlight) {
       void probeHelper(700);
     }
   }, 4500);
   window.addEventListener('focus', () => {
-    void probeHelper(700);
+    if (!launchInFlight) {
+      void probeHelper(700);
+    }
   });
 }
 

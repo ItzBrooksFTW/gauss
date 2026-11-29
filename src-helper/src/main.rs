@@ -464,6 +464,9 @@ fn main() {
         None => return,
     };
 
+    // Register gauss-helper:// URI protocol so the Web App can auto-launch the helper on demand
+    config::register_uri_protocol();
+
     let persisted = load_config();
     let knob = Arc::new(KnobFilterState::default());
     let gamepad = Arc::new(GamepadState::default());

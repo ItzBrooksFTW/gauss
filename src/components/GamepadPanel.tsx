@@ -28,15 +28,18 @@ import {
   gamepadInstallVigembus,
   gamepadProbeDriver,
   gamepadSetHotkeySuspended,
+  getHelperPhase,
   isHelperConnected,
   isTauriDesktop,
-  probeHelper,
+  subscribeHelperPhase,
   subscribeHelperStatus,
+  tryLaunchHelper,
   type GamepadBinding,
   type GamepadConfig,
   type GamepadHotkey,
   type GamepadLivePreview,
   type GamepadTarget,
+  type HelperPhase,
   type StickSocdMode,
 } from '../protocol/desktopHid';
 import { CommitSlider } from './CommitSlider';
@@ -318,11 +321,18 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
 }) => {
   const isDesktop = isTauriDesktop();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
+  const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   useEffect(() => {
     if (isDesktop) return;
-    return subscribeHelperStatus(setHelperConnected);
+    const unsubStatus = subscribeHelperStatus(setHelperConnected);
+    const unsubPhase = subscribeHelperPhase(setHelperPhase);
+    return () => {
+      unsubStatus();
+      unsubPhase();
+    };
   }, [isDesktop]);
   const hasNative = isDesktop || helperConnected;
+  const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
   const [preview, setPreview] = useState<GamepadLivePreview>(DEFAULT_PREVIEW);
   const [probing, setProbing] = useState(hasNative);
@@ -681,7 +691,18 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
         </div>
       )}
 
-      {!hasNative && (
+      {!hasNative && helperTrying && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-500/35 bg-teal-500/10 px-4 py-3 text-xs text-teal-200">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-teal-400" />
+          <span>
+            {helperPhase === 'launching'
+              ? 'Trying to start Gauss Helper in the background…'
+              : 'Checking for local Gauss Helper…'}
+          </span>
+        </div>
+      )}
+
+      {!hasNative && !helperTrying && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3.5 text-xs text-amber-100">
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <Gamepad2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
@@ -698,6 +719,22 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                void tryLaunchHelper().then((ok) => {
+                  setHelperConnected(ok);
+                  onNotify(
+                    ok
+                      ? 'Connected to Gauss Helper!'
+                      : 'Gauss Helper did not respond — install Gauss Setup if not installed yet.'
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/45 bg-zinc-950/70 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400"
+            >
+              <RefreshCw className="h-3 w-3" /> Launch Helper
+            </button>
             <a
               href={GAUSS_INSTALLER_URL}
               target="_blank"
@@ -714,22 +751,6 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
             >
               Releases <ExternalLink className="h-3 w-3" />
             </a>
-            <button
-              type="button"
-              onClick={() =>
-                void probeHelper(900).then((ok) => {
-                  setHelperConnected(ok);
-                  onNotify(
-                    ok
-                      ? 'Connected to Gauss Helper!'
-                      : 'Gauss Helper not detected yet — launch it after installing.'
-                  );
-                })
-              }
-              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400"
-            >
-              <RefreshCw className="h-3 w-3" /> Re-check
-            </button>
           </div>
         </div>
       )}
