@@ -1,4 +1,8 @@
-# 🟠 Gauss
+<p align="center">
+  <img src="src-tauri/icons/icon.png" alt="Gauss logo" width="160">
+</p>
+
+# Gauss
 
 Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
 
