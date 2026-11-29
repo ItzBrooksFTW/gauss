@@ -375,7 +375,13 @@ export default function App() {
       setPerKeyRedoStack([]);
       setMacroSlots({});
       try {
-        await transport.setLiveTravelStream(true);
+        await transport.setLiveTravelStream(true, (ev) => {
+          setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
+          if (ev.travelUnits > 20) {
+            travelSeqRef.current += 1;
+            setLastTravelEvent({ keyIdx: ev.keyIdx, seq: travelSeqRef.current, ts: performance.now() });
+          }
+        });
         setStreamEnabled(true);
       } catch {
         setStreamEnabled(false);
