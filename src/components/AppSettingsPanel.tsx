@@ -91,7 +91,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   onCheckUpdates,
   onNotify,
 }) => {
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.4';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.5';
   const isDesktop = isTauriDesktop();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());

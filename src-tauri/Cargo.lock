@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "gauss"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "hidapi",
  "serde",
