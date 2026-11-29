@@ -1,14 +1,4 @@
-<p align="center">
-  <svg width="160" height="160" viewBox="0 0 512 512" role="img" aria-label="Gauss logo">
-    <rect width="512" height="512" rx="112" fill="#071D50"/>
-    <rect x="10" y="10" width="492" height="492" rx="102" fill="none" stroke="#F79A00" stroke-width="16"/>
-    <circle cx="256" cy="256" r="150" fill="none" stroke="#F79A00" stroke-width="64"/>
-    <path d="M256 196H402" fill="none" stroke="#F79A00" stroke-width="64" stroke-linecap="round"/>
-    <circle cx="256" cy="256" r="32" fill="#F79A00"/>
-  </svg>
-</p>
-
-# Gauss
+# 🟠 Gauss
 
 Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
 
