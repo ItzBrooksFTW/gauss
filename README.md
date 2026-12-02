@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="src-tauri/icons/icon.png" alt="Gauss logo" width="160">
+</p>
+
 # Gauss
 
 Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
@@ -43,7 +47,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
   - **Circular / Square Stick Clamp**, custom response curves, deadzone & full-travel sliders, 1-click presets (**Movement**, **Racing**, **Dual-Stick**), and lock-free keyboard key suppression.
   - **Global Toggle Hotkey**: Toggle Gamepad Mode anywhere (even in-game or when bound modifiers are suppressed), with optional subtle audio chime and click-through non-focus-stealing **OSD popup**.
 - **Rotary Knob 2:1 Click Filter**: Fixes the MOD007S V3 HE encoder sending two volume pulses per tactile detent by filtering the in-between pulse cleanly via a Windows `WH_KEYBOARD_LL` hook — zero profile edits and zero volume-bar flicker.
-- **Custom Dark System Tray Popup**: Per-Monitor HiDPI dark Gauss popup with quick P1–P4 profile switching, Knob 2:1 Filter toggle, Gamepad Mode toggle, and Start with Windows toggle (keeps the Windows 11 `^` tray overflow flyout open).
+- **Custom Dark System Tray Popup**: Per-Monitor HiDPI dark Gauss popup with quick P1–P4 profile switching, Knob 2:1 Filter toggle, Gamepad Mode toggle, and Start with Windows toggle.
 - **Automatic & Manual Update Checks**: Check for updates on demand (or automatically) across **Gauss Desktop**, **Gauss Helper**, and the **Web App** (which prompts you to refresh when a new web build is deployed), while `Gauss-Setup.exe` cleanly updates in place showing your current vs. target version.
 - **Single Active Runtime**: Gauss Desktop and Gauss Helper enforce mutual exclusion at runtime and on Windows Startup so both never fight over HID, hooks, or ViGEmBus at the same time.
 
