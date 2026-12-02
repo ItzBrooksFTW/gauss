@@ -292,8 +292,10 @@ export class AkkoV509Transport implements KeyboardTransport {
       this.emitLog('IN', '0x06', bytes, `Hardware RGB Brightness -> ${Math.min(4, val)}`);
       this.emitHwEvent({ kind: 'rgbBrightness', brightness: Math.min(4, val) });
     } else if (code === 0x07) {
-      this.emitLog('IN', '0x07', bytes, `Hardware RGB Color -> ${val & 0x0f}`);
-      this.emitHwEvent({ kind: 'rgbColorPreset', colorPreset: val & 0x0f });
+      const colorPreset = val & 0x0f;
+      const direction = (val >> 4) & 0x0f;
+      this.emitLog('IN', '0x07', bytes, `Hardware RGB Option -> color=${colorPreset} dir=${direction}`);
+      this.emitHwEvent({ kind: 'rgbColorPreset', colorPreset, direction });
     }
   }
 
@@ -576,7 +578,7 @@ export class AkkoV509Transport implements KeyboardTransport {
         rSys[1] > 2 ||
         rSys[2] > 1 ||
         rSys[4] > 5 ||
-        rRgb[1] > 20
+        rRgb[1] > 24
       ) {
         return null;
       }
@@ -594,6 +596,7 @@ export class AkkoV509Transport implements KeyboardTransport {
           speed: Math.min(4, rRgb[2]),
           brightness: Math.min(4, rRgb[3]),
           colorPreset: rRgb[4] & 0x0f,
+          direction: (rRgb[4] >> 4) & 0x0f,
           r: rRgb[5],
           g: rRgb[6],
           b: rRgb[7],
@@ -719,12 +722,13 @@ export class AkkoV509Transport implements KeyboardTransport {
     };
 
     // CMD 0x87 layout (FUN_08012ee4):
-    // r[1]=mode, r[2]=speed (+0x22), r[3]=brightness (+0x42), r[4]=option/color (+0x62), r[5..7]=R,G,B
+    // r[1]=mode, r[2]=speed (+0x22), r[3]=brightness (+0x42), r[4]=(direction<<4)|colorPreset (+0x62), r[5..7]=R,G,B
     const rgb: RgbSettings = {
       mode: rRgb[1],
       speed: Math.min(4, rRgb[2]),
       brightness: Math.min(4, rRgb[3]),
       colorPreset: rRgb[4] & 0x0f,
+      direction: (rRgb[4] >> 4) & 0x0f,
       r: rRgb[5],
       g: rRgb[6],
       b: rRgb[7],
@@ -964,19 +968,20 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   async setRgb(rgb: RgbSettings): Promise<void> {
-    // CMD 0x07 (FUN_08012ee4 case 7): [mode, speed (+0x22), brightness (+0x42), colorPreset (+0x62), r, g, b]
+    // CMD 0x07 (FUN_08012ee4 case 7): [mode, speed (+0x22), brightness (+0x42), (direction<<4)|colorPreset (+0x62), r, g, b]
+    const optionByte = (((rgb.direction ?? 0) & 0x0f) << 4) | (rgb.colorPreset & 0x0f);
     await this.sendOnly(
       0x07,
       [
         rgb.mode & 0xff,
         rgb.speed & 0xff,
         rgb.brightness & 0xff,
-        rgb.colorPreset & 0xff,
+        optionByte,
         rgb.r & 0xff,
         rgb.g & 0xff,
         rgb.b & 0xff,
       ],
-      `Set RGB mode=${rgb.mode} spd=${rgb.speed} br=${rgb.brightness}`
+      `Set RGB mode=${rgb.mode} spd=${rgb.speed} br=${rgb.brightness} dir=${rgb.direction ?? 0}`
     );
   }
 

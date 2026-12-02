@@ -7,6 +7,7 @@ import {
   Download,
   Keyboard,
   Link2,
+  Lock,
   MousePointerClick,
   Play,
   Plus,
@@ -20,6 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import { KEY_BY_IDX, KNOB_BY_IDX, REMAP_KEYCODES } from '../data/ukIsoLayout';
+import { isHardlockedKeycode } from './KeyVisuals';
+import { Tooltip } from './Tooltip';
 import {
   DOM_CODE_TO_HID_USAGE,
   MACRO_MAX_PAYLOAD_BYTES,
@@ -181,6 +184,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
           : 0)
       : 0;
   const primaryBoundMacro = parseMacroKeycode(primaryBoundCode);
+  const isPrimaryHardlocked = primaryKeyIdx !== undefined && isHardlockedKeycode(primaryBoundCode);
 
   // Map each slot -> list of bound key labels across Base / Fn1 / Fn2
   const bindingsBySlot = useMemo(() => {
@@ -388,7 +392,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   };
 
   const handleSaveAndBind = async () => {
-    if (primaryKeyIdx === undefined) return;
+    if (primaryKeyIdx === undefined || isPrimaryHardlocked) return;
     setRecording(false);
     if (dirty) {
       await onSaveMacroSlot(activeSlot, draftRepeatCount, draftEvents);
@@ -425,15 +429,16 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
             <h3 className="text-sm font-semibold text-zinc-100">Macro Slots</h3>
             <p className="text-[11px] text-zinc-400">16 onboard slots stored in keyboard memory</p>
           </div>
-          <button
-            type="button"
-            disabled={busy || recording}
-            onClick={handleReadAllSlots}
-            title="Read all 16 macro slots from keyboard"
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-teal-400/60 hover:text-teal-200 disabled:opacity-40"
-          >
-            <Download className="h-3.5 w-3.5" /> Read All
-          </button>
+          <Tooltip content="Read all 16 macro slots from keyboard">
+            <button
+              type="button"
+              disabled={busy || recording}
+              onClick={handleReadAllSlots}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-teal-400/60 hover:text-teal-200 disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" /> Read All
+            </button>
+          </Tooltip>
         </div>
 
         <div className="max-h-[540px] space-y-1.5 overflow-y-auto pr-1">
@@ -888,18 +893,19 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                 >
                   <div className="flex items-center gap-2.5">
                     <span className="w-6 font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
-                    <button
-                      type="button"
-                      onClick={() => updateEvent(ev.id, { isDown: !ev.isDown })}
-                      title="Click to toggle Key Down / Key Up"
-                      className={`inline-flex w-16 items-center justify-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold transition ${
-                        ev.isDown
-                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400'
-                          : 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:border-sky-400'
-                      }`}
-                    >
-                      {ev.isDown ? '↓ Down' : '↑ Up'}
-                    </button>
+                    <Tooltip content="Click to toggle Key Down / Key Up">
+                      <button
+                        type="button"
+                        onClick={() => updateEvent(ev.id, { isDown: !ev.isDown })}
+                        className={`inline-flex w-16 items-center justify-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold transition ${
+                          ev.isDown
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400'
+                            : 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:border-sky-400'
+                        }`}
+                      >
+                        {ev.isDown ? '↓ Down' : '↑ Up'}
+                      </button>
+                    </Tooltip>
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-semibold ${
                         ev.kind === 'mouse'
@@ -930,40 +936,44 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                     </div>
 
                     <div className="flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveEvent(idx, -1)}
-                        title="Move step up"
-                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === draftEvents.length - 1}
-                        onClick={() => moveEvent(idx, 1)}
-                        title="Move step down"
-                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => duplicateEvent(idx)}
-                        title="Duplicate step"
-                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-                      >
-                        <Copy className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteEvent(ev.id)}
-                        title="Delete step"
-                        className="rounded p-1 text-zinc-500 hover:bg-red-500/20 hover:text-red-300"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <Tooltip content="Move step up">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveEvent(idx, -1)}
+                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
+                      <Tooltip content="Move step down">
+                        <button
+                          type="button"
+                          disabled={idx === draftEvents.length - 1}
+                          onClick={() => moveEvent(idx, 1)}
+                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
+                      <Tooltip content="Duplicate step">
+                        <button
+                          type="button"
+                          onClick={() => duplicateEvent(idx)}
+                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
+                      <Tooltip content="Delete step">
+                        <button
+                          type="button"
+                          onClick={() => deleteEvent(ev.id)}
+                          className="rounded p-1 text-zinc-500 hover:bg-red-500/20 hover:text-red-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
                     </div>
                   </div>
                 </div>
@@ -1028,6 +1038,15 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                       M{primaryBoundMacro.slot + 1} · {MACRO_REPEAT_LABELS[primaryBoundMacro.repeatMode]}
                     </span>
                   )}
+                  {isPrimaryHardlocked && (
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
+                      title="Factory Reset and Fn Layer Switching are hardlocked and cannot be remapped"
+                    >
+                      <Lock className="h-2.5 w-2.5" />
+                      Locked
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div className="mt-1 text-xs text-zinc-500">Click a key above</div>
@@ -1050,8 +1069,13 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
             <div className="flex items-center gap-2 sm:col-span-4">
               <button
                 type="button"
-                disabled={busy || primaryKeyIdx === undefined || isOverLimit}
+                disabled={busy || primaryKeyIdx === undefined || isOverLimit || isPrimaryHardlocked}
                 onClick={() => void handleSaveAndBind()}
+                title={
+                  isPrimaryHardlocked
+                    ? 'Locked keyboard function — cannot bind macro'
+                    : undefined
+                }
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-400 px-3.5 py-2.5 text-xs font-bold text-zinc-950 transition hover:bg-teal-300 disabled:opacity-40"
               >
                 <Link2 className="h-3.5 w-3.5" />

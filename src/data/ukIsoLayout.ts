@@ -206,19 +206,86 @@ export const POLLING_RATES = [
   { code: 6, hz: 125,  short: '125', label: '125 Hz', ms: '8.0 ms' },
 ] as const;
 
-export const RGB_EFFECTS = [
+export interface RgbDirectionOption {
+  value: number;
+  label: string;
+}
+
+export interface RgbEffectDef {
+  id: number;
+  name: string;
+  tag?: string;
+  directions?: readonly RgbDirectionOption[];
+}
+
+export const RGB_EFFECTS: readonly RgbEffectDef[] = [
   { id: 0,  name: 'Off' },
-  { id: 13, name: 'Per-Key Custom', tag: 'Per-Key' },
+  { id: 13, name: 'Per-Key Custom' },
   { id: 1,  name: 'Static Color' },
   { id: 2,  name: 'Breathing' },
   { id: 3,  name: 'Color Cycle' },
-  { id: 4,  name: 'Rainbow Wave' },
+  {
+    id: 4,
+    name: 'Rainbow Wave',
+    directions: [
+      { value: 0, label: '→ Right' },
+      { value: 1, label: '← Left' },
+      { value: 2, label: '↓ Down' },
+      { value: 3, label: '↑ Up' },
+    ],
+  },
   { id: 5,  name: 'Reactive Ripple' },
-  { id: 6,  name: 'Reactive Fade' },
-  { id: 7,  name: 'Starlight' },
-  { id: 8,  name: 'Sine Wave' },
-  { id: 10, name: 'Blossom FX' },
-] as const;
+  { id: 6,  name: 'Starlight' },
+  {
+    id: 7,
+    name: 'Snake',
+    directions: [
+      { value: 0, label: 'Loop' },
+      { value: 1, label: 'Bounce' },
+    ],
+  },
+  { id: 8,  name: 'Reactive Fade' },
+  { id: 9,  name: 'Converge' },
+  { id: 10, name: 'Sine Wave' },
+  {
+    id: 11,
+    name: 'Radiant Wave',
+    directions: [
+      { value: 0, label: 'Outward' },
+      { value: 1, label: 'Inward' },
+    ],
+  },
+  {
+    id: 12,
+    name: 'Alternating Wave',
+    directions: [
+      { value: 0, label: '→ Right' },
+      { value: 1, label: '← Left' },
+    ],
+  },
+  { id: 14, name: 'Reactive Laser' },
+  {
+    id: 15,
+    name: 'Split Wave',
+    directions: [
+      { value: 0, label: 'Outward' },
+      { value: 1, label: 'Inward' },
+    ],
+  },
+  { id: 16, name: 'Sparkle' },
+  { id: 17, name: 'Matrix Rain' },
+  { id: 18, name: 'Meteor' },
+  { id: 19, name: 'Reactive Reverse' },
+  { id: 23, name: 'Interleaved Sweep' },
+  {
+    id: 24,
+    name: 'Auto Ripple',
+    directions: [
+      { value: 0, label: 'Bottom-Left' },
+      { value: 1, label: 'Top-Right' },
+    ],
+  },
+];
 
 export const RGB_COLOR_PRESETS = [
   { id: 0, name: 'Red',     hex: '#ef4444' },
@@ -547,6 +614,59 @@ const MOD_USAGE_LABELS: Record<number, string> = {
   0xe6: 'RAlt',
   0xe7: 'RWin',
 };
+
+const REMAP_GROUP_ORDER: Record<RemapGroup, number> = {
+  Alphas: 0,
+  'Numbers & Punct': 1,
+  'F1–F24': 2,
+  Numpad: 3,
+  Modifiers: 4,
+  'Nav & System': 5,
+  Media: 6,
+  Mouse: 7,
+  'Keyboard & Profiles': 8,
+};
+
+export function getRemapKeyGroup(
+  def: RemapKeycodeDef,
+  osLayoutMap?: Map<string, string>,
+): RemapGroup {
+  if (
+    osLayoutMap &&
+    def.domCode &&
+    (def.group === 'Alphas' || def.group === 'Numbers & Punct')
+  ) {
+    const mapped = osLayoutMap.get(def.domCode)?.trim();
+    if (mapped && mapped.length > 0) {
+      return /^\p{L}\p{M}*$/u.test(mapped) ? 'Alphas' : 'Numbers & Punct';
+    }
+  }
+  return def.group;
+}
+
+export function getFilteredRemapKeycodes(
+  group: 'All' | RemapGroup,
+  search: string,
+  osLayoutMap?: Map<string, string>,
+): RemapKeycodeDef[] {
+  const q = search.trim().toLowerCase();
+  return REMAP_KEYCODES
+    .filter((k) => {
+      if (group !== 'All' && getRemapKeyGroup(k, osLayoutMap) !== group) return false;
+      if (!q) return true;
+      const disp = formatAkkoKeycode(k.code, osLayoutMap).toLowerCase();
+      return (
+        disp.includes(q) ||
+        k.label.toLowerCase().includes(q) ||
+        (k.keywords?.toLowerCase().includes(q) ?? false)
+      );
+    })
+    .sort((a, b) => {
+      const ga = REMAP_GROUP_ORDER[getRemapKeyGroup(a, osLayoutMap)];
+      const gb = REMAP_GROUP_ORDER[getRemapKeyGroup(b, osLayoutMap)];
+      return ga - gb;
+    });
+}
 
 export function formatAkkoKeycode(code: number, osLayoutMap?: Map<string, string>): string {
   if (code === 0) return '—';

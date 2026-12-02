@@ -5,6 +5,7 @@ import type { DeviceSettings, KeyHallConfig, KeyboardSnapshot } from '../protoco
 import { CalibrationWizardModal } from './CalibrationWizardModal';
 import { KeyboardHealthAuditor } from './KeyboardHealthAuditor';
 import { PerformanceDebugTools } from './PerformanceDebugTools';
+import { Tooltip } from './Tooltip';
 
 interface DiagnosticsPanelProps {
   snapshot: KeyboardSnapshot;
@@ -164,41 +165,46 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
             </h3>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setAutoFollow((f) => !f)}
-              title="Automatically track whichever physical key you press, or lock to the clicked key"
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-                autoFollow
-                  ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:border-zinc-500'
-              }`}
-            >
-              {autoFollow ? 'Auto-Follow: ON' : 'Locked to Key'}
-            </button>
-            <button
-              disabled={busy}
-              onClick={onToggleStream}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                streamEnabled
-                  ? 'bg-sky-400 text-zinc-950'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-400'
-              }`}
-            >
-              <Radio className={`h-3.5 w-3.5 ${streamEnabled ? 'animate-pulse' : ''}`} />
-              {streamEnabled ? 'Streaming Live' : 'Start Travel Stream'}
-            </button>
-            <button
-              disabled={busy}
-              onClick={onToggleAdcPolling}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                adcPolling
-                  ? 'bg-emerald-400 text-zinc-950'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-emerald-400'
-              }`}
-            >
-              {adcPolling ? 'Polling Sensor' : 'Poll Raw Sensor'}
-            </button>
+            <Tooltip content="Automatically track whichever physical key you press, or lock to the clicked key">
+              <button
+                type="button"
+                onClick={() => setAutoFollow((f) => !f)}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  autoFollow
+                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:border-zinc-500'
+                }`}
+              >
+                {autoFollow ? 'Auto-Follow: ON' : 'Locked to Key'}
+              </button>
+            </Tooltip>
+            <Tooltip content="Stream live Hall-effect travel depth (mm) for the oscilloscope">
+              <button
+                disabled={busy}
+                onClick={onToggleStream}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  streamEnabled
+                    ? 'bg-sky-400 text-zinc-950'
+                    : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-400'
+                }`}
+              >
+                <Radio className={`h-3.5 w-3.5 ${streamEnabled ? 'animate-pulse' : ''}`} />
+                {streamEnabled ? 'Streaming Live' : 'Start Travel Stream'}
+              </button>
+            </Tooltip>
+            <Tooltip content="Poll raw filtered ADC sensor counts and measure baseline jitter (Δ)">
+              <button
+                disabled={busy}
+                onClick={onToggleAdcPolling}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  adcPolling
+                    ? 'bg-emerald-400 text-zinc-950'
+                    : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-emerald-400'
+                }`}
+              >
+                {adcPolling ? 'Polling Sensor' : 'Poll Raw Sensor'}
+              </button>
+            </Tooltip>
           </div>
         </div>
 

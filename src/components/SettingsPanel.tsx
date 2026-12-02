@@ -12,6 +12,7 @@ import {
 import { POLLING_RATES } from '../data/ukIsoLayout';
 import type { DeviceSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
+import { Tooltip } from './Tooltip';
 
 interface SettingsPanelProps {
   settings: DeviceSettings;
@@ -57,14 +58,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <Gauge className="h-4 w-4 text-sky-400" />
             <h3 className="text-sm font-semibold text-zinc-100">USB Polling &amp; Performance</h3>
           </div>
-          <button
-            disabled={busy}
-            onClick={onOptimizeV509}
-            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
-            title="Sets 8000 Hz, Minimum Step 0.10 mm, Anti-Jitter OFF, RGB OFF"
-          >
-            <Sparkles className="h-3 w-3" /> Max Competitive
-          </button>
+          <Tooltip content="Sets 8000 Hz, Minimum Step 0.10 mm, Anti-Jitter OFF & RGB OFF for lowest latency">
+            <button
+              disabled={busy}
+              onClick={onOptimizeV509}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+            >
+              <Sparkles className="h-3 w-3" /> Max Competitive
+            </button>
+          </Tooltip>
         </div>
 
         {/* Polling Rate Pills */}
@@ -168,27 +170,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
-          <div>
-            <div className="text-xs font-medium text-zinc-200">Active Fn Layer</div>
-            <div className="text-[11px] text-zinc-500">Selects Fn Layer 1 or Fn Layer 2 (also Fn + AltGr)</div>
-          </div>
-          <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
-            {([0, 1] as const).map((fnIdx) => (
-              <button
-                key={fnIdx}
-                disabled={busy}
-                onClick={() => onUpdateSettings({ ...settings, activeFnLayer: fnIdx })}
-                className={`rounded-md px-2.5 py-1 font-semibold ${
-                  settings.activeFnLayer === fnIdx ? 'bg-amber-500 text-zinc-950' : 'text-zinc-400'
-                }`}
-              >
-                Fn {fnIdx + 1}
-              </button>
-            ))}
-          </div>
-        </div>
-
         {(
           [
             {
@@ -237,25 +218,29 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          <button
-            onClick={onExportJson}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:border-amber-400"
-          >
-            <Download className="h-3.5 w-3.5" /> Export JSON
-          </button>
-          <label className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:border-amber-400">
-            <Upload className="h-3.5 w-3.5" /> Import JSON
-            <input
-              type="file"
-              accept="application/json"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onImportJson(f);
-                e.target.value = '';
-              }}
-            />
-          </label>
+          <Tooltip content="Save all 4 onboard profiles, keymaps, macros & RGB settings to a JSON file">
+            <button
+              onClick={onExportJson}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:border-amber-400"
+            >
+              <Download className="h-3.5 w-3.5" /> Export JSON
+            </button>
+          </Tooltip>
+          <Tooltip content="Restore profiles & settings from a previously exported Gauss JSON backup">
+            <label className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:border-amber-400">
+              <Upload className="h-3.5 w-3.5" /> Import JSON
+              <input
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onImportJson(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </Tooltip>
         </div>
 
         <div className="space-y-2.5 border-t border-zinc-800 pt-3">

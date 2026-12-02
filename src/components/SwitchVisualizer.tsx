@@ -12,11 +12,14 @@ interface SwitchVisualizerProps {
   bottomDeadzoneUnits: number;
   liveTravelUnits: number;
   maxTravelMm?: number;
+  disabled?: boolean;
 }
 
 interface TriggerState {
   active: boolean;
   rtArmed: boolean;
+  passedRel: boolean;
+  waitReset: boolean;
   peakMm: number;
   valleyMm: number;
 }
@@ -40,6 +43,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   bottomDeadzoneUnits,
   liveTravelUnits,
   maxTravelMm = 3.55,
+  disabled = false,
 }) => {
   const uid = useId().replace(/:/g, '');
   const [testMm, setTestMm] = useState(0);
@@ -59,17 +63,26 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   const trigRef = useRef<TriggerState>({
     active: false,
     rtArmed: false,
+    passedRel: false,
+    waitReset: false,
     peakMm: 0,
     valleyMm: 0,
   });
 
   useEffect(() => {
-    trigRef.current = { active: false, rtArmed: false, peakMm: 0, valleyMm: 0 };
+    trigRef.current = {
+      active: false,
+      rtArmed: false,
+      passedRel: false,
+      waitReset: false,
+      peakMm: 0,
+      valleyMm: 0,
+    };
   }, [keyLabel, rtEnabled]);
 
   // Exact V509 firmware thresholds (FUN_0800f2f4)
   const effectivePressMm = Math.min(maxTravelMm, actMm + topDzMm);
-  const effectiveRelMm = Math.min(effectivePressMm, relMm + topDzMm);
+  const relMarkerMm = Math.min(maxTravelMm, relMm + topDzMm);
   const effectiveBottomMm = Math.max(effectivePressMm, maxTravelMm - botDzMm);
   const rtTopResetMm = Math.min(effectivePressMm, topDzMm + 0.1);
 
@@ -77,14 +90,39 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   if (clampedMm < (rtEnabled ? rtTopResetMm : Math.max(0.01, topDzMm))) {
     st.active = false;
     st.rtArmed = false;
+    st.passedRel = false;
+    st.waitReset = false;
     st.peakMm = 0;
     st.valleyMm = 0;
   } else if (!rtEnabled) {
     st.rtArmed = false;
-    if (!st.active && clampedMm >= effectivePressMm) {
-      st.active = true;
-    } else if (st.active && clampedMm < effectiveRelMm) {
-      st.active = false;
+    if (relMarkerMm <= effectivePressMm) {
+      st.passedRel = false;
+      st.waitReset = false;
+      if (!st.active && clampedMm >= effectivePressMm) {
+        st.active = true;
+      } else if (st.active && clampedMm < relMarkerMm) {
+        st.active = false;
+      }
+    } else {
+      if (clampedMm < effectivePressMm) {
+        st.waitReset = false;
+      }
+      if (!st.active) {
+        if (!st.waitReset && clampedMm >= effectivePressMm) {
+          st.active = true;
+          st.passedRel = clampedMm >= relMarkerMm;
+        }
+      } else {
+        if (clampedMm >= relMarkerMm) {
+          st.passedRel = true;
+        }
+        if ((st.passedRel && clampedMm < relMarkerMm) || (!st.passedRel && clampedMm < effectivePressMm)) {
+          st.active = false;
+          st.passedRel = false;
+          st.waitReset = clampedMm >= effectivePressMm;
+        }
+      }
     }
   } else {
     if (!st.rtArmed) {
@@ -151,7 +189,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
     rulerTop + (Math.min(maxTravelMm, Math.max(0, mm)) / maxTravelMm) * rulerH;
 
   const actY = mmToY(effectivePressMm);
-  const relY = mmToY(effectiveRelMm);
+  const relY = mmToY(relMarkerMm);
   const curY = mmToY(clampedMm);
   const dynRtY = dynamicRtThresholdMm !== null ? mmToY(dynamicRtThresholdMm) : null;
   const rtTopY = mmToY(rtTopResetMm);
@@ -168,7 +206,11 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
         : 'HALL READY';
 
   return (
-    <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#0b0e14] p-4">
+    <div
+      className={`flex flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#0b0e14] p-4 transition-opacity ${
+        disabled ? 'opacity-50 grayscale-[30%]' : ''
+      }`}
+    >
       <div className="mb-1 flex items-center justify-between">
         <span className="text-[11px] font-semibold text-zinc-200">Switch Travel</span>
         <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
@@ -573,48 +615,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
             />
           )}
 
-          {/* Separate release marker (when RT off & release != actuation) */}
-          {!rtEnabled && Math.abs(relMm - actMm) >= 0.02 && (
-            <line x1="171" y1={relY} x2="197" y2={relY} stroke="#a78bfa" strokeWidth="1.5" strokeDasharray="2 2" />
-          )}
-
-          {/* Actuation point marker (amber arrow + crisp line) */}
-          <line x1="169" y1={actY} x2="198" y2={actY} stroke="#f59e0b" strokeWidth="2" />
-          <polygon
-            points={`166,${actY - 3.2} 172,${actY} 166,${actY + 3.2}`}
-            fill="#f59e0b"
-          />
-
-          {/* Dynamic Rapid Trigger release/re-press threshold */}
-          {dynRtY !== null && (
-            <g>
-              <line
-                x1="170"
-                y1={dynRtY}
-                x2="197"
-                y2={dynRtY}
-                stroke={isActuated ? '#38bdf8' : '#fbbf24'}
-                strokeWidth="1.8"
-                strokeDasharray="3 2"
-              />
-              <circle cx="197" cy={dynRtY} r="2.3" fill={isActuated ? '#38bdf8' : '#fbbf24'} />
-            </g>
-          )}
-
-          {/* Live current depth needle */}
-          {clampedMm > 0.01 && (
-            <line
-              x1="174"
-              y1={curY}
-              x2="194"
-              y2={curY}
-              stroke="#ffffff"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-            />
-          )}
-
-          {/* Fine half-mm and whole-mm ruler scale */}
+          {/* Fine half-mm and whole-mm ruler scale (behind active threshold markers) */}
           {[0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5].map((m) => {
             const y = mmToY(m);
             const isMajor = m === 0 || m === 1 || m === 2 || m === 3 || m === 3.5;
@@ -636,6 +637,47 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
               </g>
             );
           })}
+
+          {/* Actuation point marker (amber arrow + crisp line) */}
+          <line x1="169" y1={actY} x2="198" y2={actY} stroke="#f59e0b" strokeWidth="2" />
+          <polygon
+            points={`166,${actY - 3.2} 172,${actY} 166,${actY + 3.2}`}
+            fill="#f59e0b"
+          />
+
+          {/* Separate release marker (when RT off & release != actuation; above actuation line so it's never occluded) */}
+          {!rtEnabled && Math.abs(relMm - actMm) >= 0.02 && (
+            <line x1="171" y1={relY} x2="197" y2={relY} stroke="#34d399" strokeWidth="1.6" strokeDasharray="2 2" />
+          )}
+
+          {/* Dynamic Rapid Trigger release/re-press threshold */}
+          {dynRtY !== null && (
+            <g>
+              <line
+                x1="170"
+                y1={dynRtY}
+                x2="197"
+                y2={dynRtY}
+                stroke={isActuated ? '#38bdf8' : '#fbbf24'}
+                strokeWidth="1.8"
+                strokeDasharray="3 2"
+              />
+              <circle cx="197" cy={dynRtY} r="2.3" fill={isActuated ? '#38bdf8' : '#fbbf24'} />
+            </g>
+          )}
+
+          {/* Live current depth needle (topmost marker) */}
+          {clampedMm > 0.01 && (
+            <line
+              x1="174"
+              y1={curY}
+              x2="194"
+              y2={curY}
+              stroke="#ffffff"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+          )}
 
           {/* Live mm readout below gauge */}
           <text
@@ -665,10 +707,11 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
           min={0}
           max={maxTravelMm}
           step={0.01}
+          disabled={disabled}
           value={clampedMm}
           onChange={(e) => setTestMm(Number(e.target.value))}
           onPointerUp={() => setTestMm(0)}
-          className="studio-slider sky w-full"
+          className="studio-slider sky w-full disabled:opacity-40"
         />
       </div>
 

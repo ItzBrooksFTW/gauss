@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Download,
   Gamepad2,
   Info,
@@ -20,7 +21,11 @@ import {
   Terminal,
 } from 'lucide-react';
 import { AboutPanel, GaussMark } from './components/AboutPanel';
-import { AdvancedKeysPanel } from './components/AdvancedKeysPanel';
+import {
+  AdvancedKeysPanel,
+  getFirstAdvancedTabForKey,
+  type AdvSubTab,
+} from './components/AdvancedKeysPanel';
 import { AppSettingsPanel } from './components/AppSettingsPanel';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel';
@@ -29,12 +34,22 @@ import {
   GamepadPanel,
   buildGamepadPreset,
 } from './components/GamepadPanel';
-import { KeyboardVisual, type StudioTab } from './components/KeyboardVisual';
+import {
+  KeyboardVisual,
+  type KeyboardHighlightFeature,
+  type StudioTab,
+} from './components/KeyboardVisual';
 import { KeymapPanel, LightingPanel } from './components/LightingAndKeymapPanel';
+import {
+  getKeycodeVisual,
+  isConfirmableKeyboardFunction,
+  isHardlockedKeycode,
+} from './components/KeyVisuals';
 import { MacroPanel } from './components/MacroPanel';
 import { PerformancePanel } from './components/PerformancePanel';
 import { ProtocolDrawer } from './components/ProtocolDrawer';
 import { SettingsPanel } from './components/SettingsPanel';
+import { Tooltip } from './components/Tooltip';
 import {
   KEY_BY_IDX,
   KNOB_BY_IDX,
@@ -110,8 +125,33 @@ export default function App() {
 
   const [snapshot, setSnapshot] = useState<KeyboardSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>('performance');
+  const [advSubTab, setAdvSubTab] = useState<AdvSubTab>('socd');
   const [activeLayer, setActiveLayer] = useState<KeymapLayerId>('base');
-  const [selectedKeys, setSelectedKeys] = useState<Set<number>>(new Set([14])); // W
+  const [selectedKeys, setSelectedKeys] = useState<Set<number>>(new Set());
+  const [hoveredFeature, setHoveredFeature] = useState<KeyboardHighlightFeature>(null);
+
+  useEffect(() => {
+    setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    setHoveredFeature(null);
+  }, [activeTab]);
+
+  const advMaxSelect = activeTab === 'advanced' ? (advSubTab === 'socd' ? 2 : 1) : undefined;
+  useEffect(() => {
+    if (advMaxSelect !== undefined && selectedKeys.size > advMaxSelect) {
+      setSelectedKeys(new Set(Array.from(selectedKeys).slice(0, advMaxSelect)));
+    }
+  }, [advMaxSelect, selectedKeys]);
+
+  const handleSelectKeys = (next: Set<number>) => {
+    setSelectedKeys(next);
+    if (activeTab === 'advanced' && next.size === 1 && snapshot) {
+      const [keyIdx] = next;
+      const tab = getFirstAdvancedTabForKey(snapshot.keys[keyIdx]);
+      if (tab) {
+        setAdvSubTab(tab);
+      }
+    }
+  };
   const [liveTravel, setLiveTravel] = useState<Record<number, number>>({});
   const [lastTravelEvent, setLastTravelEvent] = useState<{ keyIdx: number; seq: number; ts: number } | null>(null);
   const travelSeqRef = useRef(0);
@@ -131,6 +171,12 @@ export default function App() {
   const [perKeyUndoStack, setPerKeyUndoStack] = useState<Record<number, RgbColor>[]>([]);
   const [perKeyRedoStack, setPerKeyRedoStack] = useState<Record<number, RgbColor>[]>([]);
   const [macroSlots, setMacroSlots] = useState<Record<number, MacroSlot>>({});
+  const [pendingRemapConfirm, setPendingRemapConfirm] = useState<{
+    keyIdx: number;
+    layer: KeymapLayerId;
+    currentCode: number;
+    nextCode: number;
+  } | null>(null);
   const [minimizeToTray, setMinimizeToTrayState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('gauss-minimize-to-tray');
@@ -329,7 +375,12 @@ export default function App() {
           setSnapshot((prev) => (prev ? { ...prev, rgb: { ...prev.rgb, speed: ev.speed } } : prev));
         } else if (ev.kind === 'rgbColorPreset') {
           setSnapshot((prev) =>
-            prev ? { ...prev, rgb: { ...prev.rgb, colorPreset: ev.colorPreset } } : prev
+            prev
+              ? {
+                  ...prev,
+                  rgb: { ...prev.rgb, colorPreset: ev.colorPreset, direction: ev.direction },
+                }
+              : prev
           );
         } else if (ev.kind === 'osMode') {
           setSnapshot((prev) =>
@@ -488,6 +539,7 @@ export default function App() {
 
   const handleUpdatePowerFlags = async (ledPowerOff: boolean, winLock: boolean) => {
     if (!transportRef.current || !snapshot) return;
+    if (ledPowerOff) setPaintBrushActive(false);
     setBusyTask('Writing LED power flag…');
     setError(null);
     try {
@@ -533,12 +585,13 @@ export default function App() {
         pollingRateCode: 0,
         antiJitter: false,
         stabilizerLevel: 0,
+        ledPowerOff: true,
       };
-      const nextRgb: RgbSettings = { ...snapshot.rgb, mode: 0, brightness: 0 };
+      setPaintBrushActive(false);
       await transportRef.current.setPollingRate(0);
       await transportRef.current.setKeyboardSettings(nextSettings);
-      await transportRef.current.setRgb(nextRgb);
-      setSnapshot({ ...snapshot, settings: nextSettings, rgb: nextRgb });
+      await transportRef.current.setPowerFlags(true, snapshot.settings.winLock);
+      setSnapshot({ ...snapshot, settings: nextSettings });
       flashStatus('Applied Max Competitive preset (8K · 0.10 mm · Anti-Jitter OFF · RGB OFF)');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -594,8 +647,16 @@ export default function App() {
     setBusyTask('Writing lighting…');
     setError(null);
     try {
+      const wakeLedPower = snapshot.settings.ledPowerOff && rgb.mode !== 0;
+      if (wakeLedPower) {
+        await transportRef.current.setPowerFlags(false, snapshot.settings.winLock);
+      }
       await transportRef.current.setRgb(rgb);
-      setSnapshot({ ...snapshot, rgb });
+      setSnapshot({
+        ...snapshot,
+        rgb,
+        settings: wakeLedPower ? { ...snapshot.settings, ledPowerOff: false } : snapshot.settings,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -620,15 +681,29 @@ export default function App() {
     try {
       await transportRef.current.writePerKeyRgb(nextColors, 0);
       let nextRgb = snapshot.rgb;
+      const wakeLedPower = switchToPerKeyMode && snapshot.settings.ledPowerOff;
+      if (wakeLedPower) {
+        await transportRef.current.setPowerFlags(false, snapshot.settings.winLock);
+      }
       if (switchToPerKeyMode && snapshot.rgb.mode !== 13) {
         nextRgb = {
           ...snapshot.rgb,
           mode: 13,
+          direction: 0,
           brightness: snapshot.rgb.brightness === 0 ? 3 : snapshot.rgb.brightness,
         };
         await transportRef.current.setRgb(nextRgb);
       }
-      setSnapshot((prev) => (prev ? { ...prev, rgb: nextRgb, perKeyRgb: nextColors } : prev));
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              rgb: nextRgb,
+              perKeyRgb: nextColors,
+              settings: wakeLedPower ? { ...prev.settings, ledPowerOff: false } : prev.settings,
+            }
+          : prev
+      );
       flashStatus('Saved per-key RGB to keyboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -770,6 +845,7 @@ export default function App() {
           delta.rgb.brightness !== prev.rgb.brightness ||
           delta.rgb.speed !== prev.rgb.speed ||
           delta.rgb.colorPreset !== prev.rgb.colorPreset ||
+          delta.rgb.direction !== prev.rgb.direction ||
           delta.rgb.r !== prev.rgb.r ||
           delta.rgb.g !== prev.rgb.g ||
           delta.rgb.b !== prev.rgb.b;
@@ -842,18 +918,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  const handleRemapKey = async (keyIdx: number, code: number) => {
+  const executeRemapKey = async (keyIdx: number, code: number, layer: KeymapLayerId) => {
     if (!transportRef.current || !snapshot) return;
     const layerLabel =
-      activeLayer === 'base' ? 'Base' : activeLayer === 'fn1' ? 'Fn Layer 1' : 'Fn Layer 2';
+      layer === 'base' ? 'Base' : layer === 'fn1' ? 'Fn Layer 1' : 'Fn Layer 2';
     setBusyTask(`Writing ${layerLabel}…`);
     setError(null);
     try {
-      const currentMap = snapshot.keymaps[activeLayer] ?? {};
+      const currentMap = snapshot.keymaps[layer] ?? {};
       await transportRef.current.writeKeymapEntry(
         snapshot.settings.profile,
         snapshot.settings.osMode,
-        activeLayer,
+        layer,
         keyIdx,
         code,
         currentMap
@@ -864,10 +940,10 @@ export default function App() {
           ...prev,
           keymaps: {
             ...prev.keymaps,
-            [activeLayer]: { ...(prev.keymaps[activeLayer] ?? {}), [keyIdx]: code },
+            [layer]: { ...(prev.keymaps[layer] ?? {}), [keyIdx]: code },
           },
           actionSlots:
-            activeLayer === 'base'
+            layer === 'base'
               ? { ...prev.actionSlots, 0: { ...prev.actionSlots[0], [keyIdx]: code } }
               : prev.actionSlots,
         };
@@ -878,6 +954,36 @@ export default function App() {
     } finally {
       setBusyTask(null);
     }
+  };
+
+  const handleRemapKey = async (keyIdx: number, code: number) => {
+    if (!transportRef.current || !snapshot) return;
+    const currentMap = snapshot.keymaps[activeLayer] ?? {};
+    const defaultCode =
+      activeLayer === 'base'
+        ? KEY_BY_IDX.get(keyIdx)?.defaultCode ?? KNOB_BY_IDX.get(keyIdx)?.defaultCode ?? 0
+        : 0;
+    const currentCode = currentMap[keyIdx] ?? defaultCode;
+
+    if (isHardlockedKeycode(currentCode)) {
+      flashStatus('Factory Reset and Fn Layer Switching are locked and cannot be remapped');
+      return;
+    }
+
+    const nextCode = code >>> 0;
+    if (nextCode === (currentCode >>> 0)) return;
+
+    if (isConfirmableKeyboardFunction(currentCode)) {
+      setPendingRemapConfirm({
+        keyIdx,
+        layer: activeLayer,
+        currentCode,
+        nextCode,
+      });
+      return;
+    }
+
+    await executeRemapKey(keyIdx, nextCode, activeLayer);
   };
 
   const handleReadMacroSlot = useCallback(async (slot: number): Promise<MacroSlot | null> => {
@@ -945,17 +1051,26 @@ export default function App() {
     code: number
   ) => {
     if (!transportRef.current || !snapshot || indices.length === 0) return;
+    const allowedIndices =
+      slot === 0
+        ? indices.filter((idx) => {
+            const cur =
+              snapshot.keymaps.base?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
+            return !isHardlockedKeycode(cur);
+          })
+        : indices;
+    if (allowedIndices.length === 0) return;
     setBusyTask('Saving key binding…');
     setError(null);
     try {
-      for (const idx of indices) {
+      for (const idx of allowedIndices) {
         await transportRef.current.writeActionSlotKey(snapshot.settings.profile, slot, idx, code);
       }
       setSnapshot((prev) => {
         if (!prev) return prev;
         const nextSlotMap = { ...prev.actionSlots[slot] };
         const nextBase = slot === 0 ? { ...prev.keymaps.base } : prev.keymaps.base;
-        for (const idx of indices) {
+        for (const idx of allowedIndices) {
           nextSlotMap[idx] = code;
           if (slot === 0) nextBase[idx] = code;
         }
@@ -1038,14 +1153,17 @@ export default function App() {
       setBusyTask('Importing profile…');
       await transportRef.current.setKeyboardSettings(parsed.settings);
       await transportRef.current.setPollingRate(parsed.settings.pollingRateCode);
-      if (parsed.rgb) await transportRef.current.setRgb(parsed.rgb);
+      const importedRgb = parsed.rgb
+        ? { ...parsed.rgb, direction: parsed.rgb.direction ?? 0 }
+        : undefined;
+      if (importedRgb) await transportRef.current.setRgb(importedRgb);
       for (const cfg of Object.values(parsed.keys)) {
         await transportRef.current.writeKeyHallConfig([cfg.keyIdx], cfg, snapshot.keys);
       }
       setSnapshot({
         ...snapshot,
         settings: parsed.settings,
-        rgb: parsed.rgb ?? snapshot.rgb,
+        rgb: importedRgb ?? snapshot.rgb,
         keys: parsed.keys,
       });
       flashStatus('Imported profile to keyboard');
@@ -1559,17 +1677,74 @@ export default function App() {
     return out;
   }, [gamepadConfig.bindings]);
 
-  const navItems: { id: StudioTab; label: string; icon: typeof Sliders; requiresNative?: boolean }[] = [
-    { id: 'performance', label: 'Performance', icon: Sliders },
-    { id: 'advanced', label: 'Advanced Keys', icon: Layers },
-    { id: 'keymap', label: 'Remap & Layers', icon: Keyboard },
-    { id: 'macros', label: 'Macros', icon: ListVideo },
-    { id: 'gamepad', label: 'Gamepad', icon: Gamepad2, requiresNative: true },
-    { id: 'lighting', label: 'Lighting', icon: Lightbulb },
-    { id: 'diagnostics', label: 'Live Telemetry', icon: Activity },
-    { id: 'settings', label: 'Keyboard Settings', icon: Settings },
-    { id: 'appSettings', label: 'App Settings', icon: SlidersHorizontal },
-    { id: 'about', label: 'About', icon: Info },
+  const navItems: {
+    id: StudioTab;
+    label: string;
+    icon: typeof Sliders;
+    tooltip: string;
+    requiresNative?: boolean;
+  }[] = [
+    {
+      id: 'performance',
+      label: 'Performance',
+      icon: Sliders,
+      tooltip: 'Actuation point, Rapid Trigger, deadzones & switch profile',
+    },
+    {
+      id: 'advanced',
+      label: 'Advanced Keys',
+      icon: Layers,
+      tooltip: 'SOCD Snap Key, Dynamic Keystroke (DKS), Mod-Tap & Toggle',
+    },
+    {
+      id: 'keymap',
+      label: 'Remap & Layers',
+      icon: Keyboard,
+      tooltip: 'Remap Base, Fn 1 & Fn 2 layers and rotary knob actions',
+    },
+    {
+      id: 'macros',
+      label: 'Macros',
+      icon: ListVideo,
+      tooltip: 'Record, edit and bind multi-step onboard macros',
+    },
+    {
+      id: 'gamepad',
+      label: 'Gamepad',
+      icon: Gamepad2,
+      tooltip: 'Virtual Xbox 360 analog sticks, triggers & button mapping',
+      requiresNative: true,
+    },
+    {
+      id: 'lighting',
+      label: 'Lighting',
+      icon: Lightbulb,
+      tooltip: 'Onboard RGB effects, brightness, speed & per-key painter',
+    },
+    {
+      id: 'diagnostics',
+      label: 'Live Telemetry',
+      icon: Activity,
+      tooltip: 'Real-time travel oscilloscope, health audit & Hall calibration',
+    },
+    {
+      id: 'settings',
+      label: 'Keyboard Settings',
+      icon: Settings,
+      tooltip: 'Polling rate, travel floor, OS mode, backup & factory reset',
+    },
+    {
+      id: 'appSettings',
+      label: 'App Settings',
+      icon: SlidersHorizontal,
+      tooltip: 'Tray behavior, Rotary Knob 2:1 Filter & companion service',
+    },
+    {
+      id: 'about',
+      label: 'About',
+      icon: Info,
+      tooltip: 'Version info, updates, hardware details & compatibility',
+    },
   ];
 
   // Landing screen before connecting
@@ -1619,25 +1794,35 @@ export default function App() {
             )}
 
             <div className="flex flex-wrap justify-center gap-3">
-              <button
-                disabled={busy || !hidSupported}
-                onClick={() => connectWith(new AkkoV509Transport())}
-                className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-6 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-40"
+              <Tooltip
+                content={
+                  hidSupported
+                    ? 'Open HID device picker and connect to your Akko MOD007S V3 HE / YOTD V2'
+                    : 'WebHID is not supported in this browser (use Chrome, Edge, or Opera)'
+                }
               >
-                {busy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <PlugZap className="h-4 w-4" />
-                )}
-                {busy ? busyTask : 'Connect Keyboard'}
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => connectWith(new MockAkkoTransport())}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-6 py-3 text-sm font-semibold text-zinc-100 transition hover:border-sky-400 hover:text-sky-300"
-              >
-                <Play className="h-4 w-4" /> Launch Demo Mode
-              </button>
+                <button
+                  disabled={busy || !hidSupported}
+                  onClick={() => connectWith(new AkkoV509Transport())}
+                  className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-6 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-40"
+                >
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <PlugZap className="h-4 w-4" />
+                  )}
+                  {busy ? busyTask : 'Connect Keyboard'}
+                </button>
+              </Tooltip>
+              <Tooltip content="Explore all features offline with a simulated virtual keyboard">
+                <button
+                  disabled={busy}
+                  onClick={() => connectWith(new MockAkkoTransport())}
+                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-6 py-3 text-sm font-semibold text-zinc-100 transition hover:border-sky-400 hover:text-sky-300"
+                >
+                  <Play className="h-4 w-4" /> Launch Demo Mode
+                </button>
+              </Tooltip>
             </div>
 
             {updateStatus?.web?.hasUpdate && (
@@ -1723,29 +1908,35 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void tryLaunchHelper()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:border-teal-400/70 hover:text-teal-200"
-                  >
-                    <Play className="h-3.5 w-3.5 text-teal-400" /> Launch Helper
-                  </button>
-                  <a
-                    href={GAUSS_INSTALLER_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-400/15 px-3.5 py-2 text-xs font-bold text-teal-300 ring-1 ring-inset ring-teal-500/40 transition hover:bg-teal-400/25"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Download Setup
-                  </a>
-                  <a
-                    href={GAUSS_RELEASES_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-[11px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
-                  >
-                    Releases
-                  </a>
+                  <Tooltip content="Attempt to launch or connect to an installed Gauss Helper service">
+                    <button
+                      type="button"
+                      onClick={() => void tryLaunchHelper()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:border-teal-400/70 hover:text-teal-200"
+                    >
+                      <Play className="h-3.5 w-3.5 text-teal-400" /> Launch Helper
+                    </button>
+                  </Tooltip>
+                  <Tooltip content="Download Gauss-Setup.exe (installs Desktop App & Web Helper, no admin required)">
+                    <a
+                      href={GAUSS_INSTALLER_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-teal-400/15 px-3.5 py-2 text-xs font-bold text-teal-300 ring-1 ring-inset ring-teal-500/40 transition hover:bg-teal-400/25"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download Setup
+                    </a>
+                  </Tooltip>
+                  <Tooltip content="View all releases and changelogs on GitHub">
+                    <a
+                      href={GAUSS_RELEASES_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-[11px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                    >
+                      Releases
+                    </a>
+                  </Tooltip>
                 </div>
               </div>
             )}
@@ -1758,15 +1949,17 @@ export default function App() {
                   : ''}
               </span>
               <span className="text-zinc-700">•</span>
-              <button
-                type="button"
-                disabled={checkingUpdate}
-                onClick={() => void handleCheckUpdates(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800/90 bg-zinc-950/80 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                {checkingUpdate ? 'Checking…' : 'Check for Updates'}
-              </button>
+              <Tooltip content="Check for newer Gauss Web App and Desktop/Helper releases">
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckUpdates(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800/90 bg-zinc-950/80 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  {checkingUpdate ? 'Checking…' : 'Check for Updates'}
+                </button>
+              </Tooltip>
             </div>
             {statusMsg && (
               <div className="mt-2.5 text-[11px] font-medium text-emerald-300/90">{statusMsg}</div>
@@ -1824,17 +2017,21 @@ export default function App() {
               </div>
               <div className="grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
                 {[0, 1, 2, 3].map((p) => (
-                  <button
+                  <Tooltip
                     key={p}
-                    disabled={busy}
-                    onClick={() => handleSwitchProfile(p)}
-                    className={`rounded-lg py-1.5 font-mono text-xs font-bold transition duration-150 active:scale-95 ${snapshot.settings.profile === p
-                        ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/25'
-                        : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-                      }`}
+                    content={`Switch to Onboard Profile ${p + 1} (stores independent actuation, keymap, macros & RGB)`}
                   >
-                    P{p + 1}
-                  </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => handleSwitchProfile(p)}
+                      className={`w-full rounded-lg py-1.5 font-mono text-xs font-bold transition duration-150 active:scale-95 ${snapshot.settings.profile === p
+                          ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/25'
+                          : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                        }`}
+                    >
+                      P{p + 1}
+                    </button>
+                  </Tooltip>
                 ))}
               </div>
             </div>
@@ -1846,40 +2043,44 @@ export default function App() {
                 const active = activeTab === item.id;
                 const locked = !!item.requiresNative && !hasNative;
                 return (
-                  <button
+                  <Tooltip
                     key={item.id}
-                    onClick={() => setActiveTab(item.id)}
-                    title={
+                    side="right"
+                    content={
                       locked
                         ? 'Install Gauss Helper or Gauss Desktop App to enable this feature'
-                        : undefined
+                        : item.tooltip
                     }
-                    className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${active
-                        ? locked
-                          ? 'border border-zinc-700/80 bg-zinc-900/90 text-zinc-300 shadow-[inset_2px_0_0_0_rgba(113,113,122,0.85)]'
-                          : 'border border-amber-500/35 bg-amber-500/15 text-amber-200 shadow-[inset_2px_0_0_0_rgba(245,158,11,0.85)]'
-                        : locked
-                          ? 'border border-transparent text-zinc-500 opacity-70 hover:bg-zinc-900/60 hover:text-zinc-300 hover:opacity-95'
-                          : 'border border-transparent text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/80 hover:text-zinc-100'
-                      }`}
                   >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon
-                        className={`h-4 w-4 shrink-0 transition-transform duration-150 ${locked
-                            ? 'text-zinc-600'
-                            : active
-                              ? 'scale-105 text-amber-400'
-                              : 'text-zinc-500 group-hover:text-zinc-300'
-                          }`}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {locked && (
-                      <span className="shrink-0 rounded-md border border-zinc-700/80 bg-zinc-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-zinc-500">
-                        Helper
+                    <button
+                      onClick={() => setActiveTab(item.id)}
+                      className={`group flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${active
+                          ? locked
+                            ? 'border border-zinc-700/80 bg-zinc-900/90 text-zinc-300 shadow-[inset_2px_0_0_0_rgba(113,113,122,0.85)]'
+                            : 'border border-amber-500/35 bg-amber-500/15 text-amber-200 shadow-[inset_2px_0_0_0_rgba(245,158,11,0.85)]'
+                          : locked
+                            ? 'border border-transparent text-zinc-500 opacity-70 hover:bg-zinc-900/60 hover:text-zinc-300 hover:opacity-95'
+                            : 'border border-transparent text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/80 hover:text-zinc-100'
+                        }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 transition-transform duration-150 ${locked
+                              ? 'text-zinc-600'
+                              : active
+                                ? 'scale-105 text-amber-400'
+                                : 'text-zinc-500 group-hover:text-zinc-300'
+                            }`}
+                        />
+                        <span className="truncate">{item.label}</span>
                       </span>
-                    )}
-                  </button>
+                      {locked && (
+                        <span className="shrink-0 rounded-md border border-zinc-700/80 bg-zinc-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-zinc-500">
+                          Helper
+                        </span>
+                      )}
+                    </button>
+                  </Tooltip>
                 );
               })}
             </nav>
@@ -1887,115 +2088,133 @@ export default function App() {
 
           {/* Bottom Utility Controls */}
           <div className="mt-4 space-y-2 border-t border-zinc-800/80 pt-4">
-            <button
-              disabled={busy}
-              onClick={handleToggleStream}
-              className={`flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${streamEnabled
-                  ? 'border-sky-400/60 bg-sky-400/15 text-sky-300'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-sky-500/50'
-                }`}
+            <Tooltip
+              side="right"
+              content="Stream live Hall-effect analog travel (mm) & ADC values from the keyboard"
+              className="flex w-full"
             >
-              <Radio className={`h-3.5 w-3.5 ${streamEnabled ? 'animate-pulse text-sky-400' : ''}`} />
-              {streamEnabled ? 'Live Key Test: ON' : 'Live Key Test: OFF'}
-            </button>
-
-            <div className="grid grid-cols-3 gap-1.5">
               <button
                 disabled={busy}
-                onClick={handleRefresh}
-                title="Re-read from keyboard"
-                className="flex items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 hover:border-amber-400 hover:text-amber-300"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                onClick={() => setLogOpen((o) => !o)}
-                title="Toggle WebHID Hex Packet Log"
-                className={`flex items-center justify-center rounded-lg border py-2 text-xs ${logOpen
-                    ? 'border-amber-400 bg-amber-500/15 text-amber-300'
-                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                onClick={handleToggleStream}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${streamEnabled
+                    ? 'border-sky-400/60 bg-sky-400/15 text-sky-300'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-sky-500/50'
                   }`}
               >
-                <Terminal className="h-3.5 w-3.5" />
+                <Radio className={`h-3.5 w-3.5 ${streamEnabled ? 'animate-pulse text-sky-400' : ''}`} />
+                {streamEnabled ? 'Live Key Test: ON' : 'Live Key Test: OFF'}
               </button>
-              <button
-                disabled={busy}
-                onClick={handleDisconnect}
-                title="Disconnect"
-                className="flex items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 hover:border-red-500/60 hover:text-red-300"
-              >
-                <Plug className="h-3.5 w-3.5" />
-              </button>
+            </Tooltip>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <Tooltip content="Re-read all settings, keymaps & macros from keyboard">
+                <button
+                  disabled={busy}
+                  onClick={handleRefresh}
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 hover:border-amber-400 hover:text-amber-300"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Toggle WebHID Hex Packet Log">
+                <button
+                  onClick={() => setLogOpen((o) => !o)}
+                  className={`flex w-full items-center justify-center rounded-lg border py-2 text-xs ${logOpen
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-300'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                    }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+              <Tooltip content="Disconnect from keyboard">
+                <button
+                  disabled={busy}
+                  onClick={handleDisconnect}
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 hover:border-red-500/60 hover:text-red-300"
+                >
+                  <Plug className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             </div>
           </div>
         </aside>
 
         {/* Main Studio Workspace */}
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 lg:px-6">
-          <div className="mx-auto max-w-[1260px] space-y-3">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-3 lg:px-6">
+          {/* Pinned Status Bar + Keyboard Visual */}
+          <div className="mx-auto w-full max-w-[1260px] shrink-0 space-y-3">
             {/* Quick Hardware Status Bar (convenient 1-click polling + V509 health!) */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017]/90 px-4 py-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-zinc-300">Polling:</span>
                 <div className="flex items-center gap-1">
                   {POLLING_RATES.slice(0, 4).map((p) => (
-                    <button
-                      key={p.code}
-                      disabled={busy}
-                      onClick={() => handleUpdatePollingRate(p.code)}
-                      className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold transition ${snapshot.settings.pollingRateCode === p.code
-                          ? 'bg-sky-400 text-zinc-950'
-                          : 'border border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
-                        }`}
-                    >
-                      {p.short}
-                    </button>
+                    <Tooltip key={p.code} content={`Set USB polling rate to ${p.label} (${p.ms} interval)`}>
+                      <button
+                        disabled={busy}
+                        onClick={() => handleUpdatePollingRate(p.code)}
+                        className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold transition ${snapshot.settings.pollingRateCode === p.code
+                            ? 'bg-sky-400 text-zinc-950'
+                            : 'border border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                          }`}
+                      >
+                        {p.short}
+                      </button>
+                    </Tooltip>
                   ))}
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {updateStatus?.web?.hasUpdate && (
-                  <button
-                    type="button"
-                    onClick={() => void refreshToUpdateWebApp()}
-                    title="A newer Gauss Web App build is live — click to refresh and update"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-200 transition hover:border-sky-400 hover:bg-sky-500/25"
-                  >
-                    <RefreshCw className="h-3 w-3 text-sky-300" />
-                    Update
-                  </button>
+                  <Tooltip content="A newer Gauss Web App build is live — click to refresh and update">
+                    <button
+                      type="button"
+                      onClick={() => void refreshToUpdateWebApp()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-200 transition hover:border-sky-400 hover:bg-sky-500/25"
+                    >
+                      <RefreshCw className="h-3 w-3 text-sky-300" />
+                      Update
+                    </button>
+                  </Tooltip>
                 )}
                 {updateStatus?.binary?.hasUpdate && (
-                  <a
-                    href={updateStatus.binary.downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={`Download Gauss Setup to update ${updateStatus.binary.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper'} from v${updateStatus.binary.currentVersion} to v${updateStatus.binary.latestVersion}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
+                  <Tooltip
+                    content={`Download Gauss Setup to update ${updateStatus.binary.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper'} from v${updateStatus.binary.currentVersion} to v${updateStatus.binary.latestVersion}`}
                   >
-                    <Download className="h-3 w-3 text-amber-400" />
-                    {updateStatus.binary.target === 'desktop' ? 'Update' : 'Helper'} v{updateStatus.binary.latestVersion}
-                  </a>
+                    <a
+                      href={updateStatus.binary.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
+                    >
+                      <Download className="h-3 w-3 text-amber-400" />
+                      {updateStatus.binary.target === 'desktop' ? 'Update' : 'Helper'} v{updateStatus.binary.latestVersion}
+                    </a>
+                  </Tooltip>
                 )}
                 {!isDesktop && helperConnected && (
-                  <button
-                    onClick={() => setActiveTab('appSettings')}
-                    title="Connected to local Gauss Helper background service"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/35 bg-teal-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal-300 transition hover:border-teal-400"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
-                    Helper
-                  </button>
+                  <Tooltip content="Connected to local Gauss Helper background service — click to configure">
+                    <button
+                      onClick={() => setActiveTab('appSettings')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/35 bg-teal-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal-300 transition hover:border-teal-400"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                      Helper
+                    </button>
+                  </Tooltip>
                 )}
                 {gamepadConfig.enabled && (
-                  <button
-                    onClick={() => setActiveTab('gamepad')}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400"
-                  >
-                    <Gamepad2 className="h-3 w-3" />
-                    Gamepad ON
-                  </button>
+                  <Tooltip content="Virtual Xbox 360 analog gamepad is active — click to configure">
+                    <button
+                      onClick={() => setActiveTab('gamepad')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400"
+                    >
+                      <Gamepad2 className="h-3 w-3" />
+                      Gamepad ON
+                    </button>
+                  </Tooltip>
                 )}
                 {busy && (
                   <span
@@ -2007,39 +2226,43 @@ export default function App() {
                     {busyTask}
                   </span>
                 )}
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    handleUpdateSettings({
-                      ...snapshot.settings,
-                      activeFnLayer: snapshot.settings.activeFnLayer === 0 ? 1 : 0,
-                    })
-                  }
-                  title="Active Fn Layer on keyboard (updates live on Fn+AltGr — click to toggle)"
-                  className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-sky-400"
-                >
-                  Fn {snapshot.settings.activeFnLayer + 1}
-                </button>
-                <button
-                  onClick={() => setActiveTab('settings')}
-                  className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
-                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                      : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                    }`}
-                  title="Click to adjust minimum travel step and anti-jitter settings"
-                >
-                  Step: {effectiveFloorMm.toFixed(2)}mm
-                  {snapshot.settings.antiJitter ? ' · Clamp ON' : ''}
-                </button>
-                <button
-                  onClick={() => setActiveTab('lighting')}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${snapshot.rgb.mode === 0
-                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                      : 'border-zinc-700 bg-zinc-900 text-zinc-300'
-                    }`}
-                >
-                  RGB: {RGB_EFFECTS.find((e) => e.id === snapshot.rgb.mode)?.name ?? 'Custom'}
-                </button>
+                <Tooltip content="Active Fn Layer on keyboard (updates live on Fn+AltGr — click to toggle)">
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      handleUpdateSettings({
+                        ...snapshot.settings,
+                        activeFnLayer: snapshot.settings.activeFnLayer === 0 ? 1 : 0,
+                      })
+                    }
+                    className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-sky-400"
+                  >
+                    Fn {snapshot.settings.activeFnLayer + 1}
+                  </button>
+                </Tooltip>
+                <Tooltip content="Minimum travel step & anti-jitter clamp — click to adjust in Keyboard Settings">
+                  <button
+                    onClick={() => setActiveTab('settings')}
+                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                      }`}
+                  >
+                    Step: {effectiveFloorMm.toFixed(2)}mm
+                    {snapshot.settings.antiJitter ? ' · Clamp ON' : ''}
+                  </button>
+                </Tooltip>
+                <Tooltip content="Current onboard RGB lighting mode — click to configure Lighting">
+                  <button
+                    onClick={() => setActiveTab('lighting')}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${snapshot.rgb.mode === 0
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                      }`}
+                  >
+                    RGB: {RGB_EFFECTS.find((e) => e.id === snapshot.rgb.mode)?.name ?? 'Custom'}
+                  </button>
+                </Tooltip>
               </div>
             </div>
 
@@ -2055,26 +2278,34 @@ export default function App() {
               <KeyboardVisual
                 activeTab={activeTab}
                 activeLayer={activeLayer}
+                advSubTab={advSubTab}
                 keys={snapshot.keys}
                 keymap={activeKeymap}
                 actionSlots={snapshot.actionSlots}
                 gamepadBadges={gamepadBadges}
                 rgb={snapshot.rgb}
+                ledPowerOff={snapshot.settings.ledPowerOff}
                 perKeyRgb={snapshot.perKeyRgb}
                 paintBrushActive={paintBrushActive}
                 onPaintKey={handlePaintKeyLive}
                 onPaintStrokeEnd={handlePaintStrokeEnd}
                 selectedKeys={selectedKeys}
-                onSelectKeys={setSelectedKeys}
+                onSelectKeys={handleSelectKeys}
+                maxSelect={advMaxSelect}
+                hoveredFeature={hoveredFeature}
                 liveTravel={liveTravel}
                 liveAdc={liveAdc}
                 osLayoutMap={osLayout.layoutMap}
                 osShiftedMap={osLayout.shiftedMap}
                 osLayoutLabel={osLayout.detectedName}
                 physicalLayout={osLayout.physicalLayout}
+                reduceMotion={reduceMotion}
               />
             )}
+          </div>
 
+          {/* Scrollable Options Workspace */}
+          <div className="mx-auto mt-3 min-h-0 w-full max-w-[1260px] flex-1 overflow-y-auto overflow-x-hidden">
             {/* Active Workspace View (smooth panel transition per tab) */}
             <div key={activeTab} className="animate-panel-in">
               {activeTab === 'performance' && (
@@ -2085,18 +2316,22 @@ export default function App() {
                   osLayoutMap={osLayout.layoutMap}
                   busy={busy}
                   onUpdateKeys={handleUpdateKeys}
+                  onHoverFeature={setHoveredFeature}
                 />
               )}
 
               {activeTab === 'advanced' && (
                 <AdvancedKeysPanel
                   selectedKeys={selectedKeys}
+                  subTab={advSubTab}
+                  onSubTabChange={setAdvSubTab}
                   keys={snapshot.keys}
                   actionSlots={snapshot.actionSlots}
                   osLayoutMap={osLayout.layoutMap}
                   busy={busy}
                   onUpdateKeys={handleUpdateKeys}
                   onWriteActionSlot={handleWriteActionSlot}
+                  onHoverFeature={setHoveredFeature}
                 />
               )}
 
@@ -2160,6 +2395,7 @@ export default function App() {
               {activeTab === 'lighting' && (
                 <LightingPanel
                   rgb={snapshot.rgb}
+                  ledPowerOff={snapshot.settings.ledPowerOff}
                   perKeyRgb={snapshot.perKeyRgb}
                   selectedKeys={selectedKeys}
                   brushColor={brushColor}
@@ -2173,6 +2409,9 @@ export default function App() {
                   onApplyPerKeyColors={handleApplyPerKeyColors}
                   busy={busy}
                   onUpdateRgb={handleUpdateRgb}
+                  onSetLedPowerOff={(off) =>
+                    handleUpdatePowerFlags(off, snapshot.settings.winLock)
+                  }
                 />
               )}
 
@@ -2280,6 +2519,104 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Confirmation Modal for Unassigning / Reassigning Keyboard Functions */}
+      {pendingRemapConfirm && (() => {
+        const kd = KEY_BY_IDX.get(pendingRemapConfirm.keyIdx);
+        const knob = KNOB_BY_IDX.get(pendingRemapConfirm.keyIdx);
+        const keyName = kd
+          ? formatAkkoKeycode(kd.defaultCode, osLayout.layoutMap)
+          : knob
+            ? knob.label
+            : `Key ${pendingRemapConfirm.keyIdx}`;
+        const layerLabel =
+          pendingRemapConfirm.layer === 'base'
+            ? 'Base'
+            : pendingRemapConfirm.layer === 'fn1'
+              ? 'Fn Layer 1'
+              : 'Fn Layer 2';
+        const currentMeta = getKeycodeVisual(pendingRemapConfirm.currentCode, osLayout.layoutMap);
+        const nextMeta = getKeycodeVisual(pendingRemapConfirm.nextCode, osLayout.layoutMap);
+        const isUnassign = pendingRemapConfirm.nextCode === 0;
+        const confirmData = pendingRemapConfirm;
+
+        return (
+          <div
+            className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            onClick={() => setPendingRemapConfirm(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="remap-confirm-title"
+              className="animate-modal-in w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#0d1017] p-5 shadow-2xl shadow-black/80"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/15 text-amber-400">
+                  <AlertTriangle className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 id="remap-confirm-title" className="text-sm font-semibold text-zinc-100">
+                    {isUnassign
+                      ? 'Unassign Keyboard Function?'
+                      : 'Reassign Keyboard Function?'}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                    <span className="font-semibold text-zinc-200">{keyName}</span> on{' '}
+                    <span className="font-semibold text-zinc-200">{layerLabel}</span> is currently
+                    assigned to the keyboard function{' '}
+                    <span className="font-semibold text-amber-300">{currentMeta.fullName}</span>.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-500">Current</span>
+                  <span className="font-medium text-amber-300">{currentMeta.fullName}</span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-1.5">
+                  <span className="text-zinc-500">New</span>
+                  <span className={`font-medium ${isUnassign ? 'text-red-300' : 'text-zinc-200'}`}>
+                    {isUnassign
+                      ? confirmData.layer === 'base'
+                        ? 'Disabled (No Output)'
+                        : 'Unassigned / Transparent'
+                      : nextMeta.fullName}
+                  </span>
+                </div>
+              </div>
+
+              <p className="mb-4 text-[11.5px] leading-relaxed text-zinc-400">
+                Are you sure you want to {isUnassign ? 'unassign' : 'reassign'} this keyboard
+                function?
+              </p>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingRemapConfirm(null)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setPendingRemapConfirm(null);
+                    void executeRemapKey(confirmData.keyIdx, confirmData.nextCode, confirmData.layer);
+                  }}
+                  className="rounded-lg border border-amber-400/60 bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-40"
+                >
+                  {isUnassign ? 'Confirm Unassign' : 'Confirm Reassign'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Floating Status & Write Toasts (fixed overlay — zero layout shift) */}
       {(busy || statusMsg) && (

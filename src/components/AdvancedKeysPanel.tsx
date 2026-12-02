@@ -13,27 +13,40 @@ import {
 } from 'lucide-react';
 import {
   KEY_BY_IDX,
-  REMAP_KEYCODES,
   UK_ISO_KEYS,
-  formatAkkoKeycode,
+  getFilteredRemapKeycodes,
   unitsToMm,
   type RemapGroup,
 } from '../data/ukIsoLayout';
 import type { KeyActionMode, KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
+import type { KeyboardHighlightFeature } from './KeyboardVisual';
 import { getKeycodeVisual } from './KeyVisuals';
+import { Tooltip } from './Tooltip';
 
 interface AdvancedKeysPanelProps {
   selectedKeys: Set<number>;
+  subTab: AdvSubTab;
+  onSubTabChange: (tab: AdvSubTab) => void;
   keys: Record<number, KeyHallConfig>;
   actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
   osLayoutMap: Map<string, string>;
   busy: boolean;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
+  onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
-type AdvSubTab = 'socd' | 'dks' | 'modtap' | 'toggle';
+export type AdvSubTab = 'socd' | 'dks' | 'modtap' | 'toggle';
+
+export function getFirstAdvancedTabForKey(cfg: KeyHallConfig | undefined): AdvSubTab | null {
+  if (!cfg) return null;
+  if (cfg.mode === 7) return 'socd';
+  if (cfg.mode === 2) return 'dks';
+  if (cfg.mode === 3) return 'modtap';
+  if (cfg.mode === 4 || cfg.mode === 5) return 'toggle';
+  return null;
+}
 
 const PICKER_GROUPS: ('All' | RemapGroup)[] = [
   'All',
@@ -64,14 +77,16 @@ const DKS_ACTION_META = [
 
 export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   selectedKeys,
+  subTab,
+  onSubTabChange,
   keys,
   actionSlots,
   osLayoutMap,
   busy,
   onUpdateKeys,
   onWriteActionSlot,
+  onHoverFeature,
 }) => {
-  const [subTab, setSubTab] = useState<AdvSubTab>('socd');
   const [draftDks2, setDraftDks2] = useState<number | null>(null);
   const [draftMtDelay, setDraftMtDelay] = useState<number | null>(null);
 
@@ -117,6 +132,15 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     }
   }
 
+  const isAlreadyPaired = (a: number, b: number) =>
+    keys[a]?.mode === 7 &&
+    keys[a]?.socdPartnerIdx === b &&
+    keys[b]?.mode === 7 &&
+    keys[b]?.socdPartnerIdx === a;
+
+  const selectedAlreadyPaired =
+    selectedList.length === 2 && isAlreadyPaired(selectedList[0], selectedList[1]);
+
   const pairSocd = async (a: number, b: number) => {
     await onUpdateKeys([a], { mode: 7, socdPartnerIdx: b });
     await onUpdateKeys([b], { mode: 7, socdPartnerIdx: a });
@@ -153,17 +177,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     });
   };
 
-  const filteredPickerKeys = REMAP_KEYCODES.filter((k) => {
-    if (pickerGroup !== 'All' && k.group !== pickerGroup) return false;
-    const q = pickerSearch.trim().toLowerCase();
-    if (!q) return true;
-    const disp = formatAkkoKeycode(k.code, osLayoutMap).toLowerCase();
-    return (
-      disp.includes(q) ||
-      k.label.toLowerCase().includes(q) ||
-      (k.keywords?.toLowerCase().includes(q) ?? false)
-    );
-  });
+  const filteredPickerKeys = getFilteredRemapKeycodes(pickerGroup, pickerSearch, osLayoutMap);
 
   const renderSlotButton = (slot: 0 | 1 | 2 | 3, title: string, accent: 'violet' | 'sky' | 'amber' = 'violet') => {
     const code = getSlotCode(slot);
@@ -201,50 +215,78 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
       <div className="flex flex-wrap gap-2">
         {(
           [
-            { id: 'socd', label: 'SOCD Snap Key', icon: Link2, badge: `${socdPairs.length}` },
-            { id: 'dks', label: 'DKS (Dynamic Keystroke)', icon: Layers },
-            { id: 'modtap', label: 'Mod-Tap (MT)', icon: Timer },
-            { id: 'toggle', label: 'Toggle Key (TGL)', icon: Repeat },
+            {
+              id: 'socd',
+              label: 'SOCD Snap Key',
+              icon: Link2,
+              badge: `${socdPairs.length}`,
+              tip: 'Pair two opposing keys with last-input priority (zero counter-strafe overlap)',
+            },
+            {
+              id: 'dks',
+              label: 'DKS (Dynamic Keystroke)',
+              icon: Layers,
+              tip: 'Trigger up to 4 different actions at light press, bottom-out, and release stages',
+            },
+            {
+              id: 'modtap',
+              label: 'Mod-Tap (MT)',
+              icon: Timer,
+              tip: 'Send one key on a quick tap and a different key/modifier when held',
+            },
+            {
+              id: 'toggle',
+              label: 'Toggle Key (TGL)',
+              icon: Repeat,
+              tip: 'Press once to latch a key held down; press again to release',
+            },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
           return (
-            <button
-              key={t.id}
-              onClick={() => setSubTab(t.id)}
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
-                active
-                  ? 'border-amber-400/70 bg-amber-500/15 text-amber-200'
-                  : 'border-zinc-800 bg-[#0d1017] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-              {'badge' in t && (
-                <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                  {t.badge}
-                </span>
-              )}
-            </button>
+            <Tooltip key={t.id} content={t.tip}>
+              <button
+                onClick={() => onSubTabChange(t.id)}
+                onMouseEnter={() => onHoverFeature?.(t.id)}
+                onMouseLeave={() => onHoverFeature?.(null)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+                  active
+                    ? 'border-amber-400/70 bg-amber-500/15 text-amber-200'
+                    : 'border-zinc-800 bg-[#0d1017] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+                {'badge' in t && (
+                  <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
           );
         })}
       </div>
 
       {/* SOCD */}
       {subTab === 'socd' && (
-        <div key="socd" className="animate-panel-in grid gap-4 lg:grid-cols-2">
+        <div
+          key="socd"
+          onMouseEnter={() => onHoverFeature?.('socd')}
+          onMouseLeave={() => onHoverFeature?.(null)}
+          className="animate-panel-in grid gap-4 lg:grid-cols-2"
+        >
           <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
             <h3 className="mb-2 text-sm font-semibold text-zinc-100">
               Pair Opposing Keys (Last-Input Priority)
             </h3>
             <p className="mb-4 text-xs leading-relaxed text-zinc-400">
-              Click <strong>2 keys</strong> on the keyboard above (hit <strong>Clear</strong> first if more are
-              selected) to bind them into a zero-overlap Snap-Key pair.
+              Click <strong>2 keys</strong> on the keyboard above to bind them into a zero-overlap Snap-Key pair.
             </p>
             <div className="mb-4 flex flex-wrap gap-2">
               <button
-                disabled={selectedList.length !== 2 || busy}
+                disabled={selectedList.length !== 2 || selectedAlreadyPaired || busy}
                 onClick={() =>
                   selectedList.length === 2 && pairSocd(selectedList[0], selectedList[1])
                 }
@@ -252,20 +294,22 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
               >
                 <Link2 className="h-3.5 w-3.5" />
                 {selectedList.length === 2
-                  ? `Pair ${labelFor(selectedList[0])} ↔ ${labelFor(selectedList[1])}`
+                  ? selectedAlreadyPaired
+                    ? `Already Paired (${labelFor(selectedList[0])} ↔ ${labelFor(selectedList[1])})`
+                    : `Pair ${labelFor(selectedList[0])} ↔ ${labelFor(selectedList[1])}`
                   : `Select 2 Keys (${selectedList.length} selected)`}
               </button>
               <button
-                disabled={busy}
+                disabled={busy || isAlreadyPaired(9, 21)}
                 onClick={() => pairSocd(9, 21)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:border-emerald-400"
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:border-emerald-400 disabled:opacity-35 disabled:hover:border-zinc-700"
               >
                 Quick {labelFor(9)} ↔ {labelFor(21)}
               </button>
               <button
-                disabled={busy}
+                disabled={busy || isAlreadyPaired(14, 15)}
                 onClick={() => pairSocd(14, 15)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:border-emerald-400"
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:border-emerald-400 disabled:opacity-35 disabled:hover:border-zinc-700"
               >
                 Quick {labelFor(14)} ↔ {labelFor(15)}
               </button>
@@ -312,7 +356,12 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
       {/* DKS (Dynamic Keystroke · Mode 2) */}
       {subTab === 'dks' && (
-        <div key="dks" className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+        <div
+          key="dks"
+          onMouseEnter={() => onHoverFeature?.('dks')}
+          onMouseLeave={() => onHoverFeature?.(null)}
+          className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5"
+        >
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
@@ -329,27 +378,29 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
             </div>
             {primaryCfg && (
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={applyWalkSprintPreset}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
-                >
-                  <Sparkles className="h-3.5 w-3.5" /> Walk → Sprint Preset
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => setKeyMode(primaryCfg.mode === 2 ? 0 : 2)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
-                    primaryCfg.mode === 2
-                      ? 'bg-violet-400 text-zinc-950'
-                      : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-violet-400'
-                  }`}
-                >
-                  {primaryCfg.mode === 2
-                    ? `DKS Active (${selectedList.length}) — Disable`
-                    : `Enable DKS (${selectedList.length})`}
-                </button>
+                <Tooltip content="Light press holds this key; deep bottom-out (2.80 mm) holds Left Shift">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={applyWalkSprintPreset}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> Walk → Sprint Preset
+                  </button>
+                </Tooltip>
+                <Tooltip content={primaryCfg.mode === 2 ? 'Disable DKS on selected key(s)' : 'Enable DKS mode on selected key(s)'}>
+                  <button
+                    disabled={busy}
+                    onClick={() => setKeyMode(primaryCfg.mode === 2 ? 0 : 2)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                      primaryCfg.mode === 2
+                        ? 'bg-violet-400 text-zinc-950'
+                        : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-violet-400'
+                    }`}
+                  >
+                    {primaryCfg.mode === 2 ? 'DKS Active — Disable' : 'Enable DKS'}
+                  </button>
+                </Tooltip>
               </div>
             )}
           </div>
@@ -363,13 +414,11 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                     Action Key (Slots 1–4)
                   </div>
                   {DKS_STAGES.map((st) => (
-                    <div
-                      key={st.shift}
-                      title={st.title}
-                      className="text-center font-mono text-[10px] font-semibold text-zinc-400"
-                    >
-                      {st.short}
-                    </div>
+                    <Tooltip key={st.shift} content={st.title}>
+                      <div className="cursor-help text-center font-mono text-[10px] font-semibold text-zinc-400">
+                        {st.short}
+                      </div>
+                    </Tooltip>
                   ))}
 
                   {([0, 1, 2, 3] as const).map((slot) => (
@@ -382,16 +431,19 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                         const val = (primaryCfg.dksActions[slot] >> st.shift) & 0x03;
                         const meta = DKS_ACTION_META[val];
                         return (
-                          <button
+                          <Tooltip
                             key={st.shift}
-                            type="button"
-                            disabled={busy}
-                            onClick={() => cycleDksStage(slot, st.shift)}
-                            title={`${st.title} — Click to cycle Off / Tap / Hold / Release`}
-                            className={`rounded-lg border py-1.5 font-mono text-[11px] font-semibold transition ${meta.cls}`}
+                            content={`${st.title} — Click to cycle Off / Tap / Hold / Release`}
                           >
-                            {meta.label}
-                          </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => cycleDksStage(slot, st.shift)}
+                              className={`w-full rounded-lg border py-1.5 font-mono text-[11px] font-semibold transition ${meta.cls}`}
+                            >
+                              {meta.label}
+                            </button>
+                          </Tooltip>
                         );
                       })}
                     </React.Fragment>
@@ -431,7 +483,12 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
       {/* Mod-Tap (Mode 3) */}
       {subTab === 'modtap' && (
-        <div key="modtap" className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+        <div
+          key="modtap"
+          onMouseEnter={() => onHoverFeature?.('modtap')}
+          onMouseLeave={() => onHoverFeature?.(null)}
+          className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5"
+        >
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
@@ -476,20 +533,21 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                   {renderSlotButton(1, 'Mod-Tap Quick Tap Key', 'sky')}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  title="Swap Tap & Hold keys"
-                  onClick={async () => {
-                    const holdCode = getSlotCode(0);
-                    const tapCode = getSlotCode(1);
-                    await onWriteActionSlot(selectedList, 0, tapCode);
-                    await onWriteActionSlot(selectedList, 1, holdCode);
-                  }}
-                  className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-amber-400 hover:text-amber-300 disabled:opacity-40"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                </button>
+                <Tooltip content="Swap Tap & Hold keys">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      const holdCode = getSlotCode(0);
+                      const tapCode = getSlotCode(1);
+                      await onWriteActionSlot(selectedList, 0, tapCode);
+                      await onWriteActionSlot(selectedList, 1, holdCode);
+                    }}
+                    className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-amber-400 hover:text-amber-300 disabled:opacity-40"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
 
                 <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
                   <div>
@@ -531,7 +589,12 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
       {/* Toggle Key (Mode 4 / 5) */}
       {subTab === 'toggle' && (
-        <div key="toggle" className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+        <div
+          key="toggle"
+          onMouseEnter={() => onHoverFeature?.('toggle')}
+          onMouseLeave={() => onHoverFeature?.(null)}
+          className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5"
+        >
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
@@ -549,28 +612,32 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
             </div>
             {primaryCfg && (
               <div className="flex flex-wrap gap-2">
-                <button
-                  disabled={busy}
-                  onClick={() => setKeyMode(primaryCfg.mode === 4 ? 0 : 4)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
-                    primaryCfg.mode === 4
-                      ? 'bg-indigo-400 text-zinc-950'
-                      : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-400'
-                  }`}
-                >
-                  {primaryCfg.mode === 4 ? 'Toggle ON' : 'Enable Toggle'}
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => setKeyMode(primaryCfg.mode === 5 ? 0 : 5)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
-                    primaryCfg.mode === 5
-                      ? 'bg-indigo-400 text-zinc-950'
-                      : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-400'
-                  }`}
-                >
-                  {primaryCfg.mode === 5 ? 'Continuous Toggle ON' : 'Continuous Toggle'}
-                </button>
+                <Tooltip content="Press once to latch the key down; press again to release">
+                  <button
+                    disabled={busy}
+                    onClick={() => setKeyMode(primaryCfg.mode === 4 ? 0 : 4)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                      primaryCfg.mode === 4
+                        ? 'bg-indigo-400 text-zinc-950'
+                        : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-400'
+                    }`}
+                  >
+                    {primaryCfg.mode === 4 ? 'Toggle ON' : 'Enable Toggle'}
+                  </button>
+                </Tooltip>
+                <Tooltip content="Continuously repeat-tap the key while toggled ON until pressed again">
+                  <button
+                    disabled={busy}
+                    onClick={() => setKeyMode(primaryCfg.mode === 5 ? 0 : 5)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                      primaryCfg.mode === 5
+                        ? 'bg-indigo-400 text-zinc-950'
+                        : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-400'
+                    }`}
+                  >
+                    {primaryCfg.mode === 5 ? 'Continuous Toggle ON' : 'Continuous Toggle'}
+                  </button>
+                </Tooltip>
               </div>
             )}
           </div>
@@ -599,7 +666,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-              Select one or more keys above to enable Toggle mode.
+              Select a key above to enable Toggle mode.
             </div>
           )}
         </div>
@@ -621,19 +688,20 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                 <h4 className="text-sm font-semibold text-zinc-100">Select {pickerTarget.title}</h4>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    const targetSlot = pickerTarget.slot;
-                    setPickerTarget(null);
-                    await onWriteActionSlot(selectedList, targetSlot, 0);
-                  }}
-                  title="Clear this key binding"
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-red-400/60 hover:text-red-200"
-                >
-                  <Ban className="h-3.5 w-3.5" /> Unassign
-                </button>
+                <Tooltip content="Clear this key binding">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      const targetSlot = pickerTarget.slot;
+                      setPickerTarget(null);
+                      await onWriteActionSlot(selectedList, targetSlot, 0);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-red-400/60 hover:text-red-200"
+                  >
+                    <Ban className="h-3.5 w-3.5" /> Unassign
+                  </button>
+                </Tooltip>
                 <input
                   type="text"
                   autoFocus

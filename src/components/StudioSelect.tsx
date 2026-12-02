@@ -9,6 +9,7 @@ export interface StudioSelectOption<T extends string | number> {
   hint?: string;
   /** Longer helper subtitle shown only inside the open dropdown menu */
   description?: string;
+  disabled?: boolean;
 }
 
 interface StudioSelectProps<T extends string | number> {
@@ -74,7 +75,11 @@ export function StudioSelect<T extends string | number>({
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-    setActiveIdx(selectedIndex >= 0 ? selectedIndex : 0);
+    const initialIdx =
+      selectedIndex >= 0 && !options[selectedIndex]?.disabled
+        ? selectedIndex
+        : options.findIndex((o) => !o.disabled);
+    setActiveIdx(initialIdx);
     const raf = window.requestAnimationFrame(() => updatePosition());
     return () => window.cancelAnimationFrame(raf);
   }, [open]);
@@ -95,6 +100,15 @@ export function StudioSelect<T extends string | number>({
 
     const handleReposition = () => updatePosition();
 
+    const findNextEnabled = (start: number, step: 1 | -1) => {
+      if (options.length === 0) return -1;
+      for (let offset = 1; offset <= options.length; offset++) {
+        const idx = (start + step * offset + options.length) % options.length;
+        if (!options[idx]?.disabled) return idx;
+      }
+      return start;
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -102,20 +116,26 @@ export function StudioSelect<T extends string | number>({
         triggerRef.current?.focus();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setActiveIdx((i) => (i + 1) % options.length);
+        setActiveIdx((i) => findNextEnabled(i < 0 ? -1 : i, 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setActiveIdx((i) => (i - 1 + options.length) % options.length);
+        setActiveIdx((i) => findNextEnabled(i < 0 ? 0 : i, -1));
       } else if (e.key === 'Home') {
         e.preventDefault();
-        setActiveIdx(0);
+        const first = options.findIndex((o) => !o.disabled);
+        if (first >= 0) setActiveIdx(first);
       } else if (e.key === 'End') {
         e.preventDefault();
-        setActiveIdx(options.length - 1);
+        for (let i = options.length - 1; i >= 0; i--) {
+          if (!options[i]?.disabled) {
+            setActiveIdx(i);
+            break;
+          }
+        }
       } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         const opt = options[activeIdx];
-        if (opt) {
+        if (opt && !opt.disabled) {
           onChange(opt.value);
           setOpen(false);
           triggerRef.current?.focus();
@@ -155,7 +175,7 @@ export function StudioSelect<T extends string | number>({
         disabled={disabled}
         onClick={() => !disabled && setOpen((o) => !o)}
         onKeyDown={handleTriggerKeyDown}
-        className={`group inline-flex items-center justify-between gap-2 text-left transition outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
+        className={`group inline-flex items-center justify-between gap-2 text-left transition outline-none disabled:pointer-events-none disabled:opacity-45 ${
           compact
             ? 'min-w-[84px] rounded-lg border px-2.5 py-1 text-xs'
             : 'w-full rounded-xl border px-3 py-2 text-xs'
@@ -192,15 +212,21 @@ export function StudioSelect<T extends string | number>({
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;
-              const isActive = idx === activeIdx;
+              const isDisabled = Boolean(opt.disabled);
+              const isActive = !isDisabled && idx === activeIdx;
               return (
                 <button
                   key={String(opt.value)}
                   type="button"
                   role="option"
+                  disabled={isDisabled}
+                  aria-disabled={isDisabled || undefined}
                   aria-selected={isSelected}
-                  onMouseEnter={() => setActiveIdx(idx)}
+                  onMouseEnter={() => {
+                    if (!isDisabled) setActiveIdx(idx);
+                  }}
                   onClick={() => {
+                    if (isDisabled) return;
                     onChange(opt.value);
                     setOpen(false);
                     triggerRef.current?.focus();
@@ -208,11 +234,13 @@ export function StudioSelect<T extends string | number>({
                   className={`flex w-full items-start justify-between gap-2.5 rounded-lg px-2.5 text-left text-xs transition ${
                     compact ? 'py-1.5' : 'py-2'
                   } ${
-                    isSelected
-                      ? 'bg-amber-500/15 font-semibold text-amber-200'
-                      : isActive
-                        ? 'bg-zinc-800/85 text-zinc-100'
-                        : 'text-zinc-300 hover:bg-zinc-800/70 hover:text-zinc-100'
+                    isDisabled
+                      ? 'cursor-default text-zinc-600 opacity-45'
+                      : isSelected
+                        ? 'bg-amber-500/15 font-semibold text-amber-200'
+                        : isActive
+                          ? 'bg-zinc-800/85 text-zinc-100'
+                          : 'text-zinc-300 hover:bg-zinc-800/70 hover:text-zinc-100'
                   }`}
                 >
                   <div className="min-w-0 flex-1">

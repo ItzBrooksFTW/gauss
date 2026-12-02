@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   AppWindow,
   Bug,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { LayoutOverride } from '../hooks/useOsKeyboardLayout';
+import { Tooltip } from './Tooltip';
 import {
   GAUSS_INSTALLER_URL,
   GAUSS_RELEASES_URL,
@@ -462,16 +464,17 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   Not Running
                 </span>
               )}
-              <button
-                type="button"
-                disabled={helperChecking || helperTrying}
-                onClick={() => void handleRecheckHelper()}
-                title="Try launching or connecting to local Gauss Helper"
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3 w-3 ${helperChecking || helperTrying ? 'animate-spin' : ''}`} />
-                {helperConnected ? 'Re-check' : 'Launch / Retry'}
-              </button>
+              <Tooltip content="Try launching or connecting to local Gauss Helper">
+                <button
+                  type="button"
+                  disabled={helperChecking || helperTrying}
+                  onClick={() => void handleRecheckHelper()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${helperChecking || helperTrying ? 'animate-spin' : ''}`} />
+                  {helperConnected ? 'Re-check' : 'Launch / Retry'}
+                </button>
+              </Tooltip>
             </div>
           </div>
 
@@ -636,7 +639,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 type="button"
                 disabled={autostartLoading || !autostartEnabled}
                 onClick={() => void applyAutostart(autostartEnabled, !startMinimized)}
-                className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition disabled:opacity-40 ${
                   startMinimized
                     ? 'bg-sky-400 text-zinc-950'
                     : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
@@ -817,14 +820,15 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             </div>
             <div className="flex items-center gap-1.5">
               {showDebugCounter && (
-                <button
-                  type="button"
-                  onClick={() => void handleResetCounter()}
-                  title="Reset pulse counter"
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
-                >
-                  <RotateCcw className="h-3 w-3" /> Reset
-                </button>
+                <Tooltip content="Reset pulse counter">
+                  <button
+                    type="button"
+                    onClick={() => void handleResetCounter()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Reset
+                  </button>
+                </Tooltip>
               )}
               <button
                 type="button"
@@ -927,15 +931,26 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
               >
                 Release <ExternalLink className="h-3 w-3" />
               </a>
-              <button
-                type="button"
-                disabled={vigemBusy !== null || vigemChecking}
-                onClick={() => void refreshVigem()}
-                title="Re-check ViGEmBus driver status"
-                className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3 w-3 ${vigemChecking ? 'animate-spin' : ''}`} />
-              </button>
+              <Tooltip content="Re-check ViGEmBus driver status">
+                <button
+                  type="button"
+                  disabled={vigemBusy !== null || vigemChecking}
+                  onClick={() => void refreshVigem()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${vigemChecking ? 'animate-spin' : ''}`} />
+                </button>
+              </Tooltip>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-200/90">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <div>
+              <strong className="text-amber-200">Anti-Cheat Warning:</strong> Do not use ViGEmBus
+              or Analog Gamepad Mode in games with anti-cheat (e.g., Vanguard, EAC, BattlEye,
+              FACEIT, Ricochet). Virtual controller drivers and keyboard-to-gamepad input may be
+              flagged, restricted, or result in a ban.
             </div>
           </div>
         </div>

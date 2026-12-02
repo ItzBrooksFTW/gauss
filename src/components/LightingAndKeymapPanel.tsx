@@ -1,26 +1,28 @@
-import React, { useEffect, useState } from 'react';
-import { Ban, Eraser, Keyboard, Lightbulb, Paintbrush, Redo2, Sparkles, Undo2, ZapOff } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Ban, Eraser, Keyboard, Lightbulb, Lock, Paintbrush, Redo2, Sparkles, Undo2 } from 'lucide-react';
 import {
   DEFAULT_MAC_FN_LAYER,
   DEFAULT_WIN_FN_LAYER,
   FPS_CLUSTER_INDICES,
   KEY_BY_IDX,
   KNOB_BY_IDX,
-  REMAP_KEYCODES,
   RGB_COLOR_PRESETS,
   RGB_EFFECTS,
   UK_ISO_KEYS,
   WASD_INDICES,
   formatAkkoKeycode,
+  getFilteredRemapKeycodes,
   type RemapGroup,
 } from '../data/ukIsoLayout';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
-import { getKeycodeVisual } from './KeyVisuals';
+import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
 import { StudioSelect } from './StudioSelect';
+import { Tooltip } from './Tooltip';
 
 interface LightingPanelProps {
   rgb: RgbSettings;
+  ledPowerOff: boolean;
   perKeyRgb: Record<number, RgbColor>;
   selectedKeys: Set<number>;
   brushColor: RgbColor;
@@ -34,6 +36,7 @@ interface LightingPanelProps {
   onApplyPerKeyColors: (next: Record<number, RgbColor>, switchToPerKeyMode?: boolean) => Promise<void>;
   busy: boolean;
   onUpdateRgb: (next: RgbSettings) => Promise<void>;
+  onSetLedPowerOff: (off: boolean) => Promise<void>;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -56,7 +59,7 @@ function hexToRgb(hex: string): RgbColor {
 
 const BRUSH_SWATCHES: { name: string; color: RgbColor }[] = [
   { name: 'Amber',   color: { r: 245, g: 158, b: 11 } },
-  { name: 'Cyan',    color: { r: 56,  g: 189, b: 248 } },
+  { name: 'Cyan',    color: { r: 0,   g: 255, b: 255 } },
   { name: 'Crimson', color: { r: 239, g: 68,  b: 68 } },
   { name: 'Emerald', color: { r: 16,  g: 185, b: 129 } },
   { name: 'Violet',  color: { r: 168, g: 85,  b: 247 } },
@@ -68,6 +71,7 @@ const BRUSH_SWATCHES: { name: string; color: RgbColor }[] = [
 
 export const LightingPanel: React.FC<LightingPanelProps> = ({
   rgb,
+  ledPowerOff,
   perKeyRgb,
   selectedKeys,
   brushColor,
@@ -81,13 +85,21 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   onApplyPerKeyColors,
   busy,
   onUpdateRgb,
+  onSetLedPowerOff,
 }) => {
+  // Stock V509 speed byte is a delay divisor: 0 = fastest (delay 1), 4 = slowest (delay 5).
+  // Map to intuitive UI scale where 0/4 = slowest and 4/4 = fastest.
+  const uiSpeedFromHw = (hw: number) => Math.max(0, Math.min(4, 4 - Math.round(hw)));
   const [draftBr, setDraftBr] = useState(rgb.brightness);
-  const [draftSpd, setDraftSpd] = useState(rgb.speed);
+  const [draftSpd, setDraftSpd] = useState(() => uiSpeedFromHw(rgb.speed));
+  const lastBrightnessRef = useRef(rgb.brightness > 0 ? rgb.brightness : 3);
 
   useEffect(() => {
     setDraftBr(rgb.brightness);
-    setDraftSpd(rgb.speed);
+    setDraftSpd(uiSpeedFromHw(rgb.speed));
+    if (rgb.brightness > 0) {
+      lastBrightnessRef.current = rgb.brightness;
+    }
   }, [rgb.brightness, rgb.speed]);
 
   const paintSelected = async (color: RgbColor) => {
@@ -121,50 +133,58 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
     await onApplyPerKeyColors(next, true);
   };
 
-  const isPerKeyMode = rgb.mode === 13;
-  const globalColorDisabled = rgb.mode === 0 || rgb.mode === 3 || rgb.mode === 13;
-  const speedDisabled = rgb.mode === 0 || rgb.mode === 1 || rgb.mode === 13;
-  const brightnessDisabled = rgb.mode === 0;
+  const activeEffect = RGB_EFFECTS.find((fx) => fx.id === rgb.mode);
+  const isPerKeyMode = !ledPowerOff && rgb.mode === 13;
+  const globalColorDisabled = ledPowerOff || rgb.mode === 3 || rgb.mode === 13;
+  const speedDisabled = ledPowerOff || rgb.mode === 1 || rgb.mode === 13;
+  const brightnessDisabled = ledPowerOff;
+  const directionOptions = activeEffect?.directions;
+  const directionDisabled = ledPowerOff || !directionOptions;
 
   return (
     <div className="space-y-4">
       {/* Global Effects + Brightness/Speed */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Lightbulb className="h-4 w-4 text-amber-400" />
-              <h3 className="text-sm font-semibold text-zinc-100">Lighting Mode</h3>
-            </div>
-            <button
-              disabled={busy}
-              onClick={() => onUpdateRgb({ ...rgb, mode: 0, brightness: 0 })}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
-            >
-              <ZapOff className="h-3.5 w-3.5" /> Turn Off
-            </button>
+          <div className="mb-4 flex items-center gap-2">
+            <Lightbulb className="h-4 w-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-zinc-100">Lighting Mode</h3>
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {RGB_EFFECTS.map((fx) => (
-              <button
-                key={fx.id}
-                disabled={busy}
-                onClick={() => onUpdateRgb({ ...rgb, mode: fx.id })}
-                className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs font-medium transition ${
-                  rgb.mode === fx.id
-                    ? 'border-amber-400 bg-amber-500/15 text-amber-200'
-                    : 'border-zinc-800 bg-zinc-950/90 text-zinc-300 hover:border-zinc-600'
-                }`}
-              >
-                <span className="truncate">{fx.name}</span>
-                {'tag' in fx && (
-                  <span className="ml-1 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
-                    {fx.tag}
-                  </span>
-                )}
-              </button>
-            ))}
+            {RGB_EFFECTS.map((fx) => {
+              const isSelected = fx.id === 0 ? ledPowerOff : !ledPowerOff && rgb.mode === fx.id;
+              return (
+                <button
+                  key={fx.id}
+                  disabled={busy}
+                  onClick={() => {
+                    if (fx.id === 0) {
+                      void onSetLedPowerOff(true);
+                    } else {
+                      void onUpdateRgb({
+                        ...rgb,
+                        mode: fx.id,
+                        direction: fx.id === rgb.mode ? (rgb.direction ?? 0) : 0,
+                        brightness: rgb.brightness === 0 ? lastBrightnessRef.current : rgb.brightness,
+                      });
+                    }
+                  }}
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs font-medium transition ${
+                    isSelected
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                      : 'border-zinc-800 bg-zinc-950/90 text-zinc-300 hover:border-zinc-600'
+                  }`}
+                >
+                  <span className="truncate">{fx.name}</span>
+                  {fx.tag && (
+                    <span className="ml-1 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
+                      {fx.tag}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -206,10 +226,46 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 accent="sky"
                 showSteppers
                 disabled={speedDisabled}
-                value={rgb.speed}
+                value={uiSpeedFromHw(rgb.speed)}
                 onDraftChange={setDraftSpd}
-                onCommit={(v) => onUpdateRgb({ ...rgb, speed: v })}
+                onCommit={(v) => onUpdateRgb({ ...rgb, speed: 4 - v })}
               />
+            </div>
+          </div>
+
+          <div className={`transition ${directionDisabled ? 'pointer-events-none opacity-40' : ''}`}>
+            <div className="mb-2.5 flex items-center justify-between text-xs">
+              <span className="font-semibold text-zinc-300">Effect Direction</span>
+              {directionDisabled && (
+                <span className="text-[10px] text-zinc-500">
+                  {ledPowerOff ? 'Lighting is Off' : 'Fixed for this mode'}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                directionOptions ?? [
+                  { value: 0, label: '→ Right' },
+                  { value: 1, label: '← Left' },
+                ]
+              ).map((opt) => {
+                const isDirActive = !directionDisabled && (rgb.direction ?? 0) === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={busy || directionDisabled}
+                    onClick={() => onUpdateRgb({ ...rgb, direction: opt.value })}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      isDirActive
+                        ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -218,7 +274,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               <span className="font-semibold text-zinc-300">Global Effect Color</span>
               {globalColorDisabled && (
                 <span className="text-[10px] text-zinc-500">
-                  {rgb.mode === 0
+                  {ledPowerOff
                     ? 'Lighting is Off'
                     : rgb.mode === 3
                       ? 'Automatic in Color Cycle'
@@ -227,23 +283,43 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {RGB_COLOR_PRESETS.filter((p) => p.id !== 8).map((p) => (
+              {RGB_COLOR_PRESETS.filter((p) => p.id !== 8).map((p) => {
+                const isActive =
+                  p.id === 5
+                    ? rgb.colorPreset === 5 || (rgb.colorPreset === 8 && rgb.r === 0 && rgb.g === 255 && rgb.b === 255)
+                    : rgb.colorPreset === p.id;
+                return (
                 <button
                   key={p.id}
                   disabled={busy || globalColorDisabled}
-                  onClick={() => onUpdateRgb({ ...rgb, colorPreset: p.id })}
+                  onClick={() =>
+                    onUpdateRgb(
+                      p.id === 5
+                        ? { ...rgb, colorPreset: 8, r: 0, g: 255, b: 255 }
+                        : { ...rgb, colorPreset: p.id }
+                    )
+                  }
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                    rgb.colorPreset === p.id
+                    isActive
                       ? 'border-amber-400 bg-zinc-800 text-zinc-100'
                       : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
                   }`}
                 >
-                  {p.hex !== 'rainbow' && (
-                    <span className="h-3 w-3 rounded-full" style={{ backgroundColor: p.hex }} />
-                  )}
+                  <span
+                    className="h-3 w-3 rounded-full"
+                    style={
+                      p.hex === 'rainbow'
+                        ? {
+                            background:
+                              'conic-gradient(from 0deg, #ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444)',
+                          }
+                        : { backgroundColor: p.hex }
+                    }
+                  />
                   {p.name}
                 </button>
-              ))}
+                );
+              })}
 
               {/* Merged Custom + Color Picker Button */}
               <label
@@ -253,7 +329,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   }
                 }}
                 className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition ${
-                  rgb.colorPreset === 8
+                  rgb.colorPreset === 8 && !(rgb.r === 0 && rgb.g === 255 && rgb.b === 255)
                     ? 'border-amber-400 bg-zinc-800 text-zinc-100'
                     : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
                 }`}
@@ -293,47 +369,53 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
-                <button
-                  type="button"
-                  disabled={busy || !canUndo}
-                  onClick={onUndo}
-                  title="Undo (Ctrl+Z)"
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-                >
-                  <Undo2 className="h-3.5 w-3.5" /> Undo
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || !canRedo}
-                  onClick={onRedo}
-                  title="Redo (Ctrl+Y)"
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-                >
-                  <Redo2 className="h-3.5 w-3.5" /> Redo
-                </button>
+                <Tooltip content="Undo last per-key RGB edit (Ctrl+Z)">
+                  <button
+                    type="button"
+                    disabled={busy || !canUndo}
+                    onClick={onUndo}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" /> Undo
+                  </button>
+                </Tooltip>
+                <Tooltip content="Redo per-key RGB edit (Ctrl+Y)">
+                  <button
+                    type="button"
+                    disabled={busy || !canRedo}
+                    onClick={onRedo}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" /> Redo
+                  </button>
+                </Tooltip>
               </div>
 
-              <button
-                type="button"
-                onClick={onTogglePaintBrush}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  paintBrushActive
-                    ? 'bg-amber-500 text-zinc-950 shadow-[0_0_12px_rgba(245,158,11,0.4)]'
-                    : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-400'
-                }`}
-              >
-                <Paintbrush className="h-3.5 w-3.5" />
-                {paintBrushActive ? 'Brush ON (Drag Keys)' : 'Enable Paint Brush'}
-              </button>
+              <Tooltip content="Click and drag directly across keys on the keyboard above to paint them live">
+                <button
+                  type="button"
+                  onClick={onTogglePaintBrush}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    paintBrushActive
+                      ? 'bg-amber-500 text-zinc-950 shadow-[0_0_12px_rgba(245,158,11,0.4)]'
+                      : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-400'
+                  }`}
+                >
+                  <Paintbrush className="h-3.5 w-3.5" />
+                  {paintBrushActive ? 'Brush ON (Drag Keys)' : 'Enable Paint Brush'}
+                </button>
+              </Tooltip>
 
-              <button
-                type="button"
-                disabled={busy}
-                onClick={applyFpsZones}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> FPS Zones Preset
-              </button>
+              <Tooltip content="Highlight WASD, FPS cluster, Esc & Nav keys in distinct zone colors">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={applyFpsZones}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> FPS Zones Preset
+                </button>
+              </Tooltip>
             </div>
           </div>
 
@@ -381,30 +463,36 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={busy || selectedKeys.size === 0}
-                onClick={() => paintSelected(brushColor)}
-                className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-35"
-              >
-                Paint Selected ({selectedKeys.size})
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => fillAll(brushColor)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-400 disabled:opacity-35"
-              >
-                Fill All
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => fillAll({ r: 0, g: 0, b: 0 })}
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-35"
-              >
-                <Eraser className="h-3.5 w-3.5" /> Clear All
-              </button>
+              <Tooltip content="Apply the current brush color to all selected keys">
+                <button
+                  type="button"
+                  disabled={busy || selectedKeys.size === 0}
+                  onClick={() => paintSelected(brushColor)}
+                  className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-35"
+                >
+                  Paint Selected ({selectedKeys.size})
+                </button>
+              </Tooltip>
+              <Tooltip content="Fill every key on the keyboard with the current brush color">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => fillAll(brushColor)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-400 disabled:opacity-35"
+                >
+                  Fill All
+                </button>
+              </Tooltip>
+              <Tooltip content="Turn off all per-key LEDs (set to black)">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => fillAll({ r: 0, g: 0, b: 0 })}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-35"
+                >
+                  <Eraser className="h-3.5 w-3.5" /> Clear All
+                </button>
+              </Tooltip>
             </div>
           </div>
         </div>
@@ -484,24 +572,15 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
     targetIdx !== undefined
       ? keymap[targetIdx] ?? (activeLayer === 'base' ? targetDefaultCode : 0)
       : 0;
+  const isTargetHardlocked = targetIdx !== undefined && isHardlockedKeycode(currentCode);
   const assignedCount = Object.values(keymap).filter((c) => c !== 0).length;
   const viewingFnIdx: 0 | 1 | null = activeLayer === 'fn1' ? 0 : activeLayer === 'fn2' ? 1 : null;
   const defaultFnTable = osMode === 'mac' ? DEFAULT_MAC_FN_LAYER : DEFAULT_WIN_FN_LAYER;
 
-  const filtered = REMAP_KEYCODES.filter((k) => {
-    if (group !== 'All' && k.group !== group) return false;
-    const disp = formatAkkoKeycode(k.code, osLayoutMap).toLowerCase();
-    const q = search.trim().toLowerCase();
-    return (
-      q === '' ||
-      disp.includes(q) ||
-      k.label.toLowerCase().includes(q) ||
-      (k.keywords?.toLowerCase().includes(q) ?? false)
-    );
-  });
+  const filtered = getFilteredRemapKeycodes(group, search, osLayoutMap);
 
   const handleBindWithModifiers = (baseCode: number) => {
-    if (targetIdx === undefined) return;
+    if (targetIdx === undefined || isTargetHardlocked) return;
     // Apply optional modifier chord only to standard HID Page 0x07 single keys (byte0 === 0)
     if ((baseCode & 0xff) === 0 && baseCode !== 0 && (mod1 !== 0 || mod2 !== 0)) {
       const keyUsage = (baseCode >>> 16) & 0xff;
@@ -515,7 +594,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   };
 
   const handleBindCustomHex = () => {
-    if (targetIdx === undefined) return;
+    if (targetIdx === undefined || isTargetHardlocked) return;
     const cleaned = customHex.trim().replace(/^0x/i, '');
     if (!/^[0-9a-f]{1,8}$/i.test(cleaned)) return;
     const parsed = parseInt(cleaned, 16) >>> 0;
@@ -530,7 +609,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
       {/* Row 1: Fixed-position Layer Switcher (left) + Actions & Search (right) */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+          <div className="grid grid-cols-3 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
             {(
               [
                 { id: 'base', label: 'Base' },
@@ -544,7 +623,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                   key={l.id}
                   disabled={busy}
                   onClick={() => onSelectLayer(l.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
+                  className={`relative inline-flex items-center justify-center rounded-md px-4 py-1 font-semibold whitespace-nowrap transition ${
                     activeLayer === l.id
                       ? 'bg-amber-500 text-zinc-950'
                       : 'text-zinc-400 hover:text-zinc-200'
@@ -553,8 +632,8 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                   {l.label}
                   {isLiveFn && (
                     <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        activeLayer === l.id ? 'bg-zinc-950' : 'bg-emerald-400'
+                      className={`absolute right-1.5 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-emerald-400 ${
+                        activeLayer === l.id ? 'ring-1 ring-zinc-950/35' : ''
                       }`}
                       title="Currently active Fn layer on keyboard"
                     />
@@ -585,45 +664,60 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {targetIdx !== undefined && (
             <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onRemapKey(targetIdx, 0)}
-                title={
-                  activeLayer === 'base'
-                    ? 'Disable this key (sends nothing when pressed)'
-                    : 'Unassign this key on the Fn layer'
+              <Tooltip
+                content={
+                  isTargetHardlocked
+                    ? 'Locked keyboard function — cannot be unassigned'
+                    : activeLayer === 'base'
+                      ? 'Disable this key (sends nothing when pressed)'
+                      : 'Unassign this key on the Fn layer'
                 }
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                  currentCode === 0
-                    ? 'border-red-400/60 bg-red-500/15 text-red-200'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-red-400/60 hover:text-red-200'
-                }`}
               >
-                <Ban className="h-3.5 w-3.5" />
-                {activeLayer === 'base'
-                  ? currentCode === 0
-                    ? 'Disabled'
-                    : 'Disable Key'
-                  : currentCode === 0
-                    ? 'Unassigned'
-                    : 'Unassign'}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  onRemapKey(
-                    targetIdx,
-                    activeLayer === 'base'
-                      ? targetDefaultCode
-                      : defaultFnTable[targetIdx] ?? 0
-                  )
+                <button
+                  type="button"
+                  disabled={busy || currentCode === 0 || isTargetHardlocked}
+                  onClick={() => onRemapKey(targetIdx, 0)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-default ${
+                    busy || isTargetHardlocked ? 'disabled:opacity-40 ' : ''
+                  }${
+                    currentCode === 0
+                      ? 'border-red-400/60 bg-red-500/15 text-red-200'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-red-400/60 hover:text-red-200'
+                  }`}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  {activeLayer === 'base'
+                    ? currentCode === 0
+                      ? 'Disabled'
+                      : 'Disable Key'
+                    : currentCode === 0
+                      ? 'Unassigned'
+                      : 'Unassign'}
+                </button>
+              </Tooltip>
+              <Tooltip
+                content={
+                  isTargetHardlocked
+                    ? 'Locked keyboard function — cannot be reset or remapped'
+                    : 'Restore default factory binding on this layer'
                 }
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-400"
               >
-                Reset Key
-              </button>
+                <button
+                  type="button"
+                  disabled={busy || isTargetHardlocked}
+                  onClick={() =>
+                    onRemapKey(
+                      targetIdx,
+                      activeLayer === 'base'
+                        ? targetDefaultCode
+                        : defaultFnTable[targetIdx] ?? 0
+                    )
+                  }
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-400 disabled:cursor-default disabled:opacity-40"
+                >
+                  Reset Key
+                </button>
+              </Tooltip>
             </>
           )}
           <input
@@ -689,6 +783,17 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
         </div>
       ) : (
         <>
+          {isTargetHardlocked && (
+            <div className="mb-3 flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                <span className="font-semibold">
+                  {getKeycodeVisual(currentCode, osLayoutMap).fullName}
+                </span>{' '}
+                is hardlocked and cannot be unassigned or remapped.
+              </span>
+            </div>
+          )}
           <div className="grid max-h-60 grid-cols-3 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-6 md:grid-cols-8">
             {filtered.map((item, i) => {
               const meta = getKeycodeVisual(item.code, osLayoutMap);
@@ -696,9 +801,9 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
               return (
                 <button
                   key={`${item.code}-${i}`}
-                  disabled={busy}
+                  disabled={busy || isTargetHardlocked}
                   onClick={() => handleBindWithModifiers(item.code)}
-                  className={`inline-flex items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-2 text-center text-xs font-medium transition ${
+                  className={`inline-flex items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-2 text-center text-xs font-medium transition disabled:cursor-default disabled:opacity-45 ${
                     currentCode === item.code
                       ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                       : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
@@ -720,7 +825,12 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                 compact
                 ariaLabel="Combo Prefix Modifier 1"
                 value={mod1}
-                options={CHORD_MODIFIERS.map((m) => ({ value: m.usage, label: m.label }))}
+                disabled={busy || isTargetHardlocked}
+                options={CHORD_MODIFIERS.map((m) => ({
+                  value: m.usage,
+                  label: m.label,
+                  disabled: m.usage !== 0 && m.usage === mod2,
+                }))}
                 onChange={setMod1}
               />
               <span className="text-zinc-600">+</span>
@@ -728,7 +838,12 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                 compact
                 ariaLabel="Combo Prefix Modifier 2"
                 value={mod2}
-                options={CHORD_MODIFIERS.map((m) => ({ value: m.usage, label: m.label }))}
+                disabled={busy || isTargetHardlocked}
+                options={CHORD_MODIFIERS.map((m) => ({
+                  value: m.usage,
+                  label: m.label,
+                  disabled: m.usage !== 0 && m.usage === mod1,
+                }))}
                 onChange={setMod2}
               />
               <span className="text-zinc-500">
@@ -741,16 +856,17 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
               <input
                 type="text"
                 value={customHex}
+                disabled={busy || isTargetHardlocked}
                 onChange={(e) => setCustomHex(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleBindCustomHex();
                 }}
                 placeholder="0x68 or 0x00680000"
-                className="w-36 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-100 outline-none focus:border-amber-400"
+                className="w-36 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-100 outline-none focus:border-amber-400 disabled:opacity-45"
               />
               <button
                 type="button"
-                disabled={busy || !customHex.trim()}
+                disabled={busy || isTargetHardlocked || !customHex.trim()}
                 onClick={handleBindCustomHex}
                 className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-40"
               >

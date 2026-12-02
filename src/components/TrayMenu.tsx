@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AppWindow, Disc3, Gamepad2, Power } from 'lucide-react';
 import { GaussMark } from './AboutPanel';
+import { Tooltip } from './Tooltip';
 import {
   getTrayState,
   listenTrayStateUpdated,
@@ -124,7 +125,7 @@ export const TrayMenu: React.FC = () => {
                   type="button"
                   disabled={!snap.connected}
                   onClick={() => void traySelectProfile(p)}
-                  className={`rounded-lg py-1.5 font-mono text-[11px] font-bold transition duration-150 active:scale-95 disabled:cursor-not-allowed ${
+                  className={`rounded-lg py-1.5 font-mono text-[11px] font-bold transition duration-150 active:scale-95 ${
                     active
                       ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/25'
                       : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
@@ -178,7 +179,7 @@ export const TrayMenu: React.FC = () => {
             type="button"
             disabled={!snap.connected || snap.isSimulator}
             onClick={() => void trayToggleGamepad()}
-            className={`flex w-full items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/85 px-3 py-2 text-left transition hover:border-emerald-500/40 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45`}
+            className={`flex w-full items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/85 px-3 py-2 text-left transition hover:border-emerald-500/40 active:scale-[0.99] disabled:opacity-45`}
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <div
@@ -219,15 +220,16 @@ export const TrayMenu: React.FC = () => {
             <AppWindow className="h-3.5 w-3.5 text-amber-400" />
             Open Gauss
           </button>
-          <button
-            type="button"
-            onClick={() => void quitDesktopApp()}
-            title="Quit Gauss"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-400 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-300 active:scale-[0.98]"
-          >
-            <Power className="h-3.5 w-3.5" />
-            Quit
-          </button>
+          <Tooltip content="Quit Gauss completely">
+            <button
+              type="button"
+              onClick={() => void quitDesktopApp()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-400 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-300 active:scale-[0.98]"
+            >
+              <Power className="h-3.5 w-3.5" />
+              Quit
+            </button>
+          </Tooltip>
         </div>
       </div>
     </div>

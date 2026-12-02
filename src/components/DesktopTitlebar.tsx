@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Copy, Minus, Square, X } from 'lucide-react';
 import { isTauriDesktop } from '../protocol/desktopHid';
 import { GaussMark } from './AboutPanel';
+import { Tooltip } from './Tooltip';
 
 interface DesktopTitlebarProps {
   subtitle?: string | null;
@@ -93,34 +94,40 @@ export const DesktopTitlebar: React.FC<DesktopTitlebarProps> = ({
 
       {/* Right: Custom Native Window Controls */}
       <div className="flex h-full items-stretch">
-        <button
-          type="button"
-          onClick={() => void handleMinimize()}
-          aria-label="Minimize"
-          className="flex w-11 items-center justify-center text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleToggleMaximize()}
-          aria-label={maximized ? 'Restore' : 'Maximize'}
-          className="flex w-11 items-center justify-center text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100"
-        >
-          {maximized ? (
-            <Copy className="h-3 w-3 -scale-x-100" />
-          ) : (
-            <Square className="h-3 w-3" />
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleClose()}
-          aria-label="Close"
-          className="flex w-11 items-center justify-center text-zinc-400 transition-colors hover:bg-red-500/85 hover:text-white"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <Tooltip content="Minimize" side="bottom" className="flex h-full">
+          <button
+            type="button"
+            onClick={() => void handleMinimize()}
+            aria-label="Minimize"
+            className="flex w-11 items-center justify-center text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip content={maximized ? 'Restore' : 'Maximize'} side="bottom" className="flex h-full">
+          <button
+            type="button"
+            onClick={() => void handleToggleMaximize()}
+            aria-label={maximized ? 'Restore' : 'Maximize'}
+            className="flex w-11 items-center justify-center text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100"
+          >
+            {maximized ? (
+              <Copy className="h-3 w-3 -scale-x-100" />
+            ) : (
+              <Square className="h-3 w-3" />
+            )}
+          </button>
+        </Tooltip>
+        <Tooltip content="Close" side="bottom" className="flex h-full">
+          <button
+            type="button"
+            onClick={() => void handleClose()}
+            aria-label="Close"
+            className="flex w-11 items-center justify-center text-zinc-400 transition-colors hover:bg-red-500/85 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
       </div>
     </header>
   );

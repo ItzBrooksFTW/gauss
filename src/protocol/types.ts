@@ -58,10 +58,11 @@ export interface DeviceSettings {
 }
 
 export interface RgbSettings {
-  mode: number; // 0=Off, 1=Static, 2..10=FX
+  mode: number; // 0=Off, 1..12, 14..19, 23..24=Onboard FX, 13=Per-Key Custom
   brightness: number; // 0..4
   speed: number; // 0..4
-  colorPreset: number; // 0..6 preset, 7=Rainbow, 8=Custom
+  colorPreset: number; // 0..6 preset, 7=Rainbow, 8=Custom (low nibble of r[4])
+  direction: number; // high nibble of r[4]: 0..3 (mode 4), 0..1 (modes 7,11,12,15,24), 0..4 slot (mode 13)
   r: number;
   g: number;
   b: number;
@@ -130,7 +131,7 @@ export type DeviceHardwareEvent =
   | { kind: 'rgbMode'; mode: number }
   | { kind: 'rgbSpeed'; speed: number }
   | { kind: 'rgbBrightness'; brightness: number }
-  | { kind: 'rgbColorPreset'; colorPreset: number };
+  | { kind: 'rgbColorPreset'; colorPreset: number; direction: number };
 
 export interface HardwareStateDelta {
   profile: number;

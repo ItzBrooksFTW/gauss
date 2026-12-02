@@ -111,6 +111,7 @@ export class MockAkkoTransport implements KeyboardTransport {
         brightness: 3,
         speed: 2,
         colorPreset: 8,
+        direction: 0,
         r: 245,
         g: 158,
         b: 11,
@@ -212,12 +213,13 @@ export class MockAkkoTransport implements KeyboardTransport {
   }
 
   async setRgb(rgb: RgbSettings): Promise<void> {
-    this.state.rgb = { ...rgb };
+    this.state.rgb = { ...rgb, direction: rgb.direction ?? 0 };
+    const optionByte = (((rgb.direction ?? 0) & 0x0f) << 4) | (rgb.colorPreset & 0x0f);
     this.log(
       'TX',
       0x07,
-      [rgb.mode, rgb.speed, rgb.brightness, rgb.colorPreset, rgb.r, rgb.g, rgb.b],
-      `Set RGB mode=${rgb.mode} spd=${rgb.speed} br=${rgb.brightness}`
+      [rgb.mode, rgb.speed, rgb.brightness, optionByte, rgb.r, rgb.g, rgb.b],
+      `Set RGB mode=${rgb.mode} spd=${rgb.speed} br=${rgb.brightness} dir=${rgb.direction ?? 0}`
     );
   }
 

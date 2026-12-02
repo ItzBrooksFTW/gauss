@@ -35,7 +35,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { REMAP_KEYCODES, formatAkkoKeycode } from '../data/ukIsoLayout';
+import { formatAkkoKeycode } from '../data/ukIsoLayout';
 
 export type KeycodeCategory = 'none' | 'rgb' | 'keyboard' | 'media' | 'os' | 'mouse' | 'macro' | 'key';
 
@@ -168,6 +168,22 @@ export function getKeycodeCategory(code: number): KeycodeCategory {
   return 'key';
 }
 
+/** Factory Reset (Hold) and Fn Layer Switching (Fn 1 / Fn 2) are permanently locked against remapping. */
+export const HARDLOCKED_KEYCODES = new Set<number>([
+  0x0000020a, // Factory Reset (Hold)
+  0x00000b0a, // Toggle Active Fn Layer (Fn 1 / Fn 2)
+]);
+
+export function isHardlockedKeycode(code: number): boolean {
+  return HARDLOCKED_KEYCODES.has(code >>> 0);
+}
+
+/** Other keyboard/profile functions (excluding hardlocked ones) require confirmation before unassigning or reassigning. */
+export function isConfirmableKeyboardFunction(code: number): boolean {
+  const u = code >>> 0;
+  return !isHardlockedKeycode(u) && getKeycodeCategory(u) === 'keyboard';
+}
+
 export interface KeycodeVisualMeta {
   icon?: LucideIcon;
   /** Compact 1-4 char label that always fits cleanly on a 1u keycap */
@@ -275,10 +291,9 @@ export function getKeycodeVisual(
   }
 
   const formatted = formatAkkoKeycode(unsigned, osLayoutMap);
-  const def = REMAP_KEYCODES.find((k) => (k.code >>> 0) === unsigned);
   return {
     short: formatted,
-    fullName: def ? def.label : formatted,
+    fullName: formatted,
   };
 }
 

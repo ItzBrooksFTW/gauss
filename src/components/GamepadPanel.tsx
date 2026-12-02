@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { KEY_BY_IDX, formatAkkoKeycode } from '../data/ukIsoLayout';
+import { Tooltip } from './Tooltip';
 import {
   GAUSS_INSTALLER_URL,
   GAUSS_RELEASES_URL,
@@ -645,7 +646,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
           type="button"
           disabled={!hasNative || isSimulator || (!config.enabled && !preview.driverInstalled)}
           onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
-          className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition active:scale-[0.98] disabled:opacity-40 ${
             config.enabled
               ? 'bg-teal-400 text-zinc-950 shadow-lg shadow-teal-500/20 hover:bg-teal-300'
               : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-teal-400/70 hover:text-teal-200'
@@ -714,6 +715,17 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
           )}
         </div>
       )}
+
+      {/* Anti-Cheat Disclaimer for ViGEmBus / Virtual Gamepad */}
+      <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-2.5 text-[11px] leading-relaxed text-amber-200/90">
+        <Shield className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+        <div>
+          <strong className="text-amber-200">Anti-Cheat Disclaimer:</strong> Do not use ViGEmBus
+          or Analog Gamepad Mode in games protected by anti-cheat (e.g., Vanguard, EAC, BattlEye,
+          FACEIT, Ricochet). Virtual controller drivers and keyboard-to-gamepad input may be
+          blocked or flagged by anti-cheat systems.
+        </div>
+      </div>
 
       {!hasNative && helperTrying && (
         <div className="flex items-center gap-2.5 rounded-2xl border border-teal-500/35 bg-teal-500/10 px-4 py-3 text-xs text-teal-200">
@@ -993,32 +1005,34 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                       Clear
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onChangeOsdEnabled(!osdEnabled)}
-                    title="Show a non-focus-stealing popup notification when toggling Gamepad Mode"
-                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                      osdEnabled
-                        ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-300'
-                    }`}
-                  >
-                    <Bell className="h-3.5 w-3.5" />
-                    Popup {osdEnabled ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeChimeEnabled(!chimeEnabled)}
-                    title="Play a subtle rising/falling audio chime when toggling Gamepad Mode"
-                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                      chimeEnabled
-                        ? 'border-teal-500/40 bg-teal-500/12 text-teal-300'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-300'
-                    }`}
-                  >
-                    <Volume2 className="h-3.5 w-3.5" />
-                    Chime {chimeEnabled ? 'ON' : 'OFF'}
-                  </button>
+                  <Tooltip content="Show a non-focus-stealing popup notification when toggling Gamepad Mode">
+                    <button
+                      type="button"
+                      onClick={() => onChangeOsdEnabled(!osdEnabled)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        osdEnabled
+                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      Popup {osdEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </Tooltip>
+                  <Tooltip content="Play a subtle rising/falling audio chime when toggling Gamepad Mode">
+                    <button
+                      type="button"
+                      onClick={() => onChangeChimeEnabled(!chimeEnabled)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        chimeEnabled
+                          ? 'border-teal-500/40 bg-teal-500/12 text-teal-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                      Chime {chimeEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </Tooltip>
                 </div>
               </div>
             </div>
@@ -1102,14 +1116,15 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                           {meta?.short ?? b.target}
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setKeyBinding(b.keyIdx, 'none')}
-                        className="text-zinc-600 transition hover:text-red-400"
-                        title="Remove binding"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                      <Tooltip content="Remove binding">
+                        <button
+                          type="button"
+                          onClick={() => setKeyBinding(b.keyIdx, 'none')}
+                          className="text-zinc-600 transition hover:text-red-400"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
                     </div>
                   );
                 })

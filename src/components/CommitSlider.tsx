@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
+import { Tooltip } from './Tooltip';
 
 interface CommitSliderProps {
   value: number;
@@ -60,15 +61,16 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
   return (
     <div className="flex items-center gap-2">
       {showSteppers && (
-        <button
-          type="button"
-          disabled={disabled || draft <= min}
-          onClick={() => nudge(-step)}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-400 transition duration-150 hover:border-zinc-600 hover:text-zinc-100 active:scale-90 disabled:opacity-30"
-          title="Decrease"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
+        <Tooltip content="Decrease">
+          <button
+            type="button"
+            disabled={disabled || draft <= min}
+            onClick={() => nudge(-step)}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-400 transition duration-150 hover:border-zinc-600 hover:text-zinc-100 active:scale-90 disabled:pointer-events-none disabled:opacity-30"
+          >
+            <Minus className="h-3 w-3" />
+          </button>
+        </Tooltip>
       )}
       <input
         type="range"
@@ -91,18 +93,19 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
         style={{
           background: `linear-gradient(90deg, ${fillStart} 0%, ${fillEnd} ${pct}%, #232732 ${pct}%, #232732 100%)`,
         }}
-        className={`studio-slider ${accentClass} w-full disabled:cursor-not-allowed disabled:opacity-35`}
+        className={`studio-slider ${accentClass} w-full disabled:opacity-35`}
       />
       {showSteppers && (
-        <button
-          type="button"
-          disabled={disabled || draft >= max}
-          onClick={() => nudge(step)}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-400 transition duration-150 hover:border-zinc-600 hover:text-zinc-100 active:scale-90 disabled:opacity-30"
-          title="Increase"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
+        <Tooltip content="Increase">
+          <button
+            type="button"
+            disabled={disabled || draft >= max}
+            onClick={() => nudge(step)}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-400 transition duration-150 hover:border-zinc-600 hover:text-zinc-100 active:scale-90 disabled:pointer-events-none disabled:opacity-30"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        </Tooltip>
       )}
     </div>
   );

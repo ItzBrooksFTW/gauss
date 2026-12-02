@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
 import { getBoardKeys, type PhysicalLayout } from '../data/ukIsoLayout';
+import { Tooltip } from './Tooltip';
 
 interface CalibrationWizardModalProps {
   open: boolean;
@@ -260,14 +261,15 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleCancel}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100"
-            title="Close Calibration Wizard"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <Tooltip content="Close Calibration Wizard">
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </Tooltip>
         </div>
 
         {/* Step Indicator Pills */}

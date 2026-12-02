@@ -1,6 +1,7 @@
 import React from 'react';
 import { Terminal, Trash2, X } from 'lucide-react';
 import type { PacketLogEntry } from '../protocol/types';
+import { Tooltip } from './Tooltip';
 
 interface ProtocolDrawerProps {
   open: boolean;
@@ -25,18 +26,22 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
           WebHID Packet Inspector (64B Feature Reports · IF2 0xFFFF:0x02)
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={onClear}
-            className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
-          >
-            <Trash2 className="h-3 w-3" /> Clear
-          </button>
-          <button
-            onClick={onClose}
-            className="rounded border border-zinc-800 p-1 text-zinc-400 hover:text-zinc-200"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <Tooltip content="Clear recorded HID packet log">
+            <button
+              onClick={onClear}
+              className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+            >
+              <Trash2 className="h-3 w-3" /> Clear
+            </button>
+          </Tooltip>
+          <Tooltip content="Close packet inspector">
+            <button
+              onClick={onClose}
+              className="rounded border border-zinc-800 p-1 text-zinc-400 hover:text-zinc-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
