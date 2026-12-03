@@ -50,11 +50,15 @@ import { PerformancePanel } from './components/PerformancePanel';
 import { ProtocolDrawer } from './components/ProtocolDrawer';
 import { SettingsPanel } from './components/SettingsPanel';
 import { Tooltip } from './components/Tooltip';
+import { PlatformNoticeCard } from './components/PlatformNoticeCard';
+import { UnsupportedPlatformScreen } from './components/UnsupportedPlatformScreen';
 import {
   KEY_BY_IDX,
   KNOB_BY_IDX,
   POLLING_RATES,
   RGB_EFFECTS,
+  TRAVEL_SHIFT_MULTIPLIERS,
+  TRAVEL_STEP_OPTIONS,
   formatAkkoKeycode,
 } from './data/ukIsoLayout';
 import { useOsKeyboardLayout } from './hooks/useOsKeyboardLayout';
@@ -79,6 +83,7 @@ import {
   listenTrayProfileSwitch,
   probeDesktopKeyboard,
   quitDesktopApp,
+  saveJsonFileDialog,
   setKnobFilter,
   setMinimizeToTray,
   showOsdToast,
@@ -100,6 +105,7 @@ import {
   refreshToUpdateWebApp,
   type AllUpdatesStatus,
 } from './protocol/updateChecker';
+import { detectHostOs, detectWebAppPlatformSupport } from './utils/platformSupport';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_ID__: string;
@@ -118,6 +124,22 @@ import type {
 } from './protocol/types';
 
 export default function App() {
+  if (!isTauriDesktop()) {
+    const platformSupport = detectWebAppPlatformSupport();
+    if (!platformSupport.supported) {
+      return (
+        <UnsupportedPlatformScreen
+          reason={platformSupport.reason}
+          detectedLabel={platformSupport.detectedLabel}
+        />
+      );
+    }
+  }
+
+  return <GaussApp />;
+}
+
+function GaussApp() {
   const transportRef = useRef<KeyboardTransport | null>(null);
   const adcTimerRef = useRef<number | null>(null);
 
@@ -159,6 +181,7 @@ export default function App() {
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [adcPolling, setAdcPolling] = useState(false);
   const [busyTask, setBusyTask] = useState<string | null>(null);
+  const [keyWriteToast, setKeyWriteToast] = useState<string | null>(null);
   const busy = busyTask !== null;
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -198,6 +221,22 @@ export default function App() {
       return localStorage.getItem('gauss-reduce-motion') === 'true';
     } catch {
       return false;
+    }
+  });
+  const [travelStepUnits, setTravelStepUnitsState] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('gauss-travel-step-units'));
+      return (TRAVEL_STEP_OPTIONS as readonly number[]).includes(saved) ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [travelShiftMultiplier, setTravelShiftMultiplierState] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('gauss-travel-shift-mult'));
+      return (TRAVEL_SHIFT_MULTIPLIERS as readonly number[]).includes(saved) ? saved : 10;
+    } catch {
+      return 10;
     }
   });
   const [knobFilterEnabled, setKnobFilterEnabledState] = useState<boolean>(() => {
@@ -330,6 +369,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (adcTimerRef.current !== null) window.clearInterval(adcTimerRef.current);
+      if (pendingKeyTimerRef.current !== null) window.clearTimeout(pendingKeyTimerRef.current);
     };
   }, []);
 
@@ -337,12 +377,13 @@ export default function App() {
     setError(null);
     setBusyTask('Connecting…');
     try {
+      clearPendingKeyWrites();
       await stopLiveTimers();
       if (transportRef.current?.isConnected) {
         await transportRef.current.disconnect();
       }
       transport.onPacketLog((entry) => {
-        setLogs((prev) => [entry, ...prev].slice(0, 150));
+        setLogs((prev) => [entry, ...prev].slice(0, 600));
       });
       transport.onHardwareEvent((ev) => {
         if (ev.kind === 'fnLayer') {
@@ -452,6 +493,7 @@ export default function App() {
   const handleDisconnect = async () => {
     setBusyTask('Disconnecting…');
     try {
+      clearPendingKeyWrites();
       if (gamepadConfigRef.current.enabled) {
         const off = { ...gamepadConfigRef.current, enabled: false };
         setGamepadConfigState(off);
@@ -470,10 +512,11 @@ export default function App() {
   };
 
   const handleRefresh = async () => {
-    if (!transportRef.current?.isConnected) return;
+    if (!transportRef.current?.isConnected || busy || keyWriteToast !== null) return;
     setBusyTask('Syncing…');
     setError(null);
     try {
+      await flushPendingKeyWrites();
       const snap = await transportRef.current.readFullSnapshot();
       setSnapshot(snap);
       setActiveLayer('base');
@@ -488,28 +531,156 @@ export default function App() {
     }
   };
 
-  const handleUpdateKeys = async (
+  const keyWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const keyWriteInFlightRef = useRef(0);
+  const pendingKeyWritesRef = useRef<Map<number, { base: KeyHallConfig; next: KeyHallConfig }>>(
+    new Map()
+  );
+  const pendingKeyTimerRef = useRef<number | null>(null);
+  const pendingKeyWaitersRef = useRef<(() => void)[]>([]);
+  const flushAfterInFlightRef = useRef(false);
+
+  const clearPendingKeyWrites = useCallback(() => {
+    if (pendingKeyTimerRef.current !== null) {
+      window.clearTimeout(pendingKeyTimerRef.current);
+      pendingKeyTimerRef.current = null;
+    }
+    flushAfterInFlightRef.current = false;
+    pendingKeyWritesRef.current.clear();
+    const waiters = pendingKeyWaitersRef.current.splice(0);
+    for (const resolve of waiters) resolve();
+  }, []);
+
+  const startPendingKeyWriteBatch = useCallback((): Promise<void> => {
+    if (pendingKeyTimerRef.current !== null) {
+      window.clearTimeout(pendingKeyTimerRef.current);
+      pendingKeyTimerRef.current = null;
+    }
+    flushAfterInFlightRef.current = false;
+
+    const entries = Array.from(pendingKeyWritesRef.current.entries()).map(([keyIdx, pair]) => ({
+      keyIdx,
+      base: pair.base,
+      next: pair.next,
+    }));
+    pendingKeyWritesRef.current.clear();
+    const waiters = pendingKeyWaitersRef.current.splice(0);
+    const transport = transportRef.current;
+
+    if (entries.length === 0 || !transport) {
+      for (const resolve of waiters) resolve();
+      if (keyWriteInFlightRef.current === 0) {
+        setKeyWriteToast(null);
+      }
+      return keyWriteQueueRef.current;
+    }
+
+    keyWriteInFlightRef.current += 1;
+    busyRef.current = true;
+    setKeyWriteToast(
+      entries.length > 1 ? `Writing ${entries.length} keys…` : 'Writing key config…'
+    );
+
+    const job = keyWriteQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        await transport.writeKeyHallBatch(entries);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : String(err));
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const rolledBack = { ...prev.keys };
+          for (const entry of entries) {
+            if (rolledBack[entry.keyIdx] === entry.next) {
+              rolledBack[entry.keyIdx] = entry.base;
+            }
+          }
+          return { ...prev, keys: rolledBack };
+        });
+      })
+      .finally(() => {
+        keyWriteInFlightRef.current = Math.max(0, keyWriteInFlightRef.current - 1);
+        for (const resolve of waiters) resolve();
+        if (keyWriteInFlightRef.current === 0) {
+          if (flushAfterInFlightRef.current && pendingKeyWritesRef.current.size > 0) {
+            flushAfterInFlightRef.current = false;
+            void startPendingKeyWriteBatch();
+          } else if (pendingKeyWritesRef.current.size === 0) {
+            setKeyWriteToast(null);
+          }
+        }
+      });
+
+    keyWriteQueueRef.current = job;
+    return job;
+  }, []);
+
+  const flushPendingKeyWrites = useCallback(async (): Promise<void> => {
+    while (transportRef.current) {
+      if (keyWriteInFlightRef.current > 0) {
+        await keyWriteQueueRef.current.catch(() => {});
+        continue;
+      }
+      if (pendingKeyWritesRef.current.size > 0) {
+        await startPendingKeyWriteBatch().catch(() => {});
+        continue;
+      }
+      break;
+    }
+  }, [startPendingKeyWriteBatch]);
+
+  const handleUpdateKeys = (
     indices: number[],
     patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>
-  ) => {
-    if (!transportRef.current || !snapshot || indices.length === 0) return;
-    setBusyTask(indices.length > 1 ? `Writing ${indices.length} keys…` : 'Writing key config…');
-    setError(null);
-    try {
-      await transportRef.current.writeKeyHallConfig(indices, patch, snapshot.keys);
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const nextKeys = { ...prev.keys };
-        for (const idx of indices) {
-          if (nextKeys[idx]) nextKeys[idx] = { ...nextKeys[idx], ...patch };
-        }
-        return { ...prev, keys: nextKeys };
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyTask(null);
+  ): Promise<void> => {
+    const transport = transportRef.current;
+    const currentSnap = snapshotRef.current;
+    if (!transport || !currentSnap || indices.length === 0) return Promise.resolve();
+
+    const baseKeys = currentSnap.keys;
+    const nextKeys = { ...baseKeys };
+    let changed = false;
+    for (const idx of indices) {
+      const prevCfg = baseKeys[idx];
+      if (!prevCfg) continue;
+      const merged: KeyHallConfig = { ...prevCfg, ...patch };
+      nextKeys[idx] = merged;
+      const existing = pendingKeyWritesRef.current.get(idx);
+      if (existing) {
+        existing.next = merged;
+      } else {
+        pendingKeyWritesRef.current.set(idx, { base: prevCfg, next: merged });
+      }
+      changed = true;
     }
+    if (!changed) return Promise.resolve();
+
+    const nextSnap = { ...currentSnap, keys: nextKeys };
+    snapshotRef.current = nextSnap;
+    setSnapshot(nextSnap);
+    setError(null);
+    busyRef.current = true;
+    const pendingCount = pendingKeyWritesRef.current.size;
+    setKeyWriteToast(pendingCount > 1 ? `Writing ${pendingCount} keys…` : 'Writing key config…');
+
+    if (pendingKeyTimerRef.current !== null) {
+      window.clearTimeout(pendingKeyTimerRef.current);
+    }
+    const waiter = new Promise<void>((resolve) => {
+      pendingKeyWaitersRef.current.push(resolve);
+    });
+    pendingKeyTimerRef.current = window.setTimeout(() => {
+      pendingKeyTimerRef.current = null;
+      if (keyWriteInFlightRef.current > 0) {
+        // Keep coalescing until the in-flight verified write completes
+        flushAfterInFlightRef.current = true;
+        return;
+      }
+      void startPendingKeyWriteBatch();
+    }, 200);
+
+    return waiter;
   };
 
   const handleUpdateSettings = async (next: DeviceSettings) => {
@@ -605,6 +776,7 @@ export default function App() {
     setBusyTask(`Switching to P${profile + 1}…`);
     setError(null);
     try {
+      await flushPendingKeyWrites();
       await transportRef.current.setProfile(profile);
       const refreshed = await transportRef.current.readFullSnapshot();
       setSnapshot(refreshed);
@@ -757,7 +929,7 @@ export default function App() {
   };
 
   const busyRef = useRef(busy);
-  busyRef.current = busy;
+  busyRef.current = busy || keyWriteInFlightRef.current > 0 || pendingKeyWritesRef.current.size > 0;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const adcPollingRef = useRef(adcPolling);
@@ -1088,6 +1260,51 @@ export default function App() {
     }
   };
 
+  const handleRestoreDefaultBaseKeys = async (indices: number[]) => {
+    const transport = transportRef.current;
+    const currentSnap = snapshotRef.current;
+    if (!transport || !currentSnap || indices.length === 0) return;
+
+    const toRestore: { idx: number; code: number }[] = [];
+    for (const idx of indices) {
+      const def = KEY_BY_IDX.get(idx);
+      if (!def) continue;
+      const cur = currentSnap.keymaps.base?.[idx] ?? def.defaultCode;
+      if (isHardlockedKeycode(cur)) continue;
+      if (cur === def.defaultCode) continue;
+      toRestore.push({ idx, code: def.defaultCode });
+    }
+    if (toRestore.length === 0) return;
+
+    setBusyTask('Restoring default key binding…');
+    setError(null);
+    try {
+      for (const { idx, code } of toRestore) {
+        await transport.writeActionSlotKey(currentSnap.settings.profile, 0, idx, code);
+      }
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextBase = { ...prev.keymaps.base };
+        const nextSlot0 = { ...prev.actionSlots[0] };
+        for (const { idx, code } of toRestore) {
+          nextBase[idx] = code;
+          nextSlot0[idx] = code;
+        }
+        const updated = {
+          ...prev,
+          keymaps: { ...prev.keymaps, base: nextBase },
+          actionSlots: { ...prev.actionSlots, 0: nextSlot0 },
+        };
+        snapshotRef.current = updated;
+        return updated;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
   const handleToggleStream = async () => {
     if (!transportRef.current) return;
     const next = !streamEnabled;
@@ -1133,16 +1350,26 @@ export default function App() {
     adcTimerRef.current = window.setInterval(poll, 250);
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     if (!snapshot) return;
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `gauss-profile-${snapshot.settings.profile + 1}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    flashStatus('Exported profile JSON');
+    const defaultName = `gauss-profile-${snapshot.settings.profile + 1}.json`;
+    const jsonText = JSON.stringify(snapshot, null, 2);
+    try {
+      const result = await saveJsonFileDialog(defaultName, jsonText);
+      if (result === 'cancelled') return;
+      if (result === 'unsupported') {
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = defaultName;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      flashStatus('Exported profile JSON');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleImportJson = async (file: File) => {
@@ -1175,6 +1402,7 @@ export default function App() {
   };
 
   const isDesktop = isTauriDesktop();
+  const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   useEffect(() => {
@@ -1653,6 +1881,26 @@ export default function App() {
     flashStatus(next ? 'Reduced motion enabled' : 'Animations enabled');
   };
 
+  const handleChangeTravelStepUnits = (next: number) => {
+    if (!(TRAVEL_STEP_OPTIONS as readonly number[]).includes(next)) return;
+    setTravelStepUnitsState(next);
+    try {
+      localStorage.setItem('gauss-travel-step-units', String(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleChangeTravelShiftMultiplier = (next: number) => {
+    if (!(TRAVEL_SHIFT_MULTIPLIERS as readonly number[]).includes(next)) return;
+    setTravelShiftMultiplierState(next);
+    try {
+      localStorage.setItem('gauss-travel-shift-mult', String(next));
+    } catch {
+      // ignore
+    }
+  };
+
   // On Desktop (Tauri) or Web + Gauss Helper, automatically connect if enabled and the Akko keyboard is plugged in
   useEffect(() => {
     if (!hasNative || !autoConnect || autoConnectAttemptedRef.current || snapshot) return;
@@ -1665,7 +1913,10 @@ export default function App() {
     })();
   }, [hasNative, autoConnect, snapshot]);
 
+  const isBindingTab = activeTab === 'keymap' || activeTab === 'macros';
+  const visualLayer: KeymapLayerId = isBindingTab ? activeLayer : 'base';
   const activeKeymap = snapshot?.keymaps[activeLayer] ?? snapshot?.keymaps.base ?? {};
+  const visualKeymap = snapshot?.keymaps[visualLayer] ?? snapshot?.keymaps.base ?? {};
   const effectiveFloorMm = snapshot ? 0.1 + 0.05 * snapshot.settings.stabilizerLevel : 0.1;
 
   const gamepadBadges = useMemo(() => {
@@ -1894,7 +2145,7 @@ export default function App() {
               </div>
             )}
 
-            {!hasNative && !helperTrying && (
+            {!hasNative && !helperTrying && hostOs === 'windows' && (
               <div className="mx-auto mt-6 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/75 px-4 py-3 text-left">
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-zinc-200">
@@ -1939,6 +2190,10 @@ export default function App() {
                   </Tooltip>
                 </div>
               </div>
+            )}
+
+            {!hasNative && !helperTrying && hostOs !== 'windows' && (
+              <PlatformNoticeCard os={hostOs} />
             )}
 
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-[11px] text-zinc-500">
@@ -2048,7 +2303,9 @@ export default function App() {
                     side="right"
                     content={
                       locked
-                        ? 'Install Gauss Helper or Gauss Desktop App to enable this feature'
+                        ? hostOs === 'windows'
+                          ? 'Install Gauss Helper or Gauss Desktop App to enable this feature'
+                          : 'Windows-only feature — requires Gauss Helper or Gauss Desktop App on Windows'
                         : item.tooltip
                     }
                   >
@@ -2076,7 +2333,7 @@ export default function App() {
                       </span>
                       {locked && (
                         <span className="shrink-0 rounded-md border border-zinc-700/80 bg-zinc-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-zinc-500">
-                          Helper
+                          {hostOs === 'windows' ? 'Helper' : 'Win Only'}
                         </span>
                       )}
                     </button>
@@ -2107,11 +2364,17 @@ export default function App() {
             </Tooltip>
 
             <div className="grid grid-cols-3 gap-1.5">
-              <Tooltip content="Re-read all settings, keymaps & macros from keyboard">
+              <Tooltip
+                content={
+                  keyWriteToast
+                    ? 'Waiting for key config write to finish…'
+                    : 'Re-read all settings, keymaps & macros from keyboard'
+                }
+              >
                 <button
-                  disabled={busy}
+                  disabled={busy || keyWriteToast !== null}
                   onClick={handleRefresh}
-                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 hover:border-amber-400 hover:text-amber-300"
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 transition hover:border-amber-400 hover:text-amber-300 disabled:pointer-events-none disabled:opacity-40"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
                 </button>
@@ -2277,10 +2540,10 @@ export default function App() {
             {activeTab !== 'about' && activeTab !== 'appSettings' && (
               <KeyboardVisual
                 activeTab={activeTab}
-                activeLayer={activeLayer}
+                activeLayer={visualLayer}
                 advSubTab={advSubTab}
                 keys={snapshot.keys}
-                keymap={activeKeymap}
+                keymap={visualKeymap}
                 actionSlots={snapshot.actionSlots}
                 gamepadBadges={gamepadBadges}
                 rgb={snapshot.rgb}
@@ -2313,9 +2576,15 @@ export default function App() {
                   selectedKeys={selectedKeys}
                   keys={snapshot.keys}
                   liveTravel={liveTravel}
+                  lastTravelEvent={lastTravelEvent}
                   osLayoutMap={osLayout.layoutMap}
                   busy={busy}
+                  travelStepUnits={travelStepUnits}
+                  travelShiftMultiplier={travelShiftMultiplier}
+                  onChangeTravelStepUnits={handleChangeTravelStepUnits}
+                  onChangeTravelShiftMultiplier={handleChangeTravelShiftMultiplier}
                   onUpdateKeys={handleUpdateKeys}
+                  onRestoreDefaultBaseKeys={handleRestoreDefaultBaseKeys}
                   onHoverFeature={setHoveredFeature}
                 />
               )}
@@ -2331,6 +2600,7 @@ export default function App() {
                   busy={busy}
                   onUpdateKeys={handleUpdateKeys}
                   onWriteActionSlot={handleWriteActionSlot}
+                  onRestoreDefaultBaseKeys={handleRestoreDefaultBaseKeys}
                   onHoverFeature={setHoveredFeature}
                 />
               )}
@@ -2485,6 +2755,10 @@ export default function App() {
                   onChangeKnobFilter={handleChangeKnobFilter}
                   reduceMotion={reduceMotion}
                   onChangeReduceMotion={handleToggleReduceMotion}
+                  travelStepUnits={travelStepUnits}
+                  travelShiftMultiplier={travelShiftMultiplier}
+                  onChangeTravelStepUnits={handleChangeTravelStepUnits}
+                  onChangeTravelShiftMultiplier={handleChangeTravelShiftMultiplier}
                   osLayoutOverride={osLayout.override}
                   osLayoutLabel={osLayout.detectedName}
                   onSetOsLayoutOverride={osLayout.setOverride}
@@ -2619,7 +2893,7 @@ export default function App() {
       })()}
 
       {/* Floating Status & Write Toasts (fixed overlay — zero layout shift) */}
-      {(busy || statusMsg) && (
+      {(busy || keyWriteToast || statusMsg) && (
         <div
           role="status"
           aria-live="polite"
@@ -2634,10 +2908,10 @@ export default function App() {
               <span>{statusMsg}</span>
             </div>
           )}
-          {busy && (
+          {(busyTask || keyWriteToast) && (
             <div className="animate-toast-in inline-flex items-center gap-2 rounded-full border border-amber-500/40 bg-[#0d1017]/95 px-3.5 py-2 text-xs font-medium text-amber-200 shadow-lg shadow-black/50 backdrop-blur-md">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-              <span>{busyTask}</span>
+              <span>{busyTask ?? keyWriteToast}</span>
             </div>
           )}
         </div>

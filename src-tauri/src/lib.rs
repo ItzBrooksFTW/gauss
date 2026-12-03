@@ -736,17 +736,167 @@ fn show_osd_toast(
     });
 }
 
-#[tauri::command]
-fn app_quit(
-    app: AppHandle,
-    hid: State<'_, HidState>,
-    knob: State<'_, KnobFilterState>,
-    gp: State<'_, GamepadState>,
-) {
-    gp.stop();
-    knob.stop();
-    hid.close_all();
+fn quit_app(app: &AppHandle) {
+    hide_tray_popup(app);
+    app.state::<GamepadState>().stop();
+    app.state::<KnobFilterState>().stop();
+    app.state::<HidState>().close_all();
+    let _ = app.remove_tray_by_id("gauss-tray");
     app.exit(0);
+}
+
+#[tauri::command]
+fn app_quit(app: AppHandle) {
+    quit_app(&app);
+}
+
+/// Opens a native Save As dialog and writes `contents` to the chosen JSON path.
+/// Returns `Ok(true)` if saved, `Ok(false)` if the user cancelled.
+#[tauri::command]
+async fn save_json_file_dialog(
+    app: AppHandle,
+    default_name: String,
+    contents: String,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let owner_hwnd = app
+            .get_webview_window("main")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as usize)
+            .unwrap_or(0);
+
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::ffi::{c_void, OsString};
+            use std::os::windows::ffi::OsStringExt;
+            use std::path::PathBuf;
+
+            const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+            const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+            const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+            const OFN_EXPLORER: u32 = 0x0008_0000;
+
+            #[repr(C)]
+            struct OpenFileNameW {
+                l_struct_size: u32,
+                hwnd_owner: *mut c_void,
+                h_instance: *mut c_void,
+                lpstr_filter: *const u16,
+                lpstr_custom_filter: *mut u16,
+                n_max_custom_filter: u32,
+                n_filter_index: u32,
+                lpstr_file: *mut u16,
+                n_max_file: u32,
+                lpstr_file_title: *mut u16,
+                n_max_file_title: u32,
+                lpstr_initial_dir: *const u16,
+                lpstr_title: *const u16,
+                flags: u32,
+                n_file_offset: u16,
+                n_file_extension: u16,
+                lpstr_def_ext: *const u16,
+                l_cust_data: isize,
+                lpfn_hook: *const c_void,
+                lp_template_name: *const u16,
+                pv_reserved: *mut c_void,
+                dw_reserved: u32,
+                flags_ex: u32,
+            }
+
+            #[link(name = "comdlg32")]
+            extern "system" {
+                fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+                fn CommDlgExtendedError() -> u32;
+            }
+
+            #[link(name = "shell32")]
+            extern "system" {
+                fn SHGetFolderPathW(
+                    hwnd: *mut c_void,
+                    csidl: i32,
+                    h_token: *mut c_void,
+                    dw_flags: u32,
+                    psz_path: *mut u16,
+                ) -> i32;
+            }
+
+            const CSIDL_DESKTOPDIRECTORY: i32 = 0x0010;
+            let mut desktop_buf = [0u16; 260];
+            let has_desktop = unsafe {
+                SHGetFolderPathW(
+                    std::ptr::null_mut(),
+                    CSIDL_DESKTOPDIRECTORY,
+                    std::ptr::null_mut(),
+                    0,
+                    desktop_buf.as_mut_ptr(),
+                )
+            } == 0;
+
+            let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+            let title: Vec<u16> = "Export Profile JSON\0".encode_utf16().collect();
+            let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+
+            let mut file_buf = vec![0u16; 32768];
+            let initial: Vec<u16> = default_name.encode_utf16().collect();
+            let copy_len = initial.len().min(file_buf.len().saturating_sub(1));
+            file_buf[..copy_len].copy_from_slice(&initial[..copy_len]);
+
+            let mut ofn = OpenFileNameW {
+                l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+                hwnd_owner: owner_hwnd as *mut c_void,
+                h_instance: std::ptr::null_mut(),
+                lpstr_filter: filter.as_ptr(),
+                lpstr_custom_filter: std::ptr::null_mut(),
+                n_max_custom_filter: 0,
+                n_filter_index: 1,
+                lpstr_file: file_buf.as_mut_ptr(),
+                n_max_file: file_buf.len() as u32,
+                lpstr_file_title: std::ptr::null_mut(),
+                n_max_file_title: 0,
+                lpstr_initial_dir: if has_desktop {
+                    desktop_buf.as_ptr()
+                } else {
+                    std::ptr::null()
+                },
+                lpstr_title: title.as_ptr(),
+                flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
+                n_file_offset: 0,
+                n_file_extension: 0,
+                lpstr_def_ext: def_ext.as_ptr(),
+                l_cust_data: 0,
+                lpfn_hook: std::ptr::null(),
+                lp_template_name: std::ptr::null(),
+                pv_reserved: std::ptr::null_mut(),
+                dw_reserved: 0,
+                flags_ex: 0,
+            };
+
+            let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+            if ok == 0 {
+                let err = unsafe { CommDlgExtendedError() };
+                if err == 0 {
+                    return Ok(false);
+                }
+                return Err(format!("Save dialog failed (code {err})"));
+            }
+
+            let nul_pos = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let path = PathBuf::from(OsString::from_wide(&file_buf[..nul_pos]));
+            std::fs::write(&path, contents.as_bytes())
+                .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+            Ok(true)
+        })
+        .await
+        .map_err(|e| format!("Save dialog task failed: {e}"))?
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (app, default_name, contents);
+        Err("Native save dialog is only supported on Windows".to_string())
+    }
 }
 
 #[cfg(windows)]
@@ -993,6 +1143,7 @@ pub fn run() {
             show_osd_toast,
             tray_toggle_gamepad,
             app_quit,
+            save_json_file_dialog,
         ])
         .on_window_event(|window, event| {
             if window.label() == "osd-toast" {
@@ -1021,15 +1172,12 @@ pub fn run() {
                         window.state::<KnobFilterState>().set_focused(false);
                         let _ = window.hide();
                     } else {
-                        window.state::<GamepadState>().stop();
-                        window.state::<KnobFilterState>().stop();
-                        window.state::<HidState>().close_all();
+                        api.prevent_close();
+                        quit_app(window.app_handle());
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
-                    window.state::<GamepadState>().stop();
-                    window.state::<KnobFilterState>().stop();
-                    window.state::<HidState>().close_all();
+                    quit_app(window.app_handle());
                 }
                 _ => {}
             }

@@ -9,7 +9,7 @@ import {
   MODIFIER_INDICES,
   WASD_INDICES,
   getBoardKeys,
-  unitsToMm,
+  formatUnitsMm,
   type PhysicalLayout,
 } from '../data/ukIsoLayout';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
@@ -644,6 +644,24 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     };
   }, [trayW, trayH]);
 
+  const perfFocus =
+    activeTab === 'performance' && (hoveredFeature === 'actuation' || hoveredFeature === 'rt')
+      ? hoveredFeature
+      : null;
+  const advFocus =
+    activeTab === 'advanced'
+      ? hoveredFeature === 'socd' ||
+        hoveredFeature === 'dks' ||
+        hoveredFeature === 'modtap' ||
+        hoveredFeature === 'toggle'
+        ? hoveredFeature
+        : (advSubTab ?? 'socd')
+      : null;
+  const hasAnyModTap = useMemo(
+    () => Object.values(keys).some((c) => c.mode === 3),
+    [keys]
+  );
+
   const getPhysicalLabel = (k: (typeof boardKeys)[number]): string => {
     if (k.domCode && osLayoutMap.has(k.domCode)) {
       const ch = osLayoutMap.get(k.domCode);
@@ -654,15 +672,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     return k.label;
   };
 
-  const getKeyDisplayVisual = (k: (typeof boardKeys)[number]) => {
+  const getKeyDisplayVisual = (k: (typeof boardKeys)[number], showModTapPair: boolean) => {
+    if (showModTapPair) {
+      const tapCode = actionSlots?.[1]?.[k.keyIdx] ?? 0;
+      return getKeycodeVisual(tapCode, osLayoutMap);
+    }
     if (activeTab === 'keymap' || activeTab === 'macros') {
-      const cfg = keys[k.keyIdx];
-      // Mod-Tap (mode 3) stores Hold in Slot 0 (base keymap) and Tap in Slot 1;
-      // display the normal Tap key on the keycap face and Hold key along the bottom.
-      if (activeLayer === 'base' && cfg?.mode === 3) {
-        const tapCode = actionSlots?.[1]?.[k.keyIdx];
-        if (tapCode) return getKeycodeVisual(tapCode, osLayoutMap);
-      }
       const mappedCode = keymap[k.keyIdx] ?? (activeLayer === 'base' ? k.defaultCode : 0);
       return getKeycodeVisual(mappedCode, osLayoutMap);
     }
@@ -732,9 +747,24 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               )}
             </>
           ) : activeTab === 'macros' ? (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-teal-400" /> Macro Assigned
-            </span>
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-teal-400" /> Macro Assigned
+              </span>
+              {hasAnyModTap && (
+                <Tooltip content="Mod-Tap (top: Tap key · bottom: Hold key)">
+                  <span className="inline-flex items-center gap-1">
+                    <ModeBadgeIcons.MT className="h-3 w-3 text-fuchsia-400" /> MT
+                  </span>
+                </Tooltip>
+              )}
+            </>
+          ) : activeTab === 'keymap' && hasAnyModTap ? (
+            <Tooltip content="Mod-Tap (top: Tap key · bottom: Hold key)">
+              <span className="inline-flex items-center gap-1">
+                <ModeBadgeIcons.MT className="h-3 w-3 text-fuchsia-400" /> MT
+              </span>
+            </Tooltip>
           ) : activeTab === 'gamepad' ? (
             <>
               <span className="inline-flex items-center gap-1.5">
@@ -1147,14 +1177,28 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const width = k.w * UNIT_PX - GAP_PX;
               const height = k.h * UNIT_PX - GAP_PX;
 
-              const displayVisual = getKeyDisplayVisual(k);
-              const DisplayIcon = displayVisual.icon;
               const isAdvanced = cfg && (cfg.mode === 2 || cfg.mode === 3 || cfg.mode === 4 || cfg.mode === 5);
               const isBindingTab = activeTab === 'keymap' || activeTab === 'macros';
               const isFnTab = isBindingTab && activeLayer !== 'base';
+              const isBaseModTap =
+                cfg?.mode === 3 &&
+                ((isBindingTab && activeLayer === 'base') || advFocus === 'modtap');
+              const displayVisual = getKeyDisplayVisual(k, isBaseModTap);
+              const DisplayIcon = displayVisual.icon;
               const boundCodeHere = keymap[k.keyIdx] ?? (activeLayer === 'base' ? k.defaultCode : 0);
+              const modTapTapCode = isBaseModTap ? (actionSlots?.[1]?.[k.keyIdx] ?? 0) : 0;
+              const modTapHoldCode = isBaseModTap
+                ? (actionSlots?.[0]?.[k.keyIdx] ?? keymap[k.keyIdx] ?? k.defaultCode)
+                : 0;
+              const modTapHoldVisual = isBaseModTap
+                ? getKeycodeVisual(modTapHoldCode, osLayoutMap)
+                : null;
+              const ModTapHoldIcon = modTapHoldVisual?.icon;
               const isHardlocked = isBindingTab && isHardlockedKeycode(boundCodeHere);
-              const isMacroBound = isBindingTab && ((boundCodeHere >>> 0) & 0xff) === 0x09;
+              const isMacroBound =
+                isBindingTab &&
+                (((boundCodeHere >>> 0) & 0xff) === 0x09 ||
+                  (isBaseModTap && ((modTapTapCode >>> 0) & 0xff) === 0x09));
               const fnCode = isFnTab ? keymap[k.keyIdx] ?? 0 : 0;
               const fnCat = isFnTab ? getKeycodeCategory(fnCode) : 'none';
               const fnStyle = fnCat !== 'none' ? FN_CATEGORY_STYLES[fnCat] : null;
@@ -1164,6 +1208,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               // Secondary / shifted glyph (e.g. £ on 3, " on 2, @ on ', ~ on #), strictly following active OS layout
               const secondaryGlyph = (() => {
                 if (isFnTab || DisplayIcon) return undefined;
+                if (isBaseModTap) {
+                  const tapDom = AKKO_CODE_TO_DOM.get(modTapTapCode);
+                  if (!tapDom) return undefined;
+                  return osShiftedMap?.get(tapDom);
+                }
                 if (isBindingTab) {
                   const mappedCode = keymap[k.keyIdx] ?? k.defaultCode;
                   const mappedDom = AKKO_CODE_TO_DOM.get(mappedCode);
@@ -1182,19 +1231,6 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
               const gpBadge = activeTab === 'gamepad' ? gamepadBadges?.[k.keyIdx] : undefined;
 
-              const perfFocus =
-                activeTab === 'performance' && (hoveredFeature === 'actuation' || hoveredFeature === 'rt')
-                  ? hoveredFeature
-                  : null;
-              const advFocus =
-                activeTab === 'advanced'
-                  ? hoveredFeature === 'socd' ||
-                    hoveredFeature === 'dks' ||
-                    hoveredFeature === 'modtap' ||
-                    hoveredFeature === 'toggle'
-                    ? hoveredFeature
-                    : (advSubTab ?? 'socd')
-                  : null;
               const matchesAdvFocus =
                 advFocus === 'socd'
                   ? cfg?.mode === 7
@@ -1223,7 +1259,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (activeTab === 'diagnostics') {
                 bottomReadout =
                   travel > 0
-                    ? `${unitsToMm(travel).toFixed(2)}`
+                    ? `${formatUnitsMm(travel)}`
                     : adc !== undefined
                       ? `${adc}`
                       : '—';
@@ -1237,14 +1273,17 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       bottomReadout = 'SOCD';
                     }
                   } else if (cfg.mode === 3) {
-                    const holdCode = actionSlots?.[0]?.[k.keyIdx] ?? 0;
-                    bottomReadout = holdCode ? getKeycodeVisual(holdCode, osLayoutMap).short : 'MT';
+                    bottomReadout = modTapHoldVisual?.short ?? '';
                   } else {
                     bottomReadout = cfg.mode === 2 ? 'DKS' : 'TGL';
                   }
                 }
               } else if (activeTab === 'keymap' || activeTab === 'macros') {
-                bottomReadout = isFnTab || isMacroBound ? getPhysicalLabel(k) : '';
+                bottomReadout = isBaseModTap
+                  ? (modTapHoldVisual?.short ?? '')
+                  : isFnTab || isMacroBound
+                    ? getPhysicalLabel(k)
+                    : '';
               } else if (activeTab === 'lighting') {
                 bottomReadout =
                   rgb.mode === 13 && pkLit
@@ -1253,7 +1292,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (perfFocus === 'rt') {
                 bottomReadout = '';
               } else if (cfg) {
-                bottomReadout = `${unitsToMm(cfg.actuationUnits).toFixed(2)}`;
+                bottomReadout = `${formatUnitsMm(cfg.actuationUnits)}`;
               }
 
               const advHighlightCap =
@@ -1292,8 +1331,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     : 'keycap-surface border-zinc-800/60 bg-gradient-to-b from-[#12141a] to-[#0d0f14] opacity-55 hover:opacity-100 hover:border-zinc-600'
                   : activeKeyStyle
                     ? activeKeyStyle.capClasses
-                    : isPressed
-                      ? 'keycap-surface border-sky-400 bg-gradient-to-b from-sky-500/25 to-sky-950/50 translate-y-[1px]'
+                    : isBindingTab && isBaseModTap
+                      ? 'keycap-surface border-fuchsia-500/45 bg-gradient-to-b from-[#1d1522] to-[#130f18] hover:border-fuchsia-400/80'
+                      : isPressed
+                        ? 'keycap-surface border-sky-400 bg-gradient-to-b from-sky-500/25 to-sky-950/50 translate-y-[1px]'
                       : activeTab === 'performance' && cfg?.mode === 7
                         ? 'keycap-surface border-emerald-500/45 bg-gradient-to-b from-[#171c26] to-[#11151d] hover:border-emerald-400/80'
                         : activeTab === 'performance' && isAdvanced
@@ -1324,8 +1365,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             : 'rgba(39, 39, 42, 0.6)'
                           : activeKeyStyle
                             ? activeKeyStyle.isoStroke
-                            : isPressed
-                              ? '#38bdf8'
+                            : isBindingTab && isBaseModTap
+                              ? 'rgba(217, 70, 239, 0.5)'
+                              : isPressed
+                                ? '#38bdf8'
                               : activeTab === 'performance' && cfg?.mode === 7
                                 ? 'rgba(16, 185, 129, 0.45)'
                                 : activeTab === 'performance' && isAdvanced
@@ -1366,9 +1409,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                           : '#12141a'
                         : activeKeyStyle
                           ? activeKeyStyle.isoFillTop
-                          : isPressed
-                            ? '#0a3147'
-                            : '#181b22';
+                          : isBindingTab && isBaseModTap
+                            ? '#1d1522'
+                            : isPressed
+                              ? '#0a3147'
+                              : '#181b22';
 
               const isoFillBot = isSelected
                 ? '#1d100b'
@@ -1384,9 +1429,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                           : '#0d0f14'
                         : activeKeyStyle
                           ? activeKeyStyle.isoFillBot
-                          : isPressed
-                            ? '#0a2a3f'
-                            : '#111319';
+                          : isBindingTab && isBaseModTap
+                            ? '#130f18'
+                            : isPressed
+                              ? '#0a2a3f'
+                              : '#111319';
 
               return (
                 <button
@@ -1592,12 +1639,14 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       )}
                     </span>
 
-                    {isHardlocked && (
+                    {isHardlocked ? (
                       <Lock
                         className="h-2.5 w-2.5 shrink-0 text-amber-400/90"
                         aria-label="Locked (unremappable)"
                       />
-                    )}
+                    ) : isBindingTab && isBaseModTap ? (
+                      <ModeBadgeIcons.MT className="h-3 w-3 shrink-0 text-fuchsia-400 drop-shadow-[0_0_4px_rgba(232,121,249,0.8)]" />
+                    ) : null}
 
                     {(activeTab === 'performance' || activeTab === 'advanced') && (
                       <div className="flex shrink-0 items-center gap-0.5">
@@ -1661,7 +1710,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         : 'justify-between'
                     }`}
                   >
-                    {bottomReadout && (
+                    {(bottomReadout || ModTapHoldIcon) && (
                       <span
                         className={`inline-flex items-center gap-0.5 font-mono tabular-nums tracking-tighter leading-[1.3] transition-all duration-150 ${
                           isActFocused
@@ -1688,7 +1737,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                         ? 'font-semibold text-sky-300'
                                         : cfg?.mode === 7 && activeTab === 'advanced'
                                           ? 'font-semibold text-emerald-300'
-                                          : cfg?.mode === 3 && activeTab === 'advanced'
+                                          : isBaseModTap
                                             ? 'font-semibold text-fuchsia-300'
                                             : isAdvanced && activeTab === 'advanced'
                                               ? 'font-semibold text-violet-300'
@@ -1703,6 +1752,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                           cfg.socdPartnerIdx !== 0xff && (
                             <ModeBadgeIcons.SOCD className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
                           )}
+                        {ModTapHoldIcon && (
+                          <ModTapHoldIcon className="h-2.5 w-2.5 shrink-0" />
+                        )}
                         {bottomReadout}
                       </span>
                     )}
@@ -1714,7 +1766,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             : 'font-semibold text-emerald-400'
                         }`}
                       >
-                        {unitsToMm(cfg.releaseUnits).toFixed(2)}
+                        {formatUnitsMm(cfg.releaseUnits)}
                       </span>
                     )}
                     {cfg?.rtEnabled && activeTab === 'performance' && perfFocus !== 'actuation' && (
@@ -1728,11 +1780,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                               : 'text-[8.5px] font-semibold text-sky-400'
                           }`}
                         >
-                          {unitsToMm(cfg.rtPressUnits).toFixed(2)}
+                          {formatUnitsMm(cfg.rtPressUnits)}
                         </span>
                         {isRtFocused && hasSeparateRt && (
                           <span className="shrink-0 rounded bg-violet-400/20 px-1 py-px -mx-0.5 font-mono text-[8.5px] font-bold tabular-nums tracking-tighter leading-none text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.75)]">
-                            {unitsToMm(cfg.rtReleaseUnits).toFixed(2)}
+                            {formatUnitsMm(cfg.rtReleaseUnits)}
                           </span>
                         )}
                       </>
@@ -1849,10 +1901,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
                   {/* Assigned Action (Full Untruncated Name + Icon + Category Badge) */}
                   {(() => {
-                    const isBaseModTap = activeLayer === 'base' && hcfg?.mode === 3;
-                    if (isBaseModTap) {
+                    const isHoverBaseModTap = activeLayer === 'base' && hcfg?.mode === 3;
+                    if (isHoverBaseModTap) {
                       const tapCode = actionSlots?.[1]?.[hk.keyIdx] ?? 0;
+                      const holdCode = actionSlots?.[0]?.[hk.keyIdx] ?? boundCode;
                       const tapMeta = getKeycodeVisual(tapCode, osLayoutMap);
+                      const holdMeta = getKeycodeVisual(holdCode, osLayoutMap);
                       return (
                         <div className="mb-2 space-y-1">
                           <div className="flex items-center justify-between gap-2">
@@ -1867,7 +1921,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                           </div>
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="text-zinc-400">Hold</span>
-                            <span className="font-semibold text-fuchsia-200">{boundMeta.fullName}</span>
+                            <span className="font-semibold text-fuchsia-200">{holdMeta.fullName}</span>
                           </div>
                         </div>
                       );
@@ -1914,7 +1968,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       <div className="flex items-center justify-between">
                         <span className="text-zinc-500">Actuation</span>
                         <span className="font-mono font-semibold text-amber-300">
-                          {unitsToMm(hcfg.actuationUnits).toFixed(2)} mm
+                          {formatUnitsMm(hcfg.actuationUnits)} mm
                         </span>
                       </div>
                       {hcfg.rtEnabled && (
@@ -1923,8 +1977,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             <ModeBadgeIcons.RT className="h-2.5 w-2.5 text-sky-400" /> Rapid Trigger
                           </span>
                           <span className="font-mono font-semibold text-sky-300">
-                            ↓{unitsToMm(hcfg.rtPressUnits).toFixed(2)} ↑
-                            {unitsToMm(hcfg.rtReleaseUnits).toFixed(2)}
+                            ↓{formatUnitsMm(hcfg.rtPressUnits)} ↑
+                            {formatUnitsMm(hcfg.rtReleaseUnits)}
                           </span>
                         </div>
                       )}
@@ -1944,7 +1998,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             <ModeBadgeIcons.DKS className="h-2.5 w-2.5 text-violet-400" /> DKS Stage 2
                           </span>
                           <span className="font-mono font-semibold text-violet-300">
-                            {unitsToMm(hcfg.dksPoint2Units).toFixed(2)} mm
+                            {formatUnitsMm(hcfg.dksPoint2Units)} mm
                           </span>
                         </div>
                       )}
@@ -1986,7 +2040,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     <div className="mt-1.5 flex items-center justify-between border-t border-zinc-800/80 pt-1.5 font-mono text-[10px]">
                       <span className="text-zinc-500">Live Sensor</span>
                       <span className="text-sky-300">
-                        {unitsToMm(hTravel).toFixed(2)}mm
+                        {formatUnitsMm(hTravel)}mm
                         {hAdc !== undefined ? ` · ADC ${hAdc}` : ''}
                       </span>
                     </div>

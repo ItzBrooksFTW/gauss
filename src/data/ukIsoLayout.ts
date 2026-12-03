@@ -180,21 +180,22 @@ export interface SwitchTypeDef {
 }
 
 export const SWITCH_TYPES: SwitchTypeDef[] = [
-  { id: 0x3f, lutIndex: 0, name: 'Akko Astrolink (Default)', maxTravelMm: 3.55 },
-  { id: 0x08, lutIndex: 5, name: 'Akko Glare / AstroAim / Flash', maxTravelMm: 3.50 },
-  { id: 0x06, lutIndex: 3, name: 'Gateron Magnetic Jade / KS-20', maxTravelMm: 3.60 },
-  { id: 0x01, lutIndex: 1, name: 'TTC Uranus / King / Other 3.5 mm', maxTravelMm: 3.50 },
+  { id: 0x3f, lutIndex: 0, name: 'Akko AstroAim', maxTravelMm: 3.50 },
+  { id: 0x18, lutIndex: 3, name: 'Akko Astrolink (Default)', maxTravelMm: 3.40 },
+  { id: 0x01, lutIndex: 1, name: 'Gateron Magnetic Jade', maxTravelMm: 3.50 },
+  { id: 0x02, lutIndex: 1, name: 'Gateron Jade Pro', maxTravelMm: 3.50 },
+  { id: 0x03, lutIndex: 1, name: 'Gateron Jade Gaming', maxTravelMm: 3.50 },
+  { id: 0x04, lutIndex: 2, name: 'TTC Uranus', maxTravelMm: 3.50 },
+  { id: 0x05, lutIndex: 1, name: 'TTC King', maxTravelMm: 3.40 },
 ];
 
-/** Map any alias switch ID written by stock software to its matching curve in SWITCH_TYPES */
+/** Map any alias switch ID written by stock software to its matching entry in SWITCH_TYPES */
 export function normalizeSwitchTypeId(id: number): number {
-  if (id === 0x00 || id === 0x3f) return 0x3f;
-  if (id === 0x08) return 0x08;
-  if (id === 0x06 || id === 0x18) return 0x06;
-  if (id === 0x01 || id === 0x02 || id === 0x03 || id === 0x05 || id === 0x09 || id === 0x0a) {
-    return 0x01;
-  }
-  return 0x3f;
+  if (id === 0x00) return 0x18;
+  if (SWITCH_TYPES.some((sw) => sw.id === id)) return id;
+  if (id === 0x06) return 0x18;
+  if (id === 0x09 || id === 0x0a) return 0x01;
+  return 0x18;
 }
 
 export const POLLING_RATES = [
@@ -700,5 +701,11 @@ export function formatAkkoKeycode(code: number, osLayoutMap?: Map<string, string
 }
 
 export const UNITS_PER_MM = 200;
-export const unitsToMm = (units: number): number => Math.round((units / UNITS_PER_MM) * 100) / 100;
+export const TRAVEL_STEP_OPTIONS = [1, 2, 5, 10, 20] as const;
+export const TRAVEL_SHIFT_MULTIPLIERS = [2, 5, 10, 20] as const;
+export const unitsToMm = (units: number): number => Math.round((units / UNITS_PER_MM) * 1000) / 1000;
 export const mmToUnits = (mm: number): number => Math.round(mm * UNITS_PER_MM);
+export const formatUnitsMm = (units: number, alwaysThreeDecimals = false): string => {
+  const mm = unitsToMm(units);
+  return alwaysThreeDecimals || Math.round(units) % 2 !== 0 ? mm.toFixed(3) : mm.toFixed(2);
+};

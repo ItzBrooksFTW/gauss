@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   Ban,
@@ -34,6 +35,7 @@ interface AdvancedKeysPanelProps {
   busy: boolean;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
+  onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
@@ -85,6 +87,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   busy,
   onUpdateKeys,
   onWriteActionSlot,
+  onRestoreDefaultBaseKeys,
   onHoverFeature,
 }) => {
   const [draftDks2, setDraftDks2] = useState<number | null>(null);
@@ -102,6 +105,14 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
   const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
+
+  useEffect(() => {
+    setDraftDks2(null);
+  }, [primaryIdx, primaryCfg?.dksPoint2Units]);
+
+  useEffect(() => {
+    setDraftMtDelay(null);
+  }, [primaryIdx, primaryCfg?.modTapDelay]);
 
   const labelFor = (idx: number) => {
     const def = KEY_BY_IDX.get(idx);
@@ -155,6 +166,28 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     await onUpdateKeys(selectedList, { mode, socdPartnerIdx: mode === 7 ? undefined : 0xff });
   };
 
+  const toggleModTap = async () => {
+    if (!primaryCfg || selectedList.length === 0) return;
+    if (primaryCfg.mode === 3) {
+      const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
+      await onUpdateKeys(selectedList, { mode: 0, socdPartnerIdx: 0xff });
+      if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
+        await onRestoreDefaultBaseKeys(modTapIndices);
+      }
+    } else {
+      for (const idx of selectedList) {
+        const existingTap = actionSlots[1]?.[idx] ?? 0;
+        if (existingTap === 0) {
+          const baseCode = actionSlots[0]?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
+          if (baseCode !== 0) {
+            await onWriteActionSlot([idx], 1, baseCode);
+          }
+        }
+      }
+      await onUpdateKeys(selectedList, { mode: 3, socdPartnerIdx: 0xff });
+    }
+  };
+
   const cycleDksStage = async (row: 0 | 1 | 2 | 3, shift: number) => {
     if (!primaryCfg || selectedList.length === 0) return;
     const nextActions: [number, number, number, number] = [...primaryCfg.dksActions];
@@ -179,7 +212,12 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
   const filteredPickerKeys = getFilteredRemapKeycodes(pickerGroup, pickerSearch, osLayoutMap);
 
-  const renderSlotButton = (slot: 0 | 1 | 2 | 3, title: string, accent: 'violet' | 'sky' | 'amber' = 'violet') => {
+  const renderSlotButton = (
+    slot: 0 | 1 | 2 | 3,
+    title: string,
+    accent: 'violet' | 'sky' | 'amber' = 'violet',
+    forceDisabled = false
+  ) => {
     const code = getSlotCode(slot);
     const meta = getKeycodeVisual(code, osLayoutMap);
     const Icon = meta.icon;
@@ -195,7 +233,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     return (
       <button
         type="button"
-        disabled={busy || selectedList.length === 0}
+        disabled={busy || selectedList.length === 0 || forceDisabled}
         onClick={() => {
           setPickerSearch('');
           setPickerGroup('All');
@@ -463,7 +501,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                 </div>
                 <CommitSlider
                   min={40}
-                  max={700}
+                  max={660}
                   step={10}
                   accent="violet"
                   showSteppers
@@ -507,7 +545,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
             {primaryCfg && (
               <button
                 disabled={busy}
-                onClick={() => setKeyMode(primaryCfg.mode === 3 ? 0 : 3)}
+                onClick={toggleModTap}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
                   primaryCfg.mode === 3
                     ? 'bg-fuchsia-400 text-zinc-950'
@@ -520,7 +558,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
           </div>
 
           {primaryCfg ? (
-            <div className="space-y-4">
+            <div className={`space-y-4 transition-opacity ${primaryCfg.mode === 3 ? '' : 'opacity-50'}`}>
               {/* Tap Key (Slot 1) & Hold Key (Slot 0) Selectors — verified from FUN_0800f2f4 */}
               <div className="grid items-center gap-3 sm:grid-cols-[1fr_auto_1fr]">
                 <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
@@ -530,20 +568,20 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                       Fired if released &lt; {(draftMtDelay ?? primaryCfg.modTapDelay) * 5} ms
                     </div>
                   </div>
-                  {renderSlotButton(1, 'Mod-Tap Quick Tap Key', 'sky')}
+                  {renderSlotButton(1, 'Mod-Tap Quick Tap Key', 'sky', primaryCfg.mode !== 3)}
                 </div>
 
                 <Tooltip content="Swap Tap & Hold keys">
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || primaryCfg.mode !== 3}
                     onClick={async () => {
                       const holdCode = getSlotCode(0);
                       const tapCode = getSlotCode(1);
                       await onWriteActionSlot(selectedList, 0, tapCode);
                       await onWriteActionSlot(selectedList, 1, holdCode);
                     }}
-                    className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-amber-400 hover:text-amber-300 disabled:opacity-40"
+                    className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-amber-400 hover:text-amber-300 disabled:pointer-events-none disabled:opacity-40"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" />
                   </button>
@@ -556,7 +594,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                       Held if pressed ≥ {(draftMtDelay ?? primaryCfg.modTapDelay) * 5} ms
                     </div>
                   </div>
-                  {renderSlotButton(0, 'Mod-Tap Hold Key', 'violet')}
+                  {renderSlotButton(0, 'Mod-Tap Hold Key', 'violet', primaryCfg.mode !== 3)}
                 </div>
               </div>
 
@@ -573,6 +611,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                   step={2}
                   accent="violet"
                   showSteppers
+                  disabled={busy || primaryCfg.mode !== 3}
                   value={primaryCfg.modTapDelay}
                   onDraftChange={setDraftMtDelay}
                   onCommit={(v) => onUpdateKeys(selectedList, { modTapDelay: v })}
@@ -673,101 +712,103 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
       )}
 
       {/* Searchable Key Picker Modal for DKS / Mod-Tap / Toggle */}
-      {pickerTarget && (
-        <div
-          className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={() => setPickerTarget(null)}
-        >
+      {pickerTarget &&
+        createPortal(
           <div
-            className="animate-modal-in w-full max-w-2xl rounded-2xl border border-zinc-700 bg-[#0d1017] p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            onClick={() => setPickerTarget(null)}
           >
-            <div className="mb-3 flex items-center justify-between gap-2 border-b border-zinc-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Keyboard className="h-4 w-4 text-amber-400" />
-                <h4 className="text-sm font-semibold text-zinc-100">Select {pickerTarget.title}</h4>
-              </div>
-              <div className="flex items-center gap-2">
-                <Tooltip content="Clear this key binding">
+            <div
+              className="animate-modal-in w-full max-w-2xl rounded-2xl border border-zinc-700 bg-[#0d1017] p-5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Keyboard className="h-4 w-4 text-amber-400" />
+                  <h4 className="text-sm font-semibold text-zinc-100">Select {pickerTarget.title}</h4>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Tooltip content="Clear this key binding">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        const targetSlot = pickerTarget.slot;
+                        setPickerTarget(null);
+                        await onWriteActionSlot(selectedList, targetSlot, 0);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-red-400/60 hover:text-red-200"
+                    >
+                      <Ban className="h-3.5 w-3.5" /> Unassign
+                    </button>
+                  </Tooltip>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={pickerSearch}
+                    onChange={(e) => setPickerSearch(e.target.value)}
+                    placeholder="Search key (Shift, F13, Mouse…)"
+                    className="w-52 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-400"
+                  />
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      const targetSlot = pickerTarget.slot;
-                      setPickerTarget(null);
-                      await onWriteActionSlot(selectedList, targetSlot, 0);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-red-400/60 hover:text-red-200"
+                    onClick={() => setPickerTarget(null)}
+                    className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
                   >
-                    <Ban className="h-3.5 w-3.5" /> Unassign
+                    <X className="h-4 w-4" />
                   </button>
-                </Tooltip>
-                <input
-                  type="text"
-                  autoFocus
-                  value={pickerSearch}
-                  onChange={(e) => setPickerSearch(e.target.value)}
-                  placeholder="Search key (Shift, F13, Mouse…)"
-                  className="w-52 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => setPickerTarget(null)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                </div>
               </div>
-            </div>
 
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              {PICKER_GROUPS.map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => setPickerGroup(g)}
-                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                    pickerGroup === g
-                      ? 'border-amber-400/70 bg-amber-500/15 text-amber-200'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid max-h-64 grid-cols-3 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-6">
-              {filteredPickerKeys.map((item, i) => {
-                const meta = getKeycodeVisual(item.code, osLayoutMap);
-                const ItemIcon = meta.icon;
-                const current = getSlotCode(pickerTarget.slot);
-                return (
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {PICKER_GROUPS.map((g) => (
                   <button
-                    key={`${item.code}-${i}`}
+                    key={g}
                     type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      const targetSlot = pickerTarget.slot;
-                      setPickerTarget(null);
-                      await onWriteActionSlot(selectedList, targetSlot, item.code);
-                    }}
-                    title={meta.fullName}
-                    className={`inline-flex items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-2 text-xs font-medium transition ${
-                      current === item.code
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
+                    onClick={() => setPickerGroup(g)}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                      pickerGroup === g
+                        ? 'border-amber-400/70 bg-amber-500/15 text-amber-200'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                     }`}
                   >
-                    {ItemIcon && <ItemIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
-                    <span className="truncate">{ItemIcon ? item.label : meta.short}</span>
+                    {g}
                   </button>
-                );
-              })}
+                ))}
+              </div>
+
+              <div className="grid max-h-64 grid-cols-3 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-6">
+                {filteredPickerKeys.map((item, i) => {
+                  const meta = getKeycodeVisual(item.code, osLayoutMap);
+                  const ItemIcon = meta.icon;
+                  const current = getSlotCode(pickerTarget.slot);
+                  return (
+                    <button
+                      key={`${item.code}-${i}`}
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        const targetSlot = pickerTarget.slot;
+                        setPickerTarget(null);
+                        await onWriteActionSlot(selectedList, targetSlot, item.code);
+                      }}
+                      title={meta.fullName}
+                      className={`inline-flex items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-2 text-xs font-medium transition ${
+                        current === item.code
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
+                      }`}
+                    >
+                      {ItemIcon && <ItemIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
+                      <span className="truncate">{ItemIcon ? item.label : meta.short}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

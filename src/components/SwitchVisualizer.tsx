@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { unitsToMm } from '../data/ukIsoLayout';
+import { formatUnitsMm, mmToUnits, unitsToMm } from '../data/ukIsoLayout';
 
 interface SwitchVisualizerProps {
+  keyId?: number | string;
   keyLabel: string;
   actuationUnits: number;
   releaseUnits: number;
@@ -12,6 +13,8 @@ interface SwitchVisualizerProps {
   bottomDeadzoneUnits: number;
   liveTravelUnits: number;
   maxTravelMm?: number;
+  autoDetected?: boolean;
+  waitingForKey?: boolean;
   disabled?: boolean;
 }
 
@@ -33,6 +36,7 @@ interface TriggerState {
  * - Flat base seated directly onto the PCB with an SOT-23 Hall sensor IC & live flux lines
  */
 export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
+  keyId,
   keyLabel,
   actuationUnits,
   releaseUnits,
@@ -42,7 +46,9 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   topDeadzoneUnits,
   bottomDeadzoneUnits,
   liveTravelUnits,
-  maxTravelMm = 3.55,
+  maxTravelMm = 3.4,
+  autoDetected = false,
+  waitingForKey = false,
   disabled = false,
 }) => {
   const uid = useId().replace(/:/g, '');
@@ -50,8 +56,8 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
 
   const actMm = unitsToMm(actuationUnits);
   const relMm = unitsToMm(releaseUnits);
-  const rtPressMm = Math.max(0.01, unitsToMm(rtPressUnits));
-  const rtRelMm = Math.max(0.01, unitsToMm(rtReleaseUnits));
+  const rtPressMm = Math.max(0.005, unitsToMm(rtPressUnits));
+  const rtRelMm = Math.max(0.005, unitsToMm(rtReleaseUnits));
   const topDzMm = unitsToMm(topDeadzoneUnits);
   const botDzMm = unitsToMm(bottomDeadzoneUnits);
 
@@ -78,7 +84,8 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       peakMm: 0,
       valleyMm: 0,
     };
-  }, [keyLabel, rtEnabled]);
+    setTestMm(0);
+  }, [keyId, keyLabel, rtEnabled]);
 
   // Exact V509 firmware thresholds (FUN_0800f2f4)
   const effectivePressMm = Math.min(maxTravelMm, actMm + topDzMm);
@@ -213,7 +220,23 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
     >
       <div className="mb-1 flex items-center justify-between">
         <span className="text-[11px] font-semibold text-zinc-200">Switch Travel</span>
-        <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+        <span
+          title={
+            autoDetected
+              ? 'Auto-detected live key — click a key above to tune'
+              : waitingForKey
+                ? 'Press any physical key to test live travel, or click a key above to tune'
+                : undefined
+          }
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+            autoDetected
+              ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+              : waitingForKey
+                ? 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                : 'border-zinc-800 bg-zinc-950 text-amber-300'
+          }`}
+        >
+          {autoDetected && <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />}
           {keyLabel}
         </span>
       </div>
@@ -616,27 +639,33 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
           )}
 
           {/* Fine half-mm and whole-mm ruler scale (behind active threshold markers) */}
-          {[0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5].map((m) => {
-            const y = mmToY(m);
-            const isMajor = m === 0 || m === 1 || m === 2 || m === 3 || m === 3.5;
-            return (
-              <g key={m}>
-                <line
-                  x1="196"
-                  y1={y}
-                  x2={isMajor ? 202 : 199}
-                  y2={y}
-                  stroke={isMajor ? '#525b70' : '#2f3646'}
-                  strokeWidth={isMajor ? '1.1' : '0.9'}
-                />
-                {isMajor && (
-                  <text x="206" y={y + 2.7} fill="#8a94a8" fontSize="7.8" fontFamily="monospace">
-                    {m.toFixed(1)}
-                  </text>
-                )}
-              </g>
-            );
-          })}
+          {(() => {
+            const ticks: { mm: number; major: boolean }[] = [];
+            for (let m = 0; m < maxTravelMm - 0.15; m += 0.5) {
+              ticks.push({ mm: m, major: Number.isInteger(m) });
+            }
+            ticks.push({ mm: maxTravelMm, major: true });
+            return ticks.map(({ mm: m, major: isMajor }) => {
+              const y = mmToY(m);
+              return (
+                <g key={m}>
+                  <line
+                    x1="196"
+                    y1={y}
+                    x2={isMajor ? 202 : 199}
+                    y2={y}
+                    stroke={isMajor ? '#525b70' : '#2f3646'}
+                    strokeWidth={isMajor ? '1.1' : '0.9'}
+                  />
+                  {isMajor && (
+                    <text x="206" y={y + 2.7} fill="#8a94a8" fontSize="7.8" fontFamily="monospace">
+                      {m.toFixed(1)}
+                    </text>
+                  )}
+                </g>
+              );
+            });
+          })()}
 
           {/* Actuation point marker (amber arrow + crisp line) */}
           <line x1="169" y1={actY} x2="198" y2={actY} stroke="#f59e0b" strokeWidth="2" />
@@ -646,7 +675,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
           />
 
           {/* Separate release marker (when RT off & release != actuation; above actuation line so it's never occluded) */}
-          {!rtEnabled && Math.abs(relMm - actMm) >= 0.02 && (
+          {!rtEnabled && Math.abs(relMm - actMm) >= 0.005 && (
             <line x1="171" y1={relY} x2="197" y2={relY} stroke="#34d399" strokeWidth="1.6" strokeDasharray="2 2" />
           )}
 
@@ -689,7 +718,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
             fontFamily="monospace"
             fontWeight="700"
           >
-            {clampedMm.toFixed(2)}mm
+            {formatUnitsMm(mmToUnits(clampedMm))}mm
           </text>
         </g>
       </svg>
@@ -698,16 +727,22 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       <div className="mb-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
         <div className="mb-1 flex items-center justify-between text-[10px]">
           <span className="text-zinc-500">
-            {liveTravelUnits > 0 ? 'Live Key Depth' : 'Preview Press'}
+            {liveTravelUnits > 0
+              ? 'Live Key Depth'
+              : waitingForKey
+                ? 'Press any key to test'
+                : 'Preview Press'}
           </span>
-          <span className="font-mono font-semibold text-sky-300">{clampedMm.toFixed(2)} mm</span>
+          <span className="font-mono font-semibold tabular-nums text-sky-300">
+            {formatUnitsMm(mmToUnits(clampedMm))} mm
+          </span>
         </div>
         <input
           type="range"
           min={0}
           max={maxTravelMm}
-          step={0.01}
-          disabled={disabled}
+          step={0.005}
+          disabled={disabled || waitingForKey}
           value={clampedMm}
           onChange={(e) => setTestMm(Number(e.target.value))}
           onPointerUp={() => setTestMm(0)}
@@ -719,13 +754,15 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       <div className="grid grid-cols-2 gap-1.5 text-[10px]">
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">
           <div className="text-zinc-500">Actuation</div>
-          <div className="font-mono font-bold text-amber-400">{actMm.toFixed(2)} mm</div>
+          <div className="font-mono font-bold tabular-nums text-amber-400">
+            {formatUnitsMm(actuationUnits)} mm
+          </div>
         </div>
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">
           <div className="text-zinc-500">{rtEnabled ? 'Rapid Trigger' : 'Deadzones'}</div>
-          <div className="font-mono font-bold text-sky-300">
+          <div className="font-mono font-bold tabular-nums text-sky-300">
             {rtEnabled
-              ? `↓${rtPressMm.toFixed(2)} ↑${rtRelMm.toFixed(2)}`
+              ? `↓${formatUnitsMm(Math.max(1, rtPressUnits))} ↑${formatUnitsMm(Math.max(1, rtReleaseUnits))}`
               : `${topDzMm.toFixed(1)} / ${botDzMm.toFixed(1)}`}
           </div>
         </div>

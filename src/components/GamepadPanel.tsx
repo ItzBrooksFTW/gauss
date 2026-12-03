@@ -45,6 +45,7 @@ import {
 } from '../protocol/desktopHid';
 import { CommitSlider } from './CommitSlider';
 import { StudioSelect } from './StudioSelect';
+import { detectHostOs, getHostOsLabel } from '../utils/platformSupport';
 
 export interface GamepadTargetMeta {
   id: GamepadTarget;
@@ -321,6 +322,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   onNotify,
 }) => {
   const isDesktop = isTauriDesktop();
+  const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   useEffect(() => {
@@ -738,7 +740,27 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
         </div>
       )}
 
-      {!hasNative && !helperTrying && (
+      {!hasNative && !helperTrying && hostOs !== 'windows' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3.5 text-xs text-amber-100">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <Gamepad2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="min-w-0">
+              <div className="font-semibold text-amber-200">
+                Analog Gamepad Mode is Windows-Only ({getHostOsLabel(hostOs)} detected)
+              </div>
+              <div className="mt-0.5 text-[11px] text-amber-200/80">
+                Virtual Xbox 360 emulation relies on the Windows <strong>ViGEmBus</strong> driver
+                and Win32 keyboard hooks via <strong>Gauss Helper</strong> or{' '}
+                <strong>Gauss Desktop</strong>, which are not available on {getHostOsLabel(hostOs)}.
+                All onboard Hall-effect, keymap, macro, and RGB features continue to work normally
+                over WebHID.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!hasNative && !helperTrying && hostOs === 'windows' && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3.5 text-xs text-amber-100">
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <Gamepad2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />

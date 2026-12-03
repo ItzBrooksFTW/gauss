@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { Tooltip } from './Tooltip';
 
@@ -7,6 +7,12 @@ interface CommitSliderProps {
   min: number;
   max: number;
   step: number;
+  /** Optional step size for normal -/+ button clicks (defaults to `step`). */
+  stepperStep?: number;
+  /** Optional multiplier when Shift-clicking -/+ buttons. */
+  shiftMultiplier?: number;
+  /** Optional formatter for stepper tooltip deltas (e.g. "0.005 mm"). */
+  formatDelta?: (delta: number) => string;
   disabled?: boolean;
   accent?: 'amber' | 'sky' | 'emerald' | 'violet';
   showSteppers?: boolean;
@@ -19,6 +25,9 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
   min,
   max,
   step,
+  stepperStep,
+  shiftMultiplier,
+  formatDelta,
   disabled,
   accent = 'amber',
   showSteppers = false,
@@ -26,15 +35,33 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
   onCommit,
 }) => {
   const [draft, setDraft] = useState(value);
-  const [dragging, setDragging] = useState(false);
+  const [pressedBtn, setPressedBtn] = useState<'dec' | 'inc' | null>(null);
+  const draggingRef = useRef(false);
 
   useEffect(() => {
-    if (!dragging) setDraft(value);
-  }, [value, dragging]);
+    if (!draggingRef.current) setDraft(value);
+  }, [value]);
+
+  useEffect(() => {
+    if (disabled) setPressedBtn(null);
+  }, [disabled]);
+
+  useEffect(() => {
+    if (pressedBtn === null) return;
+    const clear = () => setPressedBtn(null);
+    window.addEventListener('pointerup', clear);
+    window.addEventListener('pointercancel', clear);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('pointerup', clear);
+      window.removeEventListener('pointercancel', clear);
+      window.removeEventListener('blur', clear);
+    };
+  }, [pressedBtn]);
 
   const finish = (finalVal: number) => {
     const clamped = Math.max(min, Math.min(max, finalVal));
-    setDragging(false);
+    draggingRef.current = false;
     setDraft(clamped);
     onDraftChange?.(clamped);
     if (clamped !== value) onCommit(clamped);
@@ -58,15 +85,45 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
   };
   const [fillStart, fillEnd] = fillColors[accent];
 
+  const clickStep = stepperStep ?? step;
+  const coarseMultiplier = shiftMultiplier ?? ((max - min) / clickStep >= 20 ? 10 : 1);
+  const decTip = formatDelta
+    ? coarseMultiplier > 1
+      ? `Decrease ${formatDelta(clickStep)} (Shift: ${formatDelta(clickStep * coarseMultiplier)})`
+      : `Decrease ${formatDelta(clickStep)}`
+    : coarseMultiplier > 1
+      ? `Decrease (Shift ×${coarseMultiplier})`
+      : 'Decrease';
+  const incTip = formatDelta
+    ? coarseMultiplier > 1
+      ? `Increase ${formatDelta(clickStep)} (Shift: ${formatDelta(clickStep * coarseMultiplier)})`
+      : `Increase ${formatDelta(clickStep)}`
+    : coarseMultiplier > 1
+      ? `Increase (Shift ×${coarseMultiplier})`
+      : 'Increase';
+
   return (
     <div className="flex items-center gap-2">
       {showSteppers && (
-        <Tooltip content="Decrease">
+        <Tooltip content={decTip} className="inline-flex shrink-0">
           <button
             type="button"
+            tabIndex={-1}
             disabled={disabled || draft <= min}
-            onClick={() => nudge(-step)}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-400 transition duration-150 hover:border-zinc-600 hover:text-zinc-100 active:scale-90 disabled:pointer-events-none disabled:opacity-30"
+            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              if (e.button === 0 && !(disabled || draft <= min)) setPressedBtn('dec');
+            }}
+            onPointerUp={() => setPressedBtn(null)}
+            onPointerLeave={() => setPressedBtn(null)}
+            onPointerCancel={() => setPressedBtn(null)}
+            onClick={(e) => {
+              setPressedBtn(null);
+              nudge(-clickStep * (e.shiftKey ? coarseMultiplier : 1));
+            }}
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-700/80 bg-zinc-900 text-zinc-400 outline-none transition duration-150 enabled:hover:border-zinc-500 enabled:hover:text-zinc-100 disabled:opacity-30 ${
+              pressedBtn === 'dec' && !(disabled || draft <= min) ? 'scale-90' : 'scale-100'
+            }`}
           >
             <Minus className="h-3 w-3" />
           </button>
@@ -79,7 +136,9 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
         step={step}
         disabled={disabled}
         value={draft}
-        onPointerDown={() => setDragging(true)}
+        onPointerDown={() => {
+          draggingRef.current = true;
+        }}
         onChange={(e) => {
           const v = Number(e.target.value);
           setDraft(v);
@@ -88,7 +147,7 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
         onPointerUp={(e) => finish(Number((e.target as HTMLInputElement).value))}
         onKeyUp={(e) => finish(Number((e.target as HTMLInputElement).value))}
         onBlur={(e) => {
-          if (dragging) finish(Number(e.target.value));
+          if (draggingRef.current) finish(Number(e.target.value));
         }}
         style={{
           background: `linear-gradient(90deg, ${fillStart} 0%, ${fillEnd} ${pct}%, #232732 ${pct}%, #232732 100%)`,
@@ -96,12 +155,25 @@ export const CommitSlider: React.FC<CommitSliderProps> = ({
         className={`studio-slider ${accentClass} w-full disabled:opacity-35`}
       />
       {showSteppers && (
-        <Tooltip content="Increase">
+        <Tooltip content={incTip} className="inline-flex shrink-0">
           <button
             type="button"
+            tabIndex={-1}
             disabled={disabled || draft >= max}
-            onClick={() => nudge(step)}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-400 transition duration-150 hover:border-zinc-600 hover:text-zinc-100 active:scale-90 disabled:pointer-events-none disabled:opacity-30"
+            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              if (e.button === 0 && !(disabled || draft >= max)) setPressedBtn('inc');
+            }}
+            onPointerUp={() => setPressedBtn(null)}
+            onPointerLeave={() => setPressedBtn(null)}
+            onPointerCancel={() => setPressedBtn(null)}
+            onClick={(e) => {
+              setPressedBtn(null);
+              nudge(clickStep * (e.shiftKey ? coarseMultiplier : 1));
+            }}
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-700/80 bg-zinc-900 text-zinc-400 outline-none transition duration-150 enabled:hover:border-zinc-500 enabled:hover:text-zinc-100 disabled:opacity-30 ${
+              pressedBtn === 'inc' && !(disabled || draft >= max) ? 'scale-90' : 'scale-100'
+            }`}
           >
             <Plus className="h-3 w-3" />
           </button>

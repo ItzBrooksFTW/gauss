@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
 import { getBoardKeys, type PhysicalLayout } from '../data/ukIsoLayout';
 import { Tooltip } from './Tooltip';
@@ -245,7 +246,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   const boardW = 16.1 * UNIT_PX;
   const boardH = 6.25 * UNIT_PX;
 
-  return (
+  return createPortal(
     <div className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="animate-modal-in w-full max-w-[920px] rounded-2xl border border-zinc-700/80 bg-[#0b0e15] p-6 shadow-2xl shadow-black/80">
         {/* Header */}
@@ -581,6 +582,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

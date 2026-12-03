@@ -923,3 +923,57 @@ export function createTauriHidLink(telemetryReportId: number): HidLink {
     },
   };
 }
+
+export async function saveJsonFileDialog(
+  defaultName: string,
+  contents: string,
+): Promise<'saved' | 'cancelled' | 'unsupported'> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const saved = await invoke<boolean>('save_json_file_dialog', {
+      defaultName,
+      contents,
+    });
+    return saved ? 'saved' : 'cancelled';
+  }
+
+  const picker = (
+    window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName?: string;
+        startIn?: 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos';
+        types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+      }) => Promise<{
+        createWritable: () => Promise<{
+          write: (data: string) => Promise<void>;
+          close: () => Promise<void>;
+        }>;
+      }>;
+    }
+  ).showSaveFilePicker;
+
+  if (typeof picker === 'function') {
+    try {
+      const handle = await picker({
+        suggestedName: defaultName,
+        startIn: 'desktop',
+        types: [
+          {
+            description: 'Gauss Profile JSON',
+            accept: { 'application/json': ['.json'] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(contents);
+      await writable.close();
+      return 'saved';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+    }
+  }
+
+  return 'unsupported';
+}

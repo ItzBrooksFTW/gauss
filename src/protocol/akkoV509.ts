@@ -204,6 +204,7 @@ export class AkkoV509Transport implements KeyboardTransport {
   private logSeq = 1;
   private telemetryCb: ((ev: TelemetryEvent) => void) | null = null;
   private lastWriteAt = 0;
+  private lastFlashCommitAt = 0;
 
   private static readonly ECHO_READ_CMDS = new Set([
     0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8f, 0x91,
@@ -353,9 +354,14 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   private async sendBatch(
-    items: { cmd: number; args?: number[]; note?: string; dataOffset8?: number[] }[]
+    items: { cmd: number; args?: number[]; note?: string; dataOffset8?: number[] }[],
+    opts?: { interDelayMs?: number; commitDelayMs?: number }
   ): Promise<void> {
     if (items.length === 0) return;
+    const interDelay = opts?.interDelayMs ?? 6;
+    const commitDelay = opts?.commitDelayMs ?? 90;
+    const webInterDelay = Math.max(12, interDelay);
+    const webCommitDelay = Math.max(100, commitDelay + 20);
     return this.enqueue(async () => {
       if (!this.link.isOpen) throw new Error('Keyboard not connected');
 
@@ -393,17 +399,25 @@ export class AkkoV509Transport implements KeyboardTransport {
         }
 
         if (this.link.sendFeatureBatch) {
-          // Desktop native Rust batch: 3ms between SRAM writes, 70ms after AT32F405 flash page erase+write
-          await this.link.sendFeatureBatch(0, packets, 3, lastIsCommit ? 70 : 3);
+          await this.link.sendFeatureBatch(
+            0,
+            packets,
+            interDelay,
+            lastIsCommit ? commitDelay : interDelay
+          );
         } else {
           // WebHID fallback
           for (let i = 0; i < packets.length; i++) {
             await this.link.sendFeatureReport(0, packets[i]);
             const isCommit = i === packets.length - 1 && lastIsCommit;
-            await sleep(isCommit ? 80 : 12);
+            await sleep(isCommit ? webCommitDelay : webInterDelay);
           }
         }
-        this.lastWriteAt = Date.now();
+        const now = Date.now();
+        this.lastWriteAt = now;
+        if (lastIsCommit) {
+          this.lastFlashCommitAt = now;
+        }
         segStart = segEnd + 1;
       }
     });
@@ -485,7 +499,7 @@ export class AkkoV509Transport implements KeyboardTransport {
         }
         const requests: HidTransactRequest[] = items.map((it, i) => {
           const expectEcho = AkkoV509Transport.ECHO_READ_CMDS.has(it.cmd);
-          const defaultWait = expectEcho ? 4 : 5;
+          const defaultWait = expectEcho ? 4 : 7;
           const desktopWait = it.waitMs !== undefined ? Math.min(it.waitMs, defaultWait) : defaultWait;
           return {
             data: packets[i],
@@ -695,6 +709,15 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   async readFullSnapshot(): Promise<KeyboardSnapshot> {
+    // Brief safety margin if a non-verified flash commit just completed; verified Hall writes
+    // already probe MCU readiness (0x8F) and readback-confirm via 0xE5.
+    if (this.lastFlashCommitAt > 0) {
+      const elapsed = Date.now() - this.lastFlashCommitAt;
+      if (elapsed < 150) {
+        await sleep(150 - elapsed);
+      }
+    }
+
     // Batch 1: Device info + all core settings + main RGB (7 packets in 1 IPC call on Desktop)
     const [rInfo, rProf, rPoll, rPwr, rSys, rMisc, rRgb] = await this.transactBatch([
       { cmd: 0x8f, note: 'Get Device Info' },
@@ -762,40 +785,119 @@ export class AkkoV509Transport implements KeyboardTransport {
       }
     }
 
-    const hallRes = await this.transactBatch(hallReqs);
-    let cursor = 0;
-    const decodeU16 = (): number[] => {
-      const vals = new Array<number>(96).fill(0);
-      for (let chunk = 0; chunk < 3; chunk++) {
-        const res = hallRes[cursor++];
-        for (let i = 0; i < 32; i++) {
-          vals[chunk * 32 + i] = res[i * 2] | (res[i * 2 + 1] << 8);
+    const decodeHall = (raw: Uint8Array[]) => {
+      let cursor = 0;
+      const decodeU16 = (): number[] => {
+        const vals = new Array<number>(96).fill(0);
+        for (let chunk = 0; chunk < 3; chunk++) {
+          const res = raw[cursor++];
+          for (let i = 0; i < 32; i++) {
+            vals[chunk * 32 + i] = res[i * 2] | (res[i * 2 + 1] << 8);
+          }
         }
-      }
-      return vals;
-    };
-    const decodeU8 = (): number[] => {
-      const vals = new Array<number>(128).fill(0);
-      for (let chunk = 0; chunk < 2; chunk++) {
-        const res = hallRes[cursor++];
-        for (let i = 0; i < 64; i++) {
-          vals[chunk * 64 + i] = res[i];
+        return vals;
+      };
+      const decodeU8 = (): number[] => {
+        const vals = new Array<number>(128).fill(0);
+        for (let chunk = 0; chunk < 2; chunk++) {
+          const res = raw[cursor++];
+          for (let i = 0; i < 64; i++) {
+            vals[chunk * 64 + i] = res[i];
+          }
         }
-      }
-      return vals;
+        return vals;
+      };
+      return {
+        actuation: decodeU16(),
+        release: decodeU16(),
+        rtPress: decodeU16(),
+        rtRelease: decodeU16(),
+        dks2: decodeU16(),
+        bottomDz: decodeU16(),
+        mtDelay: decodeU8(),
+        modes: decodeU8(),
+        socdPartner: decodeU8(),
+        topDz: decodeU8(),
+        switchTypes: decodeU8(),
+      };
     };
 
-    const actuation = decodeU16();
-    const release = decodeU16();
-    const rtPress = decodeU16();
-    const rtRelease = decodeU16();
-    const dks2 = decodeU16();
-    const bottomDz = decodeU16();
-    const mtDelay = decodeU8();
-    const modes = decodeU8();
-    const socdPartner = decodeU8();
-    const topDz = decodeU8();
-    const switchTypes = decodeU8();
+    const isHallValid = (raw: Uint8Array[], parsed: ReturnType<typeof decodeHall>): boolean => {
+      // Catch a stale 0x87 RGB response leaking into Actuation #0
+      const first = raw[0];
+      if (
+        first &&
+        first.length >= 8 &&
+        rRgb.length >= 8 &&
+        first[0] === 0x87 &&
+        first[1] === rRgb[1] &&
+        first[2] === rRgb[2] &&
+        first[3] === rRgb[3]
+      ) {
+        return false;
+      }
+      for (const k of UK_ISO_KEYS) {
+        const idx = k.keyIdx;
+        if (
+          parsed.actuation[idx] > 800 ||
+          parsed.release[idx] > 800 ||
+          parsed.rtPress[idx] > 800 ||
+          parsed.rtRelease[idx] > 800 ||
+          parsed.dks2[idx] > 800 ||
+          parsed.bottomDz[idx] > 800 ||
+          (parsed.modes[idx] & 0x78) !== 0
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const recentCommit =
+      this.lastFlashCommitAt > 0 && Date.now() - this.lastFlashCommitAt < 3500;
+    const verifyReqs = hallReqs.slice(0, 6); // Actuation #0..2 + Release #0..2
+
+    let hallRes: Uint8Array[] = [];
+    let parsedHall!: ReturnType<typeof decodeHall>;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      hallRes = await this.transactBatch(hallReqs);
+      parsedHall = decodeHall(hallRes);
+      let ok = isHallValid(hallRes, parsedHall);
+      if (ok && recentCommit) {
+        // Confirm Actuation & Release chunks are stable and not mid-commit / shifted
+        const verifyRes = await this.transactBatch(verifyReqs, true);
+        for (let c = 0; c < 6 && ok; c++) {
+          const a = hallRes[c];
+          const b = verifyRes[c];
+          if (!a || !b || a.length !== b.length) {
+            ok = false;
+            break;
+          }
+          for (let j = 0; j < a.length; j++) {
+            if (a[j] !== b[j]) {
+              ok = false;
+              break;
+            }
+          }
+        }
+      }
+      if (ok || attempt === 3) break;
+      await sleep(350);
+    }
+
+    const {
+      actuation,
+      release,
+      rtPress,
+      rtRelease,
+      dks2,
+      bottomDz,
+      mtDelay,
+      modes,
+      socdPartner,
+      topDz,
+      switchTypes,
+    } = parsedHall;
 
     const keys: Record<number, KeyHallConfig> = {};
     const dksKeyIndices: number[] = [];
@@ -809,8 +911,8 @@ export class AkkoV509Transport implements KeyboardTransport {
         keyIdx: idx,
         actuationUnits: Math.max(20, actuation[idx] || 400),
         releaseUnits: Math.max(20, release[idx] || 400),
-        rtPressUnits: Math.max(2, rtPress[idx] || 40),
-        rtReleaseUnits: Math.max(2, rtRelease[idx] || 40),
+        rtPressUnits: Math.max(1, rtPress[idx] || 40),
+        rtReleaseUnits: Math.max(1, rtRelease[idx] || 40),
         rtEnabled: (modeByte & 0x80) !== 0,
         mode,
         topDeadzoneUnits: topDz[idx] ?? 0,
@@ -819,7 +921,7 @@ export class AkkoV509Transport implements KeyboardTransport {
         dksPoint2Units: dks2[idx] || 600,
         dksActions: [0, 0, 0, 0],
         modTapDelay: mtDelay[idx] || 40,
-        switchTypeId: switchTypes[idx] ?? 0x3f,
+        switchTypeId: switchTypes[idx] ?? 0x18,
       };
       if (mode === 2) dksKeyIndices.push(idx);
       else if (mode === 3) hasModTap = true;
@@ -1017,145 +1119,389 @@ export class AkkoV509Transport implements KeyboardTransport {
     currentKeys: Record<number, KeyHallConfig>
   ): Promise<void> {
     if (keyIndices.length === 0) return;
-
-    const hallOps: { sub: number; keyIdx: number; bytes: number[]; label: string }[] = [];
-    const switchOps: { sub: number; keyIdx: number; bytes: number[]; label: string }[] = [];
-
+    const entries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[] = [];
     for (const keyIdx of keyIndices) {
       const base = currentKeys[keyIdx];
       if (!base) continue;
-      const merged: KeyHallConfig = { ...base, ...patch };
+      entries.push({ keyIdx, base, next: { ...base, ...patch } });
+    }
+    await this.writeKeyHallBatch(entries);
+  }
 
-      if (patch.actuationUnits !== undefined && merged.actuationUnits !== base.actuationUnits) {
+  private async writeAndVerifyHallOps(
+    ops: {
+      sub: number;
+      keyIdx: number;
+      bytes: number[];
+      prevBytes: number[];
+      kind: 'u16' | 'u8' | 'dks4';
+      label: string;
+    }[]
+  ): Promise<void> {
+    if (ops.length === 0) return;
+
+    const MAX_WRITE_ATTEMPTS = 3;
+    // Extra poll delays (without resending 0x65!) so deferred flash commits aren't reset by premature retries
+    const POLL_GAPS_MS = [0, 80, 120, 160, 220, 300];
+    let pendingOps = ops;
+    let prevAttemptSignature: Map<string, string> | null = null;
+
+    // Build deduplicated 0xE5 readback requests covering every op in this batch
+    const chunkKeyToReq = new Map<string, { cmd: number; args: number[]; note: string }>();
+    for (const op of ops) {
+      if (op.kind === 'u16') {
+        const chunk = op.keyIdx >> 5;
+        const k = `u16:${op.sub}:${chunk}`;
+        if (!chunkKeyToReq.has(k)) {
+          chunkKeyToReq.set(k, {
+            cmd: 0xe5,
+            args: [op.sub & 0xff, 1, chunk],
+            note: `Verify 0x${op.sub.toString(16).toUpperCase().padStart(2, '0')} #${chunk}`,
+          });
+        }
+      } else if (op.kind === 'u8') {
+        const chunk = op.keyIdx >> 6;
+        const k = `u8:${op.sub}:${chunk}`;
+        if (!chunkKeyToReq.has(k)) {
+          chunkKeyToReq.set(k, {
+            cmd: 0xe5,
+            args: [op.sub & 0xff, 1, chunk],
+            note: `Verify 0x${op.sub.toString(16).toUpperCase().padStart(2, '0')} #${chunk}`,
+          });
+        }
+      } else {
+        const k = `dks4:${op.keyIdx}`;
+        if (!chunkKeyToReq.has(k)) {
+          chunkKeyToReq.set(k, {
+            cmd: 0xe5,
+            args: [0x08, 0, op.keyIdx],
+            note: `Verify DKS k${op.keyIdx}`,
+          });
+        }
+      }
+    }
+    const chunkKeys = Array.from(chunkKeyToReq.keys());
+    const verifyReqs = [
+      { cmd: 0x8f, note: 'Wait MCU ready' },
+      ...chunkKeys.map((k) => chunkKeyToReq.get(k)!),
+    ];
+
+    const startedAt = Date.now();
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+      const interDelayMs = attempt === 1 ? 6 : 6 + (attempt - 1) * 6;
+      const commitDelayMs = attempt === 1 ? 75 : 110;
+
+      await this.sendBatch(
+        pendingOps.map((op, i) => ({
+          cmd: 0x65,
+          args: [op.sub, 0, op.keyIdx, i === pendingOps.length - 1 ? 1 : 0],
+          note: attempt === 1 ? op.label : `${op.label} (retry #${attempt - 1})`,
+          dataOffset8: op.bytes,
+        })),
+        { interDelayMs, commitDelayMs }
+      );
+
+      let lastResponses: Uint8Array[] = [];
+      let lastMismatched: { op: (typeof ops)[number]; actual: number[] }[] = [];
+      let lastSignature = new Map<string, string>();
+
+      for (let poll = 0; poll < POLL_GAPS_MS.length; poll++) {
+        if (POLL_GAPS_MS[poll] > 0) {
+          await sleep(POLL_GAPS_MS[poll]);
+        }
+
+        // Probe MCU readiness via echo-checked 0x8F, then read back only the affected 0xE5 chunks
+        const responses = await this.transactBatch(verifyReqs, true);
+        lastResponses = responses;
+        const r8f = responses[0];
+
+        // Guard against a stale 0x8F response leaking into any 0xE5 chunk while flash is busy
+        let staleChunk = false;
+        const chunkMap = new Map<string, Uint8Array>();
+        for (let i = 0; i < chunkKeys.length; i++) {
+          const res = responses[i + 1];
+          if (
+            res &&
+            r8f &&
+            res.length >= 4 &&
+            r8f.length >= 4 &&
+            res[0] === 0x8f &&
+            res[1] === r8f[1] &&
+            res[2] === r8f[2]
+          ) {
+            staleChunk = true;
+            break;
+          }
+          chunkMap.set(chunkKeys[i], res);
+        }
+        if (staleChunk) {
+          this.emitLog(
+            'RX',
+            '0xE5',
+            responses[1] ?? new Uint8Array(0),
+            `Poll #${poll + 1} got stale 0x8F echo; waiting for flash`
+          );
+          continue;
+        }
+
+        const mismatched: { op: (typeof ops)[number]; actual: number[] }[] = [];
+        const currentSignature = new Map<string, string>();
+        let matchedCount = 0;
+
+        for (const op of ops) {
+          let actual: number[];
+          if (op.kind === 'u16') {
+            const res = chunkMap.get(`u16:${op.sub}:${op.keyIdx >> 5}`);
+            const off = (op.keyIdx & 31) * 2;
+            actual = res ? [res[off] ?? 0, res[off + 1] ?? 0] : [];
+          } else if (op.kind === 'u8') {
+            const res = chunkMap.get(`u8:${op.sub}:${op.keyIdx >> 6}`);
+            const off = op.keyIdx & 63;
+            actual = res ? [res[off] ?? 0] : [];
+          } else {
+            const res = chunkMap.get(`dks4:${op.keyIdx}`);
+            actual = res ? [res[0] ?? 0, res[1] ?? 0, res[2] ?? 0, res[3] ?? 0] : [];
+          }
+
+          const opId = `${op.sub}:${op.keyIdx}`;
+          currentSignature.set(opId, actual.join(','));
+
+          const matches =
+            actual.length === op.bytes.length && actual.every((b, idx) => b === op.bytes[idx]);
+          if (matches) {
+            matchedCount += 1;
+          } else {
+            mismatched.push({ op, actual });
+          }
+        }
+
+        lastMismatched = mismatched;
+        lastSignature = currentSignature;
+
+        if (mismatched.length === 0) {
+          const elapsed = Date.now() - startedAt;
+          this.emitLog(
+            'RX',
+            '0xE5',
+            responses[1] ?? new Uint8Array(0),
+            attempt === 1
+              ? `Verified ${ops.length} Hall field(s) in ${elapsed}ms (poll #${poll + 1})`
+              : `Verified ${ops.length} Hall field(s) in ${elapsed}ms (retry #${attempt - 1}, poll #${poll + 1})`
+          );
+          return;
+        }
+
+        // If some fields in the same batch already updated while others didn't, stop waiting
+        // after poll #4 (~480ms) and resend the dropped field(s) sooner
+        if (matchedCount > 0 && poll >= 3) {
+          break;
+        }
+      }
+
+      // If hardware consistently returns the same non-stale clamped value across two write attempts,
+      // accept the firmware-clamped value instead of treating it as a dropped packet
+      const allStableClamped =
+        attempt >= 2 &&
+        prevAttemptSignature !== null &&
+        lastMismatched.length > 0 &&
+        lastMismatched.every(({ op, actual }) => {
+          const opId = `${op.sub}:${op.keyIdx}`;
+          const sameAsLastAttempt = prevAttemptSignature!.get(opId) === actual.join(',');
+          const isOldValue =
+            actual.length === op.prevBytes.length &&
+            actual.every((b, idx) => b === op.prevBytes[idx]);
+          return sameAsLastAttempt && !isOldValue;
+        });
+
+      if (allStableClamped) {
+        this.emitLog(
+          'RX',
+          '0xE5',
+          lastResponses[1] ?? new Uint8Array(0),
+          `Hardware clamped ${lastMismatched.length} Hall field(s)`
+        );
+        return;
+      }
+
+      prevAttemptSignature = lastSignature;
+
+      const sample = lastMismatched
+        .slice(0, 3)
+        .map(({ op, actual }) => {
+          const fmt = (bs: number[]) =>
+            bs.length === 2 ? String(bs[0] | (bs[1] << 8)) : bs.join(',');
+          return `${op.label} hw=${fmt(actual)} want=${fmt(op.bytes)}`;
+        })
+        .join(', ');
+
+      if (attempt < MAX_WRITE_ATTEMPTS) {
+        this.emitLog(
+          'RX',
+          '0xE5',
+          lastResponses[1] ?? new Uint8Array(0),
+          `Retry #${attempt}: ${lastMismatched.length} mismatched (${sample})`
+        );
+        pendingOps = lastMismatched.length > 0 ? lastMismatched.map((m) => m.op) : ops;
+        await sleep(50 * attempt);
+      } else {
+        throw new Error(
+          `Keyboard did not confirm ${lastMismatched.length} Hall setting(s) after ${MAX_WRITE_ATTEMPTS} attempts (${sample})`
+        );
+      }
+    }
+  }
+
+  async writeKeyHallBatch(
+    entries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[]
+  ): Promise<void> {
+    if (entries.length === 0) return;
+
+    type HallOp = {
+      sub: number;
+      keyIdx: number;
+      bytes: number[];
+      prevBytes: number[];
+      kind: 'u16' | 'u8' | 'dks4';
+      label: string;
+    };
+    const hallOps: HallOp[] = [];
+    const switchOps: HallOp[] = [];
+
+    for (const { keyIdx, base, next: merged } of entries) {
+      if (merged.actuationUnits !== base.actuationUnits) {
         hallOps.push({
           sub: 0x00,
           keyIdx,
           bytes: [merged.actuationUnits & 0xff, (merged.actuationUnits >> 8) & 0xff],
+          prevBytes: [base.actuationUnits & 0xff, (base.actuationUnits >> 8) & 0xff],
+          kind: 'u16',
           label: `Actuation k${keyIdx}`,
         });
       }
-      if (patch.releaseUnits !== undefined && merged.releaseUnits !== base.releaseUnits) {
+      if (merged.releaseUnits !== base.releaseUnits) {
         hallOps.push({
           sub: 0x01,
           keyIdx,
           bytes: [merged.releaseUnits & 0xff, (merged.releaseUnits >> 8) & 0xff],
+          prevBytes: [base.releaseUnits & 0xff, (base.releaseUnits >> 8) & 0xff],
+          kind: 'u16',
           label: `Release k${keyIdx}`,
         });
       }
-      if (patch.rtPressUnits !== undefined && merged.rtPressUnits !== base.rtPressUnits) {
+      if (merged.rtPressUnits !== base.rtPressUnits) {
         hallOps.push({
           sub: 0x02,
           keyIdx,
           bytes: [merged.rtPressUnits & 0xff, (merged.rtPressUnits >> 8) & 0xff],
+          prevBytes: [base.rtPressUnits & 0xff, (base.rtPressUnits >> 8) & 0xff],
+          kind: 'u16',
           label: `RT Press k${keyIdx}`,
         });
       }
-      if (patch.rtReleaseUnits !== undefined && merged.rtReleaseUnits !== base.rtReleaseUnits) {
+      if (merged.rtReleaseUnits !== base.rtReleaseUnits) {
         hallOps.push({
           sub: 0x03,
           keyIdx,
           bytes: [merged.rtReleaseUnits & 0xff, (merged.rtReleaseUnits >> 8) & 0xff],
+          prevBytes: [base.rtReleaseUnits & 0xff, (base.rtReleaseUnits >> 8) & 0xff],
+          kind: 'u16',
           label: `RT Release k${keyIdx}`,
         });
       }
-      if (patch.dksPoint2Units !== undefined && merged.dksPoint2Units !== base.dksPoint2Units) {
+      if (merged.dksPoint2Units !== base.dksPoint2Units) {
         hallOps.push({
           sub: 0x04,
           keyIdx,
           bytes: [merged.dksPoint2Units & 0xff, (merged.dksPoint2Units >> 8) & 0xff],
+          prevBytes: [base.dksPoint2Units & 0xff, (base.dksPoint2Units >> 8) & 0xff],
+          kind: 'u16',
           label: `DKS2 k${keyIdx}`,
         });
       }
-      if (patch.modTapDelay !== undefined && merged.modTapDelay !== base.modTapDelay) {
+      if (merged.modTapDelay !== base.modTapDelay) {
         hallOps.push({
           sub: 0x05,
           keyIdx,
           bytes: [merged.modTapDelay & 0xff],
+          prevBytes: [base.modTapDelay & 0xff],
+          kind: 'u8',
           label: `MT Delay k${keyIdx}`,
         });
       }
-      if (
-        patch.bottomDeadzoneUnits !== undefined &&
-        merged.bottomDeadzoneUnits !== base.bottomDeadzoneUnits
-      ) {
+      if (merged.bottomDeadzoneUnits !== base.bottomDeadzoneUnits) {
         hallOps.push({
           sub: 0x06,
           keyIdx,
           bytes: [merged.bottomDeadzoneUnits & 0xff, (merged.bottomDeadzoneUnits >> 8) & 0xff],
+          prevBytes: [base.bottomDeadzoneUnits & 0xff, (base.bottomDeadzoneUnits >> 8) & 0xff],
+          kind: 'u16',
           label: `Bottom DZ k${keyIdx}`,
         });
       }
-      if (patch.rtEnabled !== undefined || patch.mode !== undefined) {
-        const oldModeByte = (base.mode & 0x07) | (base.rtEnabled ? 0x80 : 0);
-        const modeByte = (merged.mode & 0x07) | (merged.rtEnabled ? 0x80 : 0);
-        if (modeByte !== oldModeByte) {
-          hallOps.push({
-            sub: 0x07,
-            keyIdx,
-            bytes: [modeByte],
-            label: `Mode k${keyIdx} = 0x${modeByte.toString(16)}`,
-          });
-        }
+      const oldModeByte = (base.mode & 0x07) | (base.rtEnabled ? 0x80 : 0);
+      const modeByte = (merged.mode & 0x07) | (merged.rtEnabled ? 0x80 : 0);
+      if (modeByte !== oldModeByte) {
+        hallOps.push({
+          sub: 0x07,
+          keyIdx,
+          bytes: [modeByte],
+          prevBytes: [oldModeByte],
+          kind: 'u8',
+          label: `Mode k${keyIdx} = 0x${modeByte.toString(16)}`,
+        });
       }
-      if (
-        patch.dksActions !== undefined &&
-        merged.dksActions.some((v, idx) => v !== (base.dksActions[idx] ?? 0))
-      ) {
+      if (merged.dksActions.some((v, idx) => v !== (base.dksActions[idx] ?? 0))) {
         hallOps.push({
           sub: 0x08,
           keyIdx,
           bytes: [...merged.dksActions],
+          prevBytes: [
+            base.dksActions[0] ?? 0,
+            base.dksActions[1] ?? 0,
+            base.dksActions[2] ?? 0,
+            base.dksActions[3] ?? 0,
+          ],
+          kind: 'dks4',
           label: `DKS Actions k${keyIdx}`,
         });
       }
-      if (patch.socdPartnerIdx !== undefined && merged.socdPartnerIdx !== base.socdPartnerIdx) {
+      if (merged.socdPartnerIdx !== base.socdPartnerIdx) {
         hallOps.push({
           sub: 0x09,
           keyIdx,
           bytes: [merged.socdPartnerIdx & 0xff],
+          prevBytes: [base.socdPartnerIdx & 0xff],
+          kind: 'u8',
           label: `SOCD Partner k${keyIdx} -> k${merged.socdPartnerIdx}`,
         });
       }
-      if (
-        patch.topDeadzoneUnits !== undefined &&
-        merged.topDeadzoneUnits !== base.topDeadzoneUnits
-      ) {
+      if (merged.topDeadzoneUnits !== base.topDeadzoneUnits) {
         hallOps.push({
           sub: 0xfb,
           keyIdx,
           bytes: [merged.topDeadzoneUnits & 0xff],
+          prevBytes: [base.topDeadzoneUnits & 0xff],
+          kind: 'u8',
           label: `Top DZ k${keyIdx}`,
         });
       }
-      if (patch.switchTypeId !== undefined && merged.switchTypeId !== base.switchTypeId) {
+      if (merged.switchTypeId !== base.switchTypeId) {
         switchOps.push({
           sub: 0xfc,
           keyIdx,
           bytes: [merged.switchTypeId & 0xff],
+          prevBytes: [base.switchTypeId & 0xff],
+          kind: 'u8',
           label: `Switch Type k${keyIdx}`,
         });
       }
     }
 
     if (hallOps.length > 0) {
-      await this.sendBatch(
-        hallOps.map((op, i) => ({
-          cmd: 0x65,
-          args: [op.sub, 0, op.keyIdx, i === hallOps.length - 1 ? 1 : 0],
-          note: op.label,
-          dataOffset8: op.bytes,
-        }))
-      );
+      await this.writeAndVerifyHallOps(hallOps);
     }
     if (switchOps.length > 0) {
-      await this.sendBatch(
-        switchOps.map((op, i) => ({
-          cmd: 0x65,
-          args: [op.sub, 0, op.keyIdx, i === switchOps.length - 1 ? 1 : 0],
-          note: op.label,
-          dataOffset8: op.bytes,
-        }))
-      );
+      await this.writeAndVerifyHallOps(switchOps);
     }
   }
 

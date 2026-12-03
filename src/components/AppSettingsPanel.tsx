@@ -21,6 +21,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { LayoutOverride } from '../hooks/useOsKeyboardLayout';
+import {
+  TRAVEL_SHIFT_MULTIPLIERS,
+  TRAVEL_STEP_OPTIONS,
+  formatUnitsMm,
+} from '../data/ukIsoLayout';
 import { Tooltip } from './Tooltip';
 import {
   GAUSS_INSTALLER_URL,
@@ -45,8 +50,10 @@ import {
   refreshToUpdateWebApp,
   type AllUpdatesStatus,
 } from '../protocol/updateChecker';
+import { PlatformNoticeCard } from './PlatformNoticeCard';
 import { StudioNumberInput } from './StudioNumberInput';
 import { StudioSelect } from './StudioSelect';
+import { detectHostOs } from '../utils/platformSupport';
 
 declare const __APP_VERSION__: string;
 
@@ -61,6 +68,10 @@ interface AppSettingsPanelProps {
   onChangeKnobFilter: (enabled: boolean, windowMs: number) => void;
   reduceMotion: boolean;
   onChangeReduceMotion: (next: boolean) => void;
+  travelStepUnits: number;
+  travelShiftMultiplier: number;
+  onChangeTravelStepUnits: (units: number) => void;
+  onChangeTravelShiftMultiplier: (mult: number) => void;
   osLayoutOverride: LayoutOverride;
   osLayoutLabel: string;
   onSetOsLayoutOverride: (o: LayoutOverride) => void;
@@ -83,6 +94,10 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   onChangeKnobFilter,
   reduceMotion,
   onChangeReduceMotion,
+  travelStepUnits,
+  travelShiftMultiplier,
+  onChangeTravelStepUnits,
+  onChangeTravelShiftMultiplier,
   osLayoutOverride,
   osLayoutLabel,
   onSetOsLayoutOverride,
@@ -95,6 +110,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
 }) => {
   const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.7';
   const isDesktop = isTauriDesktop();
+  const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   const [helperChecking, setHelperChecking] = useState(false);
@@ -438,8 +454,11 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
         </div>
       </div>
 
-      {/* Background Companion Service Card (Web App only) */}
-      {!isDesktop && (
+      {/* Platform Notice Card (Non-Windows Web App) */}
+      {!isDesktop && hostOs !== 'windows' && <PlatformNoticeCard os={hostOs} compact />}
+
+      {/* Background Companion Service Card (Windows Web App only) */}
+      {!isDesktop && hostOs === 'windows' && (
         <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -539,7 +558,9 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
               </h3>
             </div>
             <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-400">
-              Requires Helper or Desktop App
+              {hostOs === 'windows'
+                ? 'Requires Helper or Desktop App'
+                : 'Windows Only · Requires Helper or Desktop App'}
             </span>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -984,6 +1005,69 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             ]}
             onChange={(val) => onSetOsLayoutOverride(val)}
           />
+        </div>
+
+        {/* Travel Stepper Precision (Normal Click & Shift Multiplier) */}
+        <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-zinc-100">Travel Stepper Precision</div>
+              <div className="text-[11px] text-zinc-400">
+                Set how far Actuation &amp; Rapid Trigger <span className="font-mono text-zinc-300">- / +</span> buttons move on click and Shift-click
+              </div>
+            </div>
+            <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10.5px] text-amber-300">
+              {formatUnitsMm(travelStepUnits)} mm · ⇧ {formatUnitsMm(travelStepUnits * travelShiftMultiplier)} mm
+            </span>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">Normal Click Step</div>
+              <div className="grid grid-cols-5 gap-1">
+                {TRAVEL_STEP_OPTIONS.map((u) => {
+                  const active = travelStepUnits === u;
+                  return (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => onChangeTravelStepUnits(u)}
+                      className={`rounded-lg border py-1.5 font-mono text-[10.5px] font-semibold transition ${
+                        active
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                      }`}
+                    >
+                      {formatUnitsMm(u)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">Shift-Click Multiplier</div>
+              <div className="grid grid-cols-4 gap-1">
+                {TRAVEL_SHIFT_MULTIPLIERS.map((m) => {
+                  const active = travelShiftMultiplier === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => onChangeTravelShiftMultiplier(m)}
+                      className={`rounded-lg border py-1.5 font-mono text-[10.5px] font-semibold transition ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                      }`}
+                    >
+                      ×{m}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Reduce Animations */}

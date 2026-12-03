@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Compass, Radio, Sparkles } from 'lucide-react';
-import { KEY_BY_IDX, unitsToMm, type PhysicalLayout } from '../data/ukIsoLayout';
+import { KEY_BY_IDX, formatUnitsMm, unitsToMm, type PhysicalLayout } from '../data/ukIsoLayout';
 import type { DeviceSettings, KeyHallConfig, KeyboardSnapshot } from '../protocol/types';
 import { CalibrationWizardModal } from './CalibrationWizardModal';
 import { KeyboardHealthAuditor } from './KeyboardHealthAuditor';
@@ -121,7 +121,6 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     return keyDef.label;
   })();
 
-  const travelMm = unitsToMm(travel);
   const actMm = keyCfg ? unitsToMm(keyCfg.actuationUnits) : 1.6;
   const maxMm = 3.55;
 
@@ -243,7 +242,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
             <div className="text-[10px] uppercase tracking-wider text-zinc-500">Travel Depth</div>
             <div className="mt-0.5 font-mono text-sm font-bold text-sky-300">
-              {travelMm.toFixed(2)} mm
+              {formatUnitsMm(travel)} mm
             </div>
           </div>
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
@@ -261,7 +260,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
             <div className="text-[10px] uppercase tracking-wider text-zinc-500">Actuation</div>
             <div className="mt-0.5 font-mono text-sm font-bold text-zinc-200">
-              {actMm.toFixed(2)} mm
+              {keyCfg ? formatUnitsMm(keyCfg.actuationUnits) : '1.60'} mm
             </div>
           </div>
         </div>

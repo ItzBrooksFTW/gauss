@@ -1,5 +1,5 @@
-import React from 'react';
-import { Terminal, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, Copy, Terminal, Trash2, X } from 'lucide-react';
 import type { PacketLogEntry } from '../protocol/types';
 import { Tooltip } from './Tooltip';
 
@@ -10,13 +10,38 @@ interface ProtocolDrawerProps {
   onClear: () => void;
 }
 
+function formatTs(ts: number): string {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
+
 export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
   open,
   entries,
   onClose,
   onClear,
 }) => {
+  const [copied, setCopied] = useState(false);
+
   if (!open) return null;
+
+  const handleCopy = async () => {
+    // Copy chronologically (oldest -> newest) so write/verify/sync order is easy to read
+    const lines = [...entries]
+      .reverse()
+      .map((e) => `${formatTs(e.ts)} ${e.dir.padEnd(2)} ${e.cmd} ${e.note ? `[${e.note}] ` : ''}${e.hex}`);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   return (
     <div className="animate-panel-in mt-4 rounded-2xl border border-zinc-800 bg-[#0b0d12] p-4">
@@ -24,8 +49,21 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
         <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
           <Terminal className="h-4 w-4 text-amber-400" />
           WebHID Packet Inspector (64B Feature Reports · IF2 0xFFFF:0x02)
+          <span className="font-mono text-[10px] font-normal text-zinc-500">
+            ({entries.length} entries)
+          </span>
         </div>
         <div className="flex items-center gap-2">
+          <Tooltip content="Copy full chronological HID log to clipboard">
+            <button
+              onClick={handleCopy}
+              disabled={entries.length === 0}
+              className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:border-amber-400/60 hover:text-amber-200 disabled:pointer-events-none disabled:opacity-40"
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </Tooltip>
           <Tooltip content="Clear recorded HID packet log">
             <button
               onClick={onClear}
@@ -51,6 +89,7 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
         ) : (
           entries.map((e) => (
             <div key={e.id} className="flex items-baseline gap-2 border-b border-zinc-900/80 py-1">
+              <span className="shrink-0 text-[10px] text-zinc-600">{formatTs(e.ts)}</span>
               <span
                 className={`w-6 shrink-0 font-bold ${
                   e.dir === 'TX'

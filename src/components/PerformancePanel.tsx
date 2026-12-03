@@ -1,12 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Link,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Unlink2,
   Zap,
 } from 'lucide-react';
-import { KEY_BY_IDX, SWITCH_TYPES, mmToUnits, normalizeSwitchTypeId, unitsToMm } from '../data/ukIsoLayout';
+import {
+  KEY_BY_IDX,
+  SWITCH_TYPES,
+  TRAVEL_SHIFT_MULTIPLIERS,
+  TRAVEL_STEP_OPTIONS,
+  formatUnitsMm,
+  mmToUnits,
+  normalizeSwitchTypeId,
+} from '../data/ukIsoLayout';
 import type { KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import type { KeyboardHighlightFeature } from './KeyboardVisual';
@@ -18,31 +28,82 @@ interface PerformancePanelProps {
   selectedKeys: Set<number>;
   keys: Record<number, KeyHallConfig>;
   liveTravel: Record<number, number>;
+  lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   osLayoutMap: Map<string, string>;
   busy: boolean;
+  travelStepUnits: number;
+  travelShiftMultiplier: number;
+  onChangeTravelStepUnits: (units: number) => void;
+  onChangeTravelShiftMultiplier: (mult: number) => void;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
+  onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
 const ACTUATION_PILLS_MM = [0.1, 0.2, 0.3, 0.5, 1.0, 1.5, 2.0];
-const RT_PILLS_MM = [0.1, 0.15, 0.2, 0.3, 0.5];
+const RT_PILLS_MM = [0.005, 0.01, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5];
 
 export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   selectedKeys,
   keys,
   liveTravel,
+  lastTravelEvent,
   osLayoutMap,
   busy,
+  travelStepUnits,
+  travelShiftMultiplier,
+  onChangeTravelStepUnits,
+  onChangeTravelShiftMultiplier,
   onUpdateKeys,
+  onRestoreDefaultBaseKeys,
   onHoverFeature,
 }) => {
   const selectedList = Array.from(selectedKeys);
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
-  const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
+
+  const [liveKeyIdx, setLiveKeyIdx] = useState<number | null>(null);
+  const lastSeenSeqRef = useRef<number>(lastTravelEvent?.seq ?? 0);
+
+  // Follow any newly pressed physical key for live switch visualization
+  useEffect(() => {
+    if (lastTravelEvent !== null && lastTravelEvent.seq !== lastSeenSeqRef.current) {
+      lastSeenSeqRef.current = lastTravelEvent.seq;
+      if (keys[lastTravelEvent.keyIdx]) {
+        setLiveKeyIdx(lastTravelEvent.keyIdx);
+      }
+    }
+  }, [lastTravelEvent, keys]);
+
+  // Snap visualizer back to selected key (or waiting state) when selection changes
+  useEffect(() => {
+    setLiveKeyIdx(null);
+  }, [selectedKeys]);
 
   const [linkRt, setLinkRt] = useState(true);
   const [separateRelease, setSeparateRelease] = useState(false);
+  const [stepMenuOpen, setStepMenuOpen] = useState(false);
+  const stepMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!stepMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (stepMenuRef.current && !stepMenuRef.current.contains(e.target as Node)) {
+        setStepMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStepMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [stepMenuOpen]);
+
+  const formatDeltaMm = (units: number) => `${formatUnitsMm(units)} mm`;
 
   const [draftAct, setDraftAct] = useState<number | null>(null);
   const [draftRel, setDraftRel] = useState<number | null>(null);
@@ -51,6 +112,20 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const [draftTopDz, setDraftTopDz] = useState<number | null>(null);
   const [draftBotDz, setDraftBotDz] = useState<number | null>(null);
 
+  const isDrafting =
+    draftAct !== null ||
+    draftRel !== null ||
+    draftRtPress !== null ||
+    draftRtRel !== null ||
+    draftTopDz !== null ||
+    draftBotDz !== null;
+
+  useEffect(() => {
+    if (isDrafting) {
+      setLiveKeyIdx(null);
+    }
+  }, [isDrafting]);
+
   useEffect(() => {
     setDraftAct(null);
     setDraftRel(null);
@@ -58,6 +133,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
     setDraftRtRel(null);
     setDraftTopDz(null);
     setDraftBotDz(null);
+    setLiveKeyIdx(null);
     if (primaryCfg) {
       setLinkRt(primaryCfg.rtPressUnits === primaryCfg.rtReleaseUnits);
       setSeparateRelease(primaryCfg.actuationUnits !== primaryCfg.releaseUnits);
@@ -69,6 +145,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
     primaryIdx,
     primaryCfg?.actuationUnits,
     primaryCfg?.releaseUnits,
+    primaryCfg?.rtEnabled,
     primaryCfg?.rtPressUnits,
     primaryCfg?.rtReleaseUnits,
     primaryCfg?.topDeadzoneUnits,
@@ -82,14 +159,17 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const shownTopDz = draftTopDz ?? primaryCfg?.topDeadzoneUnits ?? 0;
   const shownBotDz = draftBotDz ?? primaryCfg?.bottomDeadzoneUnits ?? 20;
 
-  const primaryLabel = (() => {
-    if (!primaryDef) return '—';
-    if (primaryDef.domCode && osLayoutMap.has(primaryDef.domCode)) {
-      const ch = osLayoutMap.get(primaryDef.domCode);
+  const getKeyLabel = (idx: number | undefined): string => {
+    const def = idx !== undefined ? KEY_BY_IDX.get(idx) : undefined;
+    if (!def) return '—';
+    if (def.domCode && osLayoutMap.has(def.domCode)) {
+      const ch = osLayoutMap.get(def.domCode);
       if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
     }
-    return primaryDef.label;
-  })();
+    return def.label;
+  };
+
+  const primaryLabel = getKeyLabel(primaryIdx);
 
   const applyPreset = async (preset: 'fps' | 'ultra' | 'typing' | 'reset') => {
     if (selectedList.length === 0) return;
@@ -122,6 +202,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         bottomDeadzoneUnits: mmToUnits(0.1),
       });
     } else {
+      const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
       await onUpdateKeys(selectedList, {
         actuationUnits: mmToUnits(1.6),
         releaseUnits: mmToUnits(1.6),
@@ -133,6 +214,9 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         topDeadzoneUnits: 0,
         bottomDeadzoneUnits: mmToUnits(0.1),
       });
+      if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
+        await onRestoreDefaultBaseKeys(modTapIndices);
+      }
     }
   };
 
@@ -141,32 +225,144 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const rtEnabled = primaryCfg?.rtEnabled ?? false;
   const disabledCardClass = !hasSelection ? 'opacity-50 grayscale-[30%] select-none' : '';
 
+  const activeLiveCfg = liveKeyIdx !== null ? keys[liveKeyIdx] : undefined;
+  const showingUnselectedLive = Boolean(activeLiveCfg) && (liveKeyIdx === null || !selectedKeys.has(liveKeyIdx));
+  const isWaitingForKey = !hasSelection && !activeLiveCfg;
+  const vizKeyIdx = activeLiveCfg ? (liveKeyIdx ?? undefined) : primaryIdx;
+  const vizCfg = vizKeyIdx !== undefined ? keys[vizKeyIdx] : undefined;
+  const vizSwitchMaxMm =
+    SWITCH_TYPES.find((sw) => sw.id === normalizeSwitchTypeId(vizCfg?.switchTypeId ?? 0x18))
+      ?.maxTravelMm ?? 3.4;
+  const useDrafts = hasSelection && !showingUnselectedLive;
+  const vizKeyLabel = showingUnselectedLive
+    ? getKeyLabel(vizKeyIdx)
+    : hasSelection
+      ? selectedList.length === 1
+        ? primaryLabel
+        : liveKeyIdx !== null && selectedKeys.has(liveKeyIdx)
+          ? `${getKeyLabel(liveKeyIdx)} · ${selectedList.length} Keys`
+          : `${selectedList.length} Keys`
+      : 'Press any key';
+
   return (
     <div className="grid gap-3 lg:grid-cols-[268px_1fr]">
       {/* Left: Animated Switch Cross-Section SVG */}
       <SwitchVisualizer
-        keyLabel={!hasSelection ? 'None' : selectedList.length === 1 ? primaryLabel : `${selectedList.length} Keys`}
-        actuationUnits={shownAct}
-        releaseUnits={shownRel}
-        rtEnabled={rtEnabled}
-        rtPressUnits={shownRtPress}
-        rtReleaseUnits={shownRtRel}
-        topDeadzoneUnits={shownTopDz}
-        bottomDeadzoneUnits={shownBotDz}
-        liveTravelUnits={primaryIdx !== undefined ? (liveTravel[primaryIdx] ?? 0) : 0}
-        disabled={!hasSelection}
+        keyId={vizKeyIdx}
+        keyLabel={vizKeyLabel}
+        actuationUnits={useDrafts ? (draftAct ?? vizCfg?.actuationUnits ?? 320) : (vizCfg?.actuationUnits ?? 320)}
+        releaseUnits={
+          useDrafts
+            ? (draftRel ?? vizCfg?.releaseUnits ?? vizCfg?.actuationUnits ?? 320)
+            : (vizCfg?.releaseUnits ?? vizCfg?.actuationUnits ?? 320)
+        }
+        rtEnabled={vizCfg?.rtEnabled ?? false}
+        rtPressUnits={useDrafts ? (draftRtPress ?? vizCfg?.rtPressUnits ?? 30) : (vizCfg?.rtPressUnits ?? 30)}
+        rtReleaseUnits={useDrafts ? (draftRtRel ?? vizCfg?.rtReleaseUnits ?? 30) : (vizCfg?.rtReleaseUnits ?? 30)}
+        topDeadzoneUnits={useDrafts ? (draftTopDz ?? vizCfg?.topDeadzoneUnits ?? 0) : (vizCfg?.topDeadzoneUnits ?? 0)}
+        bottomDeadzoneUnits={
+          useDrafts ? (draftBotDz ?? vizCfg?.bottomDeadzoneUnits ?? 20) : (vizCfg?.bottomDeadzoneUnits ?? 20)
+        }
+        liveTravelUnits={vizKeyIdx !== undefined ? (liveTravel[vizKeyIdx] ?? 0) : 0}
+        maxTravelMm={vizSwitchMaxMm}
+        autoDetected={showingUnselectedLive}
+        waitingForKey={isWaitingForKey}
       />
 
       {/* Right: Clean Flagship Tuning Controls */}
       <div className="space-y-3">
         {/* Preset Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017] px-4 py-2.5">
-          <div className={`text-xs font-semibold ${hasSelection ? 'text-zinc-200' : 'text-zinc-500'}`}>
-            {!hasSelection
-              ? 'Select a key above to configure'
-              : selectedList.length === 1
-                ? `Tuning ${primaryLabel}`
-                : `Batch Tuning ${selectedList.length} Selected Keys`}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className={`text-xs font-semibold ${hasSelection ? 'text-zinc-200' : 'text-zinc-500'}`}>
+              {!hasSelection
+                ? 'Select a key above to configure'
+                : selectedList.length === 1
+                  ? `Tuning ${primaryLabel}`
+                  : `Batch Tuning ${selectedList.length} Selected Keys`}
+            </div>
+            {/* Compact Step Size & Shift Multiplier Popover */}
+            <div ref={stepMenuRef} className="relative">
+              <Tooltip content="Configure -/+ click step size and Shift-click multiplier">
+                <button
+                  type="button"
+                  onClick={() => setStepMenuOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10.5px] transition ${
+                    stepMenuOpen
+                      ? 'border-amber-400/70 bg-amber-500/15 text-amber-200'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3 w-3 text-amber-400/80" />
+                  <span>{formatUnitsMm(travelStepUnits)}</span>
+                  <span className="text-zinc-600">·</span>
+                  <span>⇧×{travelShiftMultiplier}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform duration-150 ${
+                      stepMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </Tooltip>
+              {stepMenuOpen && (
+                <div className="animate-menu-in absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-zinc-700/90 bg-[#0b0e15]/98 p-3 shadow-2xl shadow-black/85 backdrop-blur-md">
+                  <div className="mb-2.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[10.5px]">
+                      <span className="font-semibold text-zinc-200">Click Step Size</span>
+                      <span className="font-mono text-amber-300">
+                        {formatUnitsMm(travelStepUnits)} mm
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {TRAVEL_STEP_OPTIONS.map((u) => {
+                        const active = travelStepUnits === u;
+                        return (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() => onChangeTravelStepUnits(u)}
+                            className={`rounded-md border py-1 font-mono text-[10px] font-semibold transition ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                            }`}
+                          >
+                            {formatUnitsMm(u)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-[10.5px]">
+                      <span className="font-semibold text-zinc-200">Shift Multiplier</span>
+                      <span className="font-mono text-sky-300">
+                        {formatUnitsMm(travelStepUnits * travelShiftMultiplier)} mm
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {TRAVEL_SHIFT_MULTIPLIERS.map((m) => {
+                        const active = travelShiftMultiplier === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => onChangeTravelShiftMultiplier(m)}
+                            className={`rounded-md border py-1 font-mono text-[10px] font-semibold transition ${
+                              active
+                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                            }`}
+                          >
+                            ×{m}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <Tooltip content="Actuation 0.30 mm · Rapid Trigger 0.15 mm · 0.10 mm bottom deadzone — balanced for competitive FPS">
@@ -230,8 +426,9 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <div className="font-mono text-base font-bold text-amber-400">
-                  {unitsToMm(shownAct).toFixed(2)} <span className="text-[11px] font-normal text-zinc-500">mm</span>
+                <div className="font-mono text-base font-bold tabular-nums text-amber-400">
+                  {formatUnitsMm(shownAct, true)}{' '}
+                  <span className="text-[11px] font-normal text-zinc-500">mm</span>
                 </div>
                 <Tooltip
                   content={
@@ -266,12 +463,18 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
 
             <CommitSlider
               min={20}
-              max={700}
-              step={10}
+              max={660}
+              step={1}
+              stepperStep={travelStepUnits}
+              shiftMultiplier={travelShiftMultiplier}
+              formatDelta={formatDeltaMm}
               showSteppers
               disabled={controlsDisabled}
               value={primaryCfg?.actuationUnits ?? 320}
-              onDraftChange={setDraftAct}
+              onDraftChange={(v) => {
+                setDraftAct(v);
+                if (!separateRelease) setDraftRel(v);
+              }}
               onCommit={(v) =>
                 onUpdateKeys(
                   selectedList,
@@ -284,7 +487,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             <div className="mt-3 flex flex-wrap gap-1">
               {ACTUATION_PILLS_MM.map((mm) => {
                 const u = mmToUnits(mm);
-                const active = hasSelection && Math.abs(shownAct - u) < 5;
+                const active = hasSelection && shownAct === u;
                 return (
                   <button
                     key={mm}
@@ -313,14 +516,17 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <div className="mt-3 border-t border-zinc-800/80 pt-3">
                 <div className="mb-1.5 flex items-center justify-between text-xs">
                   <span className="text-zinc-300">Release Point (↑)</span>
-                  <span className="font-mono font-semibold text-emerald-300">
-                    {unitsToMm(shownRel).toFixed(2)} mm
+                  <span className="font-mono font-semibold tabular-nums text-emerald-300">
+                    {formatUnitsMm(shownRel, true)} mm
                   </span>
                 </div>
                 <CommitSlider
                   min={20}
-                  max={700}
-                  step={10}
+                  max={660}
+                  step={1}
+                  stepperStep={travelStepUnits}
+                  shiftMultiplier={travelShiftMultiplier}
+                  formatDelta={formatDeltaMm}
                   accent="emerald"
                   showSteppers
                   disabled={controlsDisabled}
@@ -369,8 +575,8 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                     {linkRt ? 'Press & Release Sensitivity' : 'Press Sensitivity (↓)'}
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-sky-300">
-                      {unitsToMm(shownRtPress).toFixed(2)} mm
+                    <span className="font-mono font-semibold tabular-nums text-sky-300">
+                      {formatUnitsMm(shownRtPress, true)} mm
                     </span>
                     <Tooltip content={linkRt ? 'Unlink Press & Release sensitivity' : 'Link Press & Release sensitivity'}>
                       <button
@@ -395,9 +601,12 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   </div>
                 </div>
                 <CommitSlider
-                  min={10}
-                  max={400}
-                  step={10}
+                  min={1}
+                  max={500}
+                  step={1}
+                  stepperStep={travelStepUnits}
+                  shiftMultiplier={travelShiftMultiplier}
+                  formatDelta={formatDeltaMm}
                   accent="sky"
                   showSteppers
                   disabled={controlsDisabled || !rtEnabled}
@@ -419,14 +628,17 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 <div>
                   <div className="mb-1.5 flex items-center justify-between text-xs">
                     <span className="text-zinc-300">Release Sensitivity (↑)</span>
-                    <span className="font-mono font-semibold text-violet-300">
-                      {unitsToMm(shownRtRel).toFixed(2)} mm
+                    <span className="font-mono font-semibold tabular-nums text-violet-300">
+                      {formatUnitsMm(shownRtRel, true)} mm
                     </span>
                   </div>
                   <CommitSlider
-                    min={10}
-                    max={400}
-                    step={10}
+                    min={1}
+                    max={500}
+                    step={1}
+                    stepperStep={travelStepUnits}
+                    shiftMultiplier={travelShiftMultiplier}
+                    formatDelta={formatDeltaMm}
                     accent="violet"
                     showSteppers
                     disabled={controlsDisabled || !rtEnabled}
@@ -441,7 +653,8 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <div className="flex flex-wrap gap-1">
                 {RT_PILLS_MM.map((mm) => {
                   const u = mmToUnits(mm);
-                  const active = hasSelection && rtEnabled && Math.abs(shownRtPress - u) < 5;
+                  const active =
+                    hasSelection && rtEnabled && shownRtPress === u && shownRtRel === u;
                   return (
                     <button
                       key={mm}
@@ -456,7 +669,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                           : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-sky-500/60 hover:text-zinc-200'
                       }`}
                     >
-                      {mm.toFixed(2)}
+                      {mm < 0.01 ? mm.toFixed(3) : mm.toFixed(2)}
                     </button>
                   );
                 })}
@@ -474,8 +687,8 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   Top Deadzone
                 </span>
               </Tooltip>
-              <span className="font-mono font-semibold text-emerald-300">
-                {unitsToMm(shownTopDz).toFixed(2)} mm
+              <span className="font-mono font-semibold tabular-nums text-emerald-300">
+                {formatUnitsMm(shownTopDz)} mm
               </span>
             </div>
             <CommitSlider
@@ -498,8 +711,8 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   Bottom Deadzone
                 </span>
               </Tooltip>
-              <span className="font-mono font-semibold text-emerald-300">
-                {unitsToMm(shownBotDz).toFixed(2)} mm
+              <span className="font-mono font-semibold tabular-nums text-emerald-300">
+                {formatUnitsMm(shownBotDz)} mm
               </span>
             </div>
             <CommitSlider

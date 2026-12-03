@@ -5,13 +5,13 @@ export type KeymapLayerId = 'base' | 'fn1' | 'fn2';
 
 export interface KeyHallConfig {
   keyIdx: number;
-  /** Actuation point in internal units (20..700 -> 0.10..3.50 mm) */
+  /** Actuation point in internal units (20..660 -> 0.100..3.300 mm, step 0.005 mm) */
   actuationUnits: number;
-  /** Release point in internal units (20..700 -> 0.10..3.50 mm) */
+  /** Release point in internal units (20..660 -> 0.100..3.300 mm, step 0.005 mm) */
   releaseUnits: number;
-  /** Rapid Trigger press sensitivity in units (2..700 -> 0.01..3.50 mm) */
+  /** Rapid Trigger press sensitivity in units (1..500 -> 0.005..2.500 mm, step 0.005 mm) */
   rtPressUnits: number;
-  /** Rapid Trigger release sensitivity in units (2..700 -> 0.01..3.50 mm) */
+  /** Rapid Trigger release sensitivity in units (1..500 -> 0.005..2.500 mm, step 0.005 mm) */
   rtReleaseUnits: number;
   /** Rapid Trigger enabled (bit 7 of mode byte) */
   rtEnabled: boolean;
@@ -166,6 +166,9 @@ export interface KeyboardTransport {
     keyIndices: number[],
     patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>,
     currentKeys: Record<number, KeyHallConfig>
+  ): Promise<void>;
+  writeKeyHallBatch(
+    entries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[]
   ): Promise<void>;
 
   // Multi-layer keymap (Base via CMD 0x8A/0x0A; Fn Layer 1 & Fn Layer 2 via CMD 0x90/0x10)

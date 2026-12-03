@@ -71,7 +71,7 @@ export class MockAkkoTransport implements KeyboardTransport {
         dksPoint2Units: 600,
         dksActions: [0, 0, 0, 0],
         modTapDelay: 40,
-        switchTypeId: 0x3f,
+        switchTypeId: 0x18,
       };
       baseMap[k.keyIdx] = k.defaultCode;
       fn1Map[k.keyIdx] = DEFAULT_WIN_FN_LAYER[k.keyIdx] ?? 0;
@@ -231,14 +231,27 @@ export class MockAkkoTransport implements KeyboardTransport {
   async writeKeyHallConfig(
     keyIndices: number[],
     patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>,
-    _currentKeys: Record<number, KeyHallConfig>
+    currentKeys: Record<number, KeyHallConfig>
   ): Promise<void> {
-    for (const idx of keyIndices) {
-      if (this.state.keys[idx]) {
-        this.state.keys[idx] = { ...this.state.keys[idx], ...patch };
+    const entries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[] = [];
+    for (const keyIdx of keyIndices) {
+      const base = currentKeys[keyIdx] ?? this.state.keys[keyIdx];
+      if (!base) continue;
+      entries.push({ keyIdx, base, next: { ...base, ...patch } });
+    }
+    await this.writeKeyHallBatch(entries);
+  }
+
+  async writeKeyHallBatch(
+    entries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[]
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    for (const { keyIdx, next } of entries) {
+      if (this.state.keys[keyIdx]) {
+        this.state.keys[keyIdx] = { ...next };
       }
     }
-    this.log('TX', 0x65, [0, 0, keyIndices[0] ?? 0, 1], `Updated ${keyIndices.length} key(s)`);
+    this.log('TX', 0x65, [0, 0, entries[0]?.keyIdx ?? 0, 1], `Updated ${entries.length} key(s)`);
   }
 
   async readKeymapLayer(
