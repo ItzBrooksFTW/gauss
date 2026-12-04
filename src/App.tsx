@@ -50,9 +50,12 @@ import { MacroPanel } from './components/MacroPanel';
 import { PerformancePanel } from './components/PerformancePanel';
 import { ProtocolDrawer } from './components/ProtocolDrawer';
 import { SettingsPanel } from './components/SettingsPanel';
+import { SlidingPill } from './components/SlidingPill';
 import { Tooltip } from './components/Tooltip';
 import { PlatformNoticeCard } from './components/PlatformNoticeCard';
 import { UnsupportedPlatformScreen } from './components/UnsupportedPlatformScreen';
+import { useAnimatedPresence } from './hooks/useAnimatedPresence';
+import { useSlidingIndicator } from './hooks/useSlidingIndicator';
 import {
   KEY_BY_IDX,
   KNOB_BY_IDX,
@@ -221,6 +224,12 @@ function GaussApp() {
     currentCode: number;
     nextCode: number;
   } | null>(null);
+  const lastRemapConfirmRef = useRef(pendingRemapConfirm);
+  if (pendingRemapConfirm) lastRemapConfirmRef.current = pendingRemapConfirm;
+  const remapConfirmPresence = useAnimatedPresence(Boolean(pendingRemapConfirm), 140);
+  const profilePill = useSlidingIndicator(snapshot?.settings.profile ?? null);
+  const navPill = useSlidingIndicator(activeTab);
+  const pollingPill = useSlidingIndicator(snapshot?.settings.pollingRateCode ?? null);
   const [minimizeToTray, setMinimizeToTrayState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('gauss-minimize-to-tray');
@@ -2767,29 +2776,52 @@ function GaussApp() {
               <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 Onboard Profile
               </div>
-              <div className="grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
-                {[0, 1, 2, 3].map((p) => (
-                  <Tooltip
-                    key={p}
-                    content={`Switch to Onboard Profile ${p + 1} (stores independent actuation, keymap, macros & RGB)`}
-                  >
-                    <button
-                      disabled={busy}
-                      onClick={() => handleSwitchProfile(p)}
-                      className={`w-full rounded-lg py-1.5 font-mono text-xs font-bold transition duration-150 active:scale-95 ${snapshot.settings.profile === p
-                          ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/25'
-                          : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-                        }`}
+              <div
+                ref={profilePill.containerRef}
+                className="relative grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+              >
+                <SlidingPill
+                  rect={profilePill.rect}
+                  className="rounded-lg bg-amber-500 shadow shadow-amber-500/25"
+                />
+                {[0, 1, 2, 3].map((p) => {
+                  const active = snapshot.settings.profile === p;
+                  return (
+                    <Tooltip
+                      key={p}
+                      content={`Switch to Onboard Profile ${p + 1} (stores independent actuation, keymap, macros & RGB)`}
                     >
-                      P{p + 1}
-                    </button>
-                  </Tooltip>
-                ))}
+                      <button
+                        disabled={busy}
+                        data-sliding-active={active ? 'true' : undefined}
+                        onClick={() => handleSwitchProfile(p)}
+                        className={`relative z-10 w-full rounded-lg py-1.5 font-mono text-xs font-bold transition-colors duration-150 active:scale-95 ${
+                          active
+                            ? 'text-zinc-950'
+                            : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
+                        }`}
+                      >
+                        P{p + 1}
+                      </button>
+                    </Tooltip>
+                  );
+                })}
               </div>
             </div>
 
             {/* Nav Links */}
-            <nav className="grid grid-cols-2 gap-1 sm:grid-cols-3 lg:grid-cols-1">
+            <nav
+              ref={navPill.containerRef as React.RefObject<HTMLElement>}
+              className="relative grid grid-cols-2 gap-1 sm:grid-cols-3 lg:grid-cols-1"
+            >
+              <SlidingPill
+                rect={navPill.rect}
+                className={
+                  navItems.find((n) => n.id === activeTab)?.requiresNative && !hasNative
+                    ? 'rounded-xl border border-zinc-700/80 bg-zinc-900/90 shadow-[inset_2px_0_0_0_rgba(113,113,122,0.85)]'
+                    : 'rounded-xl border border-amber-500/35 bg-amber-500/15 shadow-[inset_2px_0_0_0_rgba(245,158,11,0.85)]'
+                }
+              />
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -2807,14 +2839,15 @@ function GaussApp() {
                     }
                   >
                     <button
+                      data-sliding-active={active ? 'true' : undefined}
                       onClick={() => setActiveTab(item.id)}
-                      className={`group flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${active
+                      className={`group relative z-10 flex w-full items-center justify-between gap-2 rounded-xl border border-transparent px-3 py-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98] ${active
                           ? locked
-                            ? 'border border-zinc-700/80 bg-zinc-900/90 text-zinc-300 shadow-[inset_2px_0_0_0_rgba(113,113,122,0.85)]'
-                            : 'border border-amber-500/35 bg-amber-500/15 text-amber-200 shadow-[inset_2px_0_0_0_rgba(245,158,11,0.85)]'
+                            ? 'text-zinc-300'
+                            : 'text-amber-200'
                           : locked
-                            ? 'border border-transparent text-zinc-500 opacity-70 hover:bg-zinc-900/60 hover:text-zinc-300 hover:opacity-95'
-                            : 'border border-transparent text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/80 hover:text-zinc-100'
+                            ? 'text-zinc-500 opacity-70 hover:bg-zinc-900/60 hover:text-zinc-300 hover:opacity-95'
+                            : 'text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/70 hover:text-zinc-100'
                         }`}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
@@ -2871,7 +2904,7 @@ function GaussApp() {
                 <button
                   disabled={busy || keyWriteToast !== null}
                   onClick={handleRefresh}
-                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 transition hover:border-amber-400 hover:text-amber-300 disabled:pointer-events-none disabled:opacity-40"
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 transition hover:border-amber-400 hover:bg-zinc-900 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
                 </button>
@@ -2879,9 +2912,9 @@ function GaussApp() {
               <Tooltip content="Toggle WebHID Hex Packet Log">
                 <button
                   onClick={() => setLogOpen((o) => !o)}
-                  className={`flex w-full items-center justify-center rounded-lg border py-2 text-xs ${logOpen
+                  className={`flex w-full items-center justify-center rounded-lg border py-2 text-xs transition active:scale-95 ${logOpen
                       ? 'border-amber-400 bg-amber-500/15 text-amber-300'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-200'
                     }`}
                 >
                   <Terminal className="h-3.5 w-3.5" />
@@ -2891,7 +2924,7 @@ function GaussApp() {
                 <button
                   disabled={busy}
                   onClick={handleDisconnect}
-                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 hover:border-red-500/60 hover:text-red-300"
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 transition hover:border-red-500/60 hover:bg-red-500/10 hover:text-red-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
                 >
                   <Plug className="h-3.5 w-3.5" />
                 </button>
@@ -2908,21 +2941,33 @@ function GaussApp() {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017]/90 px-4 py-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-zinc-300">Polling:</span>
-                <div className="flex items-center gap-1">
-                  {POLLING_RATES.slice(0, 4).map((p) => (
-                    <Tooltip key={p.code} content={`Set USB polling rate to ${p.label} (${p.ms} interval)`}>
-                      <button
-                        disabled={busy}
-                        onClick={() => handleUpdatePollingRate(p.code)}
-                        className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold transition ${snapshot.settings.pollingRateCode === p.code
-                            ? 'bg-sky-400 text-zinc-950'
-                            : 'border border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                <div
+                  ref={pollingPill.containerRef}
+                  className="relative flex items-center gap-1 rounded-lg border border-zinc-800/90 bg-zinc-950 p-0.5"
+                >
+                  <SlidingPill
+                    rect={pollingPill.rect}
+                    className="rounded-md bg-sky-400 shadow shadow-sky-500/25"
+                  />
+                  {POLLING_RATES.slice(0, 4).map((p) => {
+                    const active = snapshot.settings.pollingRateCode === p.code;
+                    return (
+                      <Tooltip key={p.code} content={`Set USB polling rate to ${p.label} (${p.ms} interval)`}>
+                        <button
+                          disabled={busy}
+                          data-sliding-active={active ? 'true' : undefined}
+                          onClick={() => handleUpdatePollingRate(p.code)}
+                          className={`relative z-10 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold transition-colors duration-150 active:scale-95 ${
+                            active
+                              ? 'text-zinc-950'
+                              : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
                           }`}
-                      >
-                        {p.short}
-                      </button>
-                    </Tooltip>
-                  ))}
+                        >
+                          {p.short}
+                        </button>
+                      </Tooltip>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2993,7 +3038,7 @@ function GaussApp() {
                   <Tooltip content="Virtual Xbox 360 analog gamepad is active — click to configure">
                     <button
                       onClick={() => setActiveTab('gamepad')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400"
+                      className="animate-badge-in inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400 hover:bg-emerald-500/20 active:scale-95"
                     >
                       <Gamepad2 className="h-3 w-3" />
                       Gamepad ON
@@ -3002,7 +3047,7 @@ function GaussApp() {
                 )}
                 {busy && (
                   <span
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300"
+                    className="animate-badge-in inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300"
                     role="status"
                     aria-live="polite"
                   >
@@ -3019,7 +3064,7 @@ function GaussApp() {
                         activeFnLayer: snapshot.settings.activeFnLayer === 0 ? 1 : 0,
                       })
                     }
-                    className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-sky-400"
+                    className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20 active:scale-95"
                   >
                     Fn {snapshot.settings.activeFnLayer + 1}
                   </button>
@@ -3027,9 +3072,9 @@ function GaussApp() {
                 <Tooltip content="RT Stabilizer Filter & Falsetouch Guard — click to adjust in Keyboard Settings">
                   <button
                     onClick={() => setActiveTab('settings')}
-                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
-                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition active:scale-95 ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/20'
+                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400 hover:bg-amber-500/20'
                       }`}
                   >
                     Floor: {effectiveFloorMm.toFixed(2)}mm
@@ -3039,9 +3084,9 @@ function GaussApp() {
                 <Tooltip content="Current onboard RGB lighting mode — click to configure Lighting">
                   <button
                     onClick={() => setActiveTab('lighting')}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${snapshot.rgb.mode === 0
-                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                        : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${snapshot.rgb.mode === 0
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/20'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500 hover:bg-zinc-800/80 hover:text-zinc-100'
                       }`}
                   >
                     RGB: {RGB_EFFECTS.find((e) => e.id === snapshot.rgb.mode)?.name ?? 'Custom'}
@@ -3052,7 +3097,7 @@ function GaussApp() {
 
             {/* Error Alert */}
             {error && (
-              <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+              <div className="animate-panel-in rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
                 <strong>Error:</strong> {error}
               </div>
             )}
@@ -3183,6 +3228,7 @@ function GaussApp() {
                   chimeEnabled={gamepadChimeEnabled}
                   selectedKeyIdx={Array.from(selectedKeys).find((k) => k < 90) ?? null}
                   baseKeymap={snapshot.keymaps.base ?? {}}
+                  keys={snapshot.keys}
                   osLayoutMap={osLayout.layoutMap}
                   liveTravel={liveTravel}
                   isSimulator={transportRef.current?.isSimulator ?? false}
@@ -3330,35 +3376,39 @@ function GaussApp() {
       </div>
 
       {/* Confirmation Modal for Unassigning / Reassigning Keyboard Functions */}
-      {pendingRemapConfirm && (() => {
-        const kd = KEY_BY_IDX.get(pendingRemapConfirm.keyIdx);
-        const knob = KNOB_BY_IDX.get(pendingRemapConfirm.keyIdx);
+      {remapConfirmPresence.mounted && lastRemapConfirmRef.current && (() => {
+        const confirmData = lastRemapConfirmRef.current;
+        const kd = KEY_BY_IDX.get(confirmData.keyIdx);
+        const knob = KNOB_BY_IDX.get(confirmData.keyIdx);
         const keyName = kd
           ? formatAkkoKeycode(kd.defaultCode, osLayout.layoutMap)
           : knob
             ? knob.label
-            : `Key ${pendingRemapConfirm.keyIdx}`;
+            : `Key ${confirmData.keyIdx}`;
         const layerLabel =
-          pendingRemapConfirm.layer === 'base'
+          confirmData.layer === 'base'
             ? 'Base'
-            : pendingRemapConfirm.layer === 'fn1'
+            : confirmData.layer === 'fn1'
               ? 'Fn Layer 1'
               : 'Fn Layer 2';
-        const currentMeta = getKeycodeVisual(pendingRemapConfirm.currentCode, osLayout.layoutMap);
-        const nextMeta = getKeycodeVisual(pendingRemapConfirm.nextCode, osLayout.layoutMap);
-        const isUnassign = pendingRemapConfirm.nextCode === 0;
-        const confirmData = pendingRemapConfirm;
+        const currentMeta = getKeycodeVisual(confirmData.currentCode, osLayout.layoutMap);
+        const nextMeta = getKeycodeVisual(confirmData.nextCode, osLayout.layoutMap);
+        const isUnassign = confirmData.nextCode === 0;
 
         return (
           <div
-            className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            className={`${
+              remapConfirmPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            } fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm`}
             onClick={() => setPendingRemapConfirm(null)}
           >
             <div
               role="dialog"
               aria-modal="true"
               aria-labelledby="remap-confirm-title"
-              className="animate-modal-in w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#0d1017] p-5 shadow-2xl shadow-black/80"
+              className={`${
+                remapConfirmPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+              } w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#0d1017] p-5 shadow-2xl shadow-black/80`}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="mb-3 flex items-start gap-3">

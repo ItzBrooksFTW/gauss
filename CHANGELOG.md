@@ -5,6 +5,10 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 ## [Unreleased]
 
 ### Added
+- Cohesive UI motion & micro-interaction pass (zero idle CPU, GPU-composited, full `Reduce Motion` / `prefers-reduced-motion` support):
+  - **Sliding pill indicators** (`useSlidingIndicator` + `SlidingPill`) across the left navigation rail, Onboard Profile switcher (`P1–P4` in app & Desktop tray), Polling Rate bars, Quick Actuation/RT mm presets, Step Size/Shift Multiplier grids, Advanced Keys sub-tabs & key picker categories, Keymap & Macro layer switchers, Lighting effect directions & remap groups, Gamepad Snappy Joystick mode, Macro delay mode, Keyboard Settings (Polling, RT Stabilizer, OS Mode), and App Settings Close Action
+  - **Animated toggle switches** (`StudioSwitch`) with sliding thumb and accent glow replacing static `ON`/`OFF` pills across Performance (Rapid Trigger), Keyboard Settings, App Settings, Gamepad Mode, and the Desktop tray popup
+  - **Smooth enter & exit transitions** for modals (Remap Confirmation, Key Picker, Calibration Wizard + step transitions), the WebHID Packet Inspector drawer, OSD Toast, Tray Menu, and conditional banners/cards, plus consistent hover highlights, tactile `active:scale` press feedback, and keyboard `focus-visible` rings
 - Built-in Windows in-app self-updater (`winhttp.dll` + CNG `bcrypt.dll` SHA-256 & PE signature verification, atomic swap with rollback, and `--wait-pid` restart handoff) so users no longer need to re-download `Gauss-Setup.exe`:
   - **Gauss Desktop**: 1-click **Update Now** with live download progress and automatic restart in the header badge, landing banner, App Settings, About, and Desktop tray menu (updates `gauss.exe` independently)
   - **Gauss Helper**: Native **Update Available** card with inline progress bar and OSD toast inside the Helper system tray popup (updates `gauss-helper.exe` independently)
@@ -16,6 +20,7 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - V509 RGB animator, directional lighting, custom tooltips, and UI polish (`2f43d3f`)
 - Platform support detection and notice/unsupported-platform UI (`src/utils/platformSupport.ts`, `src/components/PlatformNoticeCard.tsx`, `src/components/UnsupportedPlatformScreen.tsx`)
 - Inline click step size (`0.005`–`0.10 mm`) and Shift-click multiplier (`×2`–`×20`) selector in the Performance tab preset bar, persisted locally
+- Added **Reset to Default** button (with confirmation dialog) in the Analog Gamepad Mode header to restore default bindings, deadzone, travel, button threshold, curve, and stick behavior
 
 ### Changed
 - Redesigned the RGB color picker (`StudioColorPicker`) to match the app's dark anodized studio theme with a 2D saturation/brightness pad, hue slider, Hex and R/G/B inputs, and quick swatches across both Global RGB and Per-Key Painter
@@ -33,3 +38,4 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - Fixed `-` / `+` stepper buttons losing their outline or sticking in a pressed state when Shift-clicking
 - Fixed Live Telemetry oscilloscope, Travel Depth readout, and keycap travel bars displaying up to `3.60 mm` on `3.40 mm` Akko Astrolink switches by scaling and clamping live travel UI to each switch profile's `maxTravelMm` (with raw firmware reading shown in a tooltip when exceeded)
 - Fixed Chrome Local Network Access warnings racking up in DevTools by feature-detecting and passing `targetAddressSpace: 'loopback'` on Helper fetches, checking Chrome's `loopback-network` permission state (skipping unsolicited probes on load/focus when disconnected), skipping Helper probes on non-Windows browsers, removing the 4.5-second background polling loop, and adding a 12-second timeout with backoff when waiting for `gauss-helper://start`
+- Fixed Analog Gamepad **Full 100% Travel** slider max to match the configured switch profile's `maxTravelMm` (`3.40 mm` / `3.50 mm`) instead of a hardcoded `3.55 mm`, and updated all Gamepad slider value labels (`Analog Deadzone`, `Full 100% Travel`, `Digital Button Threshold`) to update live while dragging

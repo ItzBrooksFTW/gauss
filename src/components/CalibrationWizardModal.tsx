@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
 import { getBoardKeys, type PhysicalLayout } from '../data/ukIsoLayout';
 import { Tooltip } from './Tooltip';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 interface CalibrationWizardModalProps {
   open: boolean;
@@ -230,7 +231,9 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
     setLastActiveKey({ idx: keyIdx, delta: 640 });
   };
 
-  if (!open) return null;
+  const { mounted, exiting } = useAnimatedPresence(open, 140);
+
+  if (!mounted) return null;
 
   const getKeyLabel = (k: (typeof boardKeys)[number]): string => {
     if (k.domCode && osLayoutMap.has(k.domCode)) {
@@ -247,8 +250,16 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   const boardH = 6.25 * UNIT_PX;
 
   return createPortal(
-    <div className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="animate-modal-in w-full max-w-[920px] rounded-2xl border border-zinc-700/80 bg-[#0b0e15] p-6 shadow-2xl shadow-black/80">
+    <div
+      className={`${
+        exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+      } fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm`}
+    >
+      <div
+        className={`${
+          exiting ? 'animate-modal-out' : 'animate-modal-in'
+        } w-full max-w-[920px] rounded-2xl border border-zinc-700/80 bg-[#0b0e15] p-6 shadow-2xl shadow-black/80`}
+      >
         {/* Header */}
         <div className="mb-4 flex items-center justify-between border-b border-zinc-800 pb-3.5">
           <div className="flex items-center gap-2.5">
@@ -266,7 +277,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
             <button
               type="button"
               onClick={handleCancel}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100"
+              className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
             >
               <X className="h-4 w-4" />
             </button>
@@ -290,7 +301,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
             return (
               <div
                 key={s.id}
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2 font-medium ${
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 font-medium transition-colors duration-200 ${
                   passed
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                     : active
@@ -315,7 +326,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
 
         {/* STEP 0: Intro */}
         {step === 'intro' && (
-          <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950/70 p-6 text-center">
+          <div className="animate-step-in space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950/70 p-6 text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/35 bg-amber-500/10">
               <Hand className="h-6 w-6 text-amber-400" />
             </div>
@@ -331,14 +342,14 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               <button
                 type="button"
                 onClick={handleCancel}
-                className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-500"
+                className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 active:scale-95"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleStartWizard}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
               >
                 <Sparkles className="h-3.5 w-3.5" /> Start Calibration
               </button>

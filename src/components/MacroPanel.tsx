@@ -41,8 +41,10 @@ import type {
   MacroRepeatMode,
   MacroSlot,
 } from '../protocol/types';
+import { SlidingPill } from './SlidingPill';
 import { StudioNumberInput } from './StudioNumberInput';
 import { StudioSelect } from './StudioSelect';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
 const MACRO_NAMES_STORAGE_KEY = 'mod007-macro-names';
 
@@ -149,6 +151,8 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   const [useFixedDelay, setUseFixedDelay] = useState<boolean>(false);
   const [fixedDelayMs, setFixedDelayMs] = useState<number>(15);
   const lastRecordTimeRef = useRef<number | null>(null);
+  const delayModePill = useSlidingIndicator(useFixedDelay);
+  const assignLayerPill = useSlidingIndicator(activeLayer);
 
   // Quick-insert tools
   const [keyPickerOpen, setKeyPickerOpen] = useState<boolean>(false);
@@ -702,24 +706,29 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
 
             {/* Recording Delay Strategy */}
             <div className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/90 px-2 py-1 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setUseFixedDelay(false)}
-                className={`rounded-md px-2 py-0.5 font-medium transition ${
-                  !useFixedDelay ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                Real Delay
-              </button>
-              <button
-                type="button"
-                onClick={() => setUseFixedDelay(true)}
-                className={`rounded-md px-2 py-0.5 font-medium transition ${
-                  useFixedDelay ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                Fixed
-              </button>
+              <div ref={delayModePill.containerRef} className="relative flex items-center gap-0.5">
+                <SlidingPill rect={delayModePill.rect} className="rounded-md bg-zinc-800" />
+                <button
+                  type="button"
+                  data-sliding-active={!useFixedDelay ? 'true' : undefined}
+                  onClick={() => setUseFixedDelay(false)}
+                  className={`relative z-10 rounded-md px-2 py-0.5 font-medium transition-colors active:scale-95 ${
+                    !useFixedDelay ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  Real Delay
+                </button>
+                <button
+                  type="button"
+                  data-sliding-active={useFixedDelay ? 'true' : undefined}
+                  onClick={() => setUseFixedDelay(true)}
+                  className={`relative z-10 rounded-md px-2 py-0.5 font-medium transition-colors active:scale-95 ${
+                    useFixedDelay ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  Fixed
+                </button>
+              </div>
               <StudioNumberInput
                 compact
                 min={1}
@@ -941,7 +950,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                           type="button"
                           disabled={idx === 0}
                           onClick={() => moveEvent(idx, -1)}
-                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
+                          className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200 active:scale-90 disabled:opacity-25"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                         </button>
@@ -951,7 +960,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                           type="button"
                           disabled={idx === draftEvents.length - 1}
                           onClick={() => moveEvent(idx, 1)}
-                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
+                          className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200 active:scale-90 disabled:opacity-25"
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
                         </button>
@@ -960,7 +969,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => duplicateEvent(idx)}
-                          className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                          className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200 active:scale-90"
                         >
                           <Copy className="h-3 w-3" />
                         </button>
@@ -969,7 +978,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => deleteEvent(ev.id)}
-                          className="rounded p-1 text-zinc-500 hover:bg-red-500/20 hover:text-red-300"
+                          className="rounded p-1 text-zinc-500 transition hover:bg-red-500/20 hover:text-red-300 active:scale-90"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -997,28 +1006,37 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
             </div>
 
             {/* Layer Switcher (Fixed, matches Remapper) */}
-            <div className="flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+            <div
+              ref={assignLayerPill.containerRef}
+              className="relative flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+            >
+              <SlidingPill
+                rect={assignLayerPill.rect}
+                className="rounded-lg bg-amber-500 shadow shadow-amber-500/20"
+              />
               {(
                 [
                   { id: 'base', label: 'Base' },
                   { id: 'fn1', label: 'Fn Layer 1' },
                   { id: 'fn2', label: 'Fn Layer 2' },
                 ] as const
-              ).map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void onSelectLayer(l.id)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                    activeLayer === l.id
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-                  }`}
-                >
-                  {l.label}
-                </button>
-              ))}
+              ).map((l) => {
+                const active = activeLayer === l.id;
+                return (
+                  <button
+                    key={l.id}
+                    type="button"
+                    data-sliding-active={active ? 'true' : undefined}
+                    disabled={busy}
+                    onClick={() => void onSelectLayer(l.id)}
+                    className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-95 ${
+                      active ? 'text-zinc-950' : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
+                    }`}
+                  >
+                    {l.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

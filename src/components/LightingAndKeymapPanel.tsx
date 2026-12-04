@@ -17,9 +17,11 @@ import {
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
+import { SlidingPill } from './SlidingPill';
 import { StudioColorPicker } from './StudioColorPicker';
 import { StudioSelect } from './StudioSelect';
 import { Tooltip } from './Tooltip';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
 interface LightingPanelProps {
   rgb: RgbSettings;
@@ -85,6 +87,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const [draftBr, setDraftBr] = useState(rgb.brightness);
   const [draftSpd, setDraftSpd] = useState(() => uiSpeedFromHw(rgb.speed));
   const lastBrightnessRef = useRef(rgb.brightness > 0 ? rgb.brightness : 3);
+  const dirPill = useSlidingIndicator(ledPowerOff ? null : (rgb.direction ?? 0), [rgb.mode, ledPowerOff]);
 
   useEffect(() => {
     setDraftBr(rgb.brightness);
@@ -234,7 +237,11 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div ref={dirPill.containerRef} className="relative flex flex-wrap items-center gap-2">
+              <SlidingPill
+                rect={dirPill.rect}
+                className="rounded-lg border border-amber-400 bg-amber-500/15"
+              />
               {(
                 directionOptions ?? [
                   { value: 0, label: '→ Right' },
@@ -246,12 +253,13 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   <button
                     key={opt.value}
                     type="button"
+                    data-sliding-active={isDirActive ? 'true' : undefined}
                     disabled={busy || directionDisabled}
                     onClick={() => onUpdateRgb({ ...rgb, direction: opt.value })}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    className={`relative z-10 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
                       isDirActive
-                        ? 'border-amber-400 bg-amber-500/15 text-amber-200'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                        ? 'border-transparent text-amber-200'
+                        : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:bg-zinc-900/70 hover:text-zinc-200'
                     }`}
                   >
                     {opt.label}
@@ -291,10 +299,10 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                         : { ...rgb, colorPreset: p.id }
                     )
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition active:scale-95 ${
                     isActive
                       ? 'border-amber-400 bg-zinc-800 text-zinc-100'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-200'
                   }`}
                 >
                   <span
@@ -336,7 +344,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
       {/* Per-Key RGB Painter Card — only shown when Per-Key Custom (Mode 13) is chosen */}
       {isPerKeyMode && (
-        <div className="rounded-2xl border border-amber-500/25 bg-gradient-to-b from-amber-500/[0.05] to-[#0d1017] p-5">
+        <div className="animate-panel-in rounded-2xl border border-amber-500/25 bg-gradient-to-b from-amber-500/[0.05] to-[#0d1017] p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Paintbrush className="h-4 w-4 text-amber-400" />
@@ -393,7 +401,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={applyFpsZones}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
                 >
                   <Sparkles className="h-3.5 w-3.5" /> FPS Zones Preset
                 </button>
@@ -416,10 +424,10 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                     type="button"
                     onClick={() => onChangeBrushColor(s.color)}
                     title={s.name}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition active:scale-95 ${
                       active
                         ? 'border-amber-400 bg-zinc-800 text-zinc-100'
-                        : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600'
+                        : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
                     }`}
                   >
                     <span
@@ -444,7 +452,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   type="button"
                   disabled={busy || selectedKeys.size === 0}
                   onClick={() => paintSelected(brushColor)}
-                  className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-35"
+                  className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-35"
                 >
                   Paint Selected ({selectedKeys.size})
                 </button>
@@ -454,7 +462,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => fillAll(brushColor)}
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-400 disabled:opacity-35"
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-amber-400 hover:bg-zinc-800 active:scale-95 disabled:opacity-35"
                 >
                   Fill All
                 </button>
@@ -464,7 +472,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => fillAll({ r: 0, g: 0, b: 0 })}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-400 hover:border-red-500/50 hover:text-red-300 disabled:opacity-35"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-300 active:scale-95 disabled:opacity-35"
                 >
                   <Eraser className="h-3.5 w-3.5" /> Clear All
                 </button>
@@ -580,12 +588,22 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
     setCustomHex('');
   };
 
+  const layerPill = useSlidingIndicator(activeLayer);
+  const groupPill = useSlidingIndicator(group);
+
   return (
     <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
       {/* Row 1: Fixed-position Layer Switcher (left) + Actions & Search (right) */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="grid grid-cols-3 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+          <div
+            ref={layerPill.containerRef}
+            className="relative grid grid-cols-3 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]"
+          >
+            <SlidingPill
+              rect={layerPill.rect}
+              className="rounded-md bg-amber-500 shadow shadow-amber-500/20"
+            />
             {(
               [
                 { id: 'base', label: 'Base' },
@@ -594,22 +612,22 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
               ] as const
             ).map((l) => {
               const isLiveFn = 'fnIdx' in l && activeFnLayer === l.fnIdx;
+              const active = activeLayer === l.id;
               return (
                 <button
                   key={l.id}
+                  data-sliding-active={active ? 'true' : undefined}
                   disabled={busy}
                   onClick={() => onSelectLayer(l.id)}
-                  className={`relative inline-flex items-center justify-center rounded-md px-4 py-1 font-semibold whitespace-nowrap transition ${
-                    activeLayer === l.id
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                  className={`relative z-10 inline-flex items-center justify-center rounded-md px-4 py-1 font-semibold whitespace-nowrap transition-colors active:scale-95 ${
+                    active ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   {l.label}
                   {isLiveFn && (
                     <span
                       className={`absolute right-1.5 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-emerald-400 ${
-                        activeLayer === l.id ? 'ring-1 ring-zinc-950/35' : ''
+                        active ? 'ring-1 ring-zinc-950/35' : ''
                       }`}
                       title="Currently active Fn layer on keyboard"
                     />
@@ -619,7 +637,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
             })}
           </div>
           {viewingFnIdx !== null && (
-            <div className="flex items-center gap-2">
+            <div className="animate-badge-in flex items-center gap-2">
               <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-sky-300">
                 {osMode.toUpperCase()} · {assignedCount} assigned
               </span>
@@ -628,7 +646,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => onSetActiveFnLayer(viewingFnIdx)}
-                  className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+                  className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400/70 hover:bg-emerald-500/20 active:scale-95 disabled:opacity-40"
                 >
                   Activate Fn {viewingFnIdx + 1}
                 </button>
@@ -689,7 +707,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                         : defaultFnTable[targetIdx] ?? 0
                     )
                   }
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-400 disabled:cursor-default disabled:opacity-40"
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 transition hover:border-amber-400 hover:bg-zinc-800 hover:text-amber-200 active:scale-95 disabled:cursor-default disabled:opacity-40"
                 >
                   Reset Key
                 </button>
@@ -701,7 +719,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search F13, Numpad, Vol…"
-            className="w-48 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-400"
+            className="w-48 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 outline-none transition focus:border-amber-400"
           />
         </div>
       </div>
@@ -736,20 +754,28 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
         )}
       </div>
 
-      <div className="mb-3 flex flex-wrap gap-1.5">
-        {GROUPS.map((g) => (
-          <button
-            key={g}
-            onClick={() => setGroup(g)}
-            className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
-              group === g
-                ? 'border-amber-400/70 bg-amber-500/15 text-amber-200'
-                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-            }`}
-          >
-            {g}
-          </button>
-        ))}
+      <div ref={groupPill.containerRef} className="relative mb-3 flex flex-wrap gap-1.5">
+        <SlidingPill
+          rect={groupPill.rect}
+          className="rounded-md border border-amber-400/70 bg-amber-500/15"
+        />
+        {GROUPS.map((g) => {
+          const active = group === g;
+          return (
+            <button
+              key={g}
+              data-sliding-active={active ? 'true' : undefined}
+              onClick={() => setGroup(g)}
+              className={`relative z-10 rounded-md border px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
+                active
+                  ? 'border-transparent text-amber-200'
+                  : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+              }`}
+            >
+              {g}
+            </button>
+          );
+        })}
       </div>
 
       {targetIdx === undefined ? (
@@ -760,7 +786,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
       ) : (
         <>
           {isTargetHardlocked && (
-            <div className="mb-3 flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <div className="animate-panel-in mb-3 flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
               <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>
                 <span className="font-semibold">
@@ -779,10 +805,10 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                   key={`${item.code}-${i}`}
                   disabled={busy || isTargetHardlocked}
                   onClick={() => handleBindWithModifiers(item.code)}
-                  className={`inline-flex items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-2 text-center text-xs font-medium transition disabled:cursor-default disabled:opacity-45 ${
+                  className={`inline-flex items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-2 text-center text-xs font-medium transition active:scale-95 disabled:cursor-default disabled:opacity-45 ${
                     currentCode === item.code
                       ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-100'
                   }`}
                   title={meta.fullName}
                 >
@@ -838,13 +864,13 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
                   if (e.key === 'Enter') handleBindCustomHex();
                 }}
                 placeholder="0x68 or 0x00680000"
-                className="w-36 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-100 outline-none focus:border-amber-400 disabled:opacity-45"
+                className="w-36 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-100 outline-none transition focus:border-amber-400 disabled:opacity-45"
               />
               <button
                 type="button"
                 disabled={busy || isTargetHardlocked || !customHex.trim()}
                 onClick={handleBindCustomHex}
-                className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-40"
+                className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-300 transition hover:border-amber-400/70 hover:bg-amber-500/25 active:scale-95 disabled:opacity-40"
               >
                 Bind
               </button>

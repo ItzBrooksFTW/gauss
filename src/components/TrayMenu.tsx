@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { AppWindow, Disc3, Download, Gamepad2, Loader2, Power } from 'lucide-react';
 import { GaussMark } from './AboutPanel';
+import { SlidingPill } from './SlidingPill';
 import { Tooltip } from './Tooltip';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import {
   getDesktopUpdateState,
   getTrayState,
@@ -34,6 +36,7 @@ const DEFAULT_SNAP: TraySnapshot = {
 export const TrayMenu: React.FC = () => {
   const [snap, setSnap] = useState<TraySnapshot>(DEFAULT_SNAP);
   const [updateProg, setUpdateProg] = useState<AppUpdateSnapshot | null>(null);
+  const profilePill = useSlidingIndicator(snap.connected ? snap.profile : null);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -107,7 +110,7 @@ export const TrayMenu: React.FC = () => {
       className="flex h-screen w-screen select-none items-center justify-center p-2"
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="flex h-full w-full flex-col justify-between overflow-hidden rounded-2xl border border-zinc-800/95 bg-[#0b0e15]/[0.98] p-3.5 text-zinc-100 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.06)]">
+      <div className="animate-menu-in-up flex h-full w-full flex-col justify-between overflow-hidden rounded-2xl border border-zinc-800/95 bg-[#0b0e15]/[0.98] p-3.5 text-zinc-100 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.06)]">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -157,22 +160,28 @@ export const TrayMenu: React.FC = () => {
             {!snap.connected && <span className="normal-case text-zinc-600">Offline</span>}
           </div>
           <div
-            className={`grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1 ${
+            ref={profilePill.containerRef}
+            className={`relative grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1 ${
               snap.connected ? '' : 'opacity-45'
             }`}
           >
+            <SlidingPill
+              rect={profilePill.rect}
+              className="rounded-lg bg-amber-500 shadow shadow-amber-500/25"
+            />
             {[0, 1, 2, 3].map((p) => {
               const active = snap.connected && snap.profile === p;
               return (
                 <button
                   key={p}
                   type="button"
+                  data-sliding-active={active ? 'true' : undefined}
                   disabled={!snap.connected}
                   onClick={() => void traySelectProfile(p)}
-                  className={`rounded-lg py-1.5 font-mono text-[11px] font-bold transition duration-150 active:scale-95 ${
+                  className={`relative z-10 rounded-lg py-1.5 font-mono text-[11px] font-bold transition-colors duration-150 active:scale-95 ${
                     active
-                      ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/25'
-                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                      ? 'text-zinc-950'
+                      : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
                   }`}
                 >
                   P{p + 1}
@@ -208,13 +217,18 @@ export const TrayMenu: React.FC = () => {
               </div>
             </div>
             <span
-              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+              aria-hidden="true"
+              className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-all duration-200 ${
                 snap.knobFilterEnabled
-                  ? 'bg-teal-400 text-zinc-950 shadow shadow-teal-500/20'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
+                  ? 'border-teal-300/80 bg-teal-400 shadow-[0_0_10px_rgba(45,212,191,0.35)]'
+                  : 'border-zinc-700 bg-zinc-900'
               }`}
             >
-              {snap.knobFilterEnabled ? 'ON' : 'OFF'}
+              <span
+                className={`inline-block h-3 w-3 rounded-full shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  snap.knobFilterEnabled ? 'translate-x-3.5 bg-zinc-950' : 'translate-x-0.5 bg-zinc-400'
+                }`}
+              />
             </span>
           </button>
 
@@ -243,13 +257,18 @@ export const TrayMenu: React.FC = () => {
               </div>
             </div>
             <span
-              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+              aria-hidden="true"
+              className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-all duration-200 ${
                 snap.gamepadEnabled
-                  ? 'bg-emerald-400 text-zinc-950 shadow shadow-emerald-500/20'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
+                  ? 'border-emerald-300/80 bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.35)]'
+                  : 'border-zinc-700 bg-zinc-900'
               }`}
             >
-              {snap.gamepadEnabled ? 'ON' : 'OFF'}
+              <span
+                className={`inline-block h-3 w-3 rounded-full shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  snap.gamepadEnabled ? 'translate-x-3.5 bg-zinc-950' : 'translate-x-0.5 bg-zinc-400'
+                }`}
+              />
             </span>
           </button>
         </div>
@@ -260,7 +279,7 @@ export const TrayMenu: React.FC = () => {
             type="button"
             disabled={isUpdating}
             onClick={handleInstallUpdate}
-            className={`relative mt-2 flex w-full flex-col gap-1.5 overflow-hidden rounded-xl border px-3 py-2 text-left transition active:scale-[0.99] disabled:cursor-default ${
+            className={`animate-panel-in relative mt-2 flex w-full flex-col gap-1.5 overflow-hidden rounded-xl border px-3 py-2 text-left transition active:scale-[0.99] disabled:cursor-default ${
               updateError
                 ? 'border-red-500/45 bg-red-500/12 hover:border-red-400/70'
                 : 'border-amber-500/45 bg-amber-500/12 hover:border-amber-400/80 hover:bg-amber-500/18'

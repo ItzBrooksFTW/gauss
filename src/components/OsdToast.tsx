@@ -44,7 +44,7 @@ export const OsdToast: React.FC = () => {
       <div
         key={payload.seq}
         className={`flex h-full w-full items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 shadow-[0_14px_34px_-8px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-300 ${
-          fadingOut ? 'translate-y-1.5 opacity-0' : 'translate-y-0 opacity-100'
+          fadingOut ? 'translate-y-1.5 opacity-0' : 'animate-toast-in translate-y-0 opacity-100'
         } ${
           payload.active
             ? 'border-emerald-500/45 bg-[#0b1014]/[0.96]'

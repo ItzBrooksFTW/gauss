@@ -20,9 +20,12 @@ import {
 import type { DeviceSettings, KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import type { KeyboardHighlightFeature } from './KeyboardVisual';
+import { SlidingPill } from './SlidingPill';
 import { StudioSelect } from './StudioSelect';
+import { StudioSwitch } from './StudioSwitch';
 import { SwitchVisualizer } from './SwitchVisualizer';
 import { Tooltip } from './Tooltip';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
 interface PerformancePanelProps {
   selectedKeys: Set<number>;
@@ -229,6 +232,13 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const rtEnabled = primaryCfg?.rtEnabled ?? false;
   const disabledCardClass = !hasSelection ? 'opacity-50 grayscale-[30%] select-none' : '';
 
+  const stepPill = useSlidingIndicator(travelStepUnits, [stepMenuOpen]);
+  const multPill = useSlidingIndicator(travelShiftMultiplier, [stepMenuOpen]);
+  const actPill = useSlidingIndicator(hasSelection ? shownAct : null);
+  const rtPill = useSlidingIndicator(
+    hasSelection && rtEnabled && shownRtPress === shownRtRel ? shownRtPress : null
+  );
+
   const activeLiveCfg = liveKeyIdx !== null ? keys[liveKeyIdx] : undefined;
   const showingUnselectedLive = Boolean(activeLiveCfg) && (liveKeyIdx === null || !selectedKeys.has(liveKeyIdx));
   const isWaitingForKey = !hasSelection && !activeLiveCfg;
@@ -320,18 +330,26 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                         {formatUnitsMm(travelStepUnits)} mm
                       </span>
                     </div>
-                    <div className="grid grid-cols-5 gap-1">
+                    <div
+                      ref={stepPill.containerRef}
+                      className="relative grid grid-cols-5 gap-1"
+                    >
+                      <SlidingPill
+                        rect={stepPill.rect}
+                        className="rounded-md border border-amber-400 bg-amber-500/20"
+                      />
                       {TRAVEL_STEP_OPTIONS.map((u) => {
                         const active = travelStepUnits === u;
                         return (
                           <button
                             key={u}
                             type="button"
+                            data-sliding-active={active ? 'true' : undefined}
                             onClick={() => onChangeTravelStepUnits(u)}
-                            className={`rounded-md border py-1 font-mono text-[10px] font-semibold transition ${
+                            className={`relative z-10 rounded-md border py-1 font-mono text-[10px] font-semibold transition active:scale-95 ${
                               active
-                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                                ? 'border-transparent text-amber-200'
+                                : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
                             }`}
                           >
                             {formatUnitsMm(u)}
@@ -347,18 +365,26 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                         {formatUnitsMm(travelStepUnits * travelShiftMultiplier)} mm
                       </span>
                     </div>
-                    <div className="grid grid-cols-4 gap-1">
+                    <div
+                      ref={multPill.containerRef}
+                      className="relative grid grid-cols-4 gap-1"
+                    >
+                      <SlidingPill
+                        rect={multPill.rect}
+                        className="rounded-md border border-sky-400 bg-sky-500/20"
+                      />
                       {TRAVEL_SHIFT_MULTIPLIERS.map((m) => {
                         const active = travelShiftMultiplier === m;
                         return (
                           <button
                             key={m}
                             type="button"
+                            data-sliding-active={active ? 'true' : undefined}
                             onClick={() => onChangeTravelShiftMultiplier(m)}
-                            className={`rounded-md border py-1 font-mono text-[10px] font-semibold transition ${
+                            className={`relative z-10 rounded-md border py-1 font-mono text-[10px] font-semibold transition active:scale-95 ${
                               active
-                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                                ? 'border-transparent text-sky-200'
+                                : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
                             }`}
                           >
                             ×{m}
@@ -376,7 +402,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <button
                 disabled={controlsDisabled}
                 onClick={() => applyPreset('fps')}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-300 transition hover:bg-sky-500/20 disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
                 <Sparkles className="h-3 w-3" /> FPS Consistent (0.3 / 0.15)
               </button>
@@ -385,7 +411,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <button
                 disabled={controlsDisabled}
                 onClick={() => applyPreset('ultra')}
-                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-300 transition hover:bg-amber-500/20 disabled:pointer-events-none disabled:opacity-40"
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-300 transition hover:border-amber-400/70 hover:bg-amber-500/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
                 Hair-Trigger (0.1 / 0.1)
               </button>
@@ -394,7 +420,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <button
                 disabled={controlsDisabled}
                 onClick={() => applyPreset('typing')}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-medium text-zinc-300 hover:border-zinc-500 disabled:pointer-events-none disabled:opacity-40"
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800/80 hover:text-zinc-100 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
                 Typing (1.8)
               </button>
@@ -403,7 +429,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <button
                 disabled={controlsDisabled}
                 onClick={() => applyPreset('reset')}
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200 disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-400 transition hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-200 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
                 <RotateCcw className="h-3 w-3" /> Reset
               </button>
@@ -417,7 +443,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
           <div
             onMouseEnter={() => onHoverFeature?.('actuation')}
             onMouseLeave={() => onHoverFeature?.(null)}
-            className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5"
+            className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90"
           >
             <div className="mb-3 flex items-center justify-between">
               <div>
@@ -462,7 +488,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                         onUpdateKeys(selectedList, { releaseUnits: primaryCfg.actuationUnits });
                       }
                     }}
-                    className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-400 hover:border-amber-400 hover:text-amber-300 disabled:pointer-events-none disabled:opacity-40"
+                    className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-400 transition hover:border-amber-400 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
                   >
                     {separateRelease && !rtEnabled ? <Unlink2 className="h-3 w-3" /> : <Link className="h-3 w-3" />}
                   </button>
@@ -493,7 +519,11 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             />
 
             {/* Quick mm pills */}
-            <div className="mt-3 flex flex-wrap gap-1">
+            <div ref={actPill.containerRef} className="relative mt-3 flex flex-wrap gap-1">
+              <SlidingPill
+                rect={actPill.rect}
+                className="rounded-md border border-amber-400 bg-amber-500/20"
+              />
               {ACTUATION_PILLS_MM.map((mm) => {
                 const u = mmToUnits(mm);
                 const active = hasSelection && shownAct === u;
@@ -501,6 +531,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   <button
                     key={mm}
                     type="button"
+                    data-sliding-active={active ? 'true' : undefined}
                     disabled={controlsDisabled}
                     onClick={() =>
                       onUpdateKeys(
@@ -508,10 +539,10 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                         separateRelease ? { actuationUnits: u } : { actuationUnits: u, releaseUnits: u }
                       )
                     }
-                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition disabled:pointer-events-none disabled:opacity-40 ${
+                    className={`relative z-10 rounded-md border px-2 py-0.5 font-mono text-[10px] transition active:scale-95 disabled:pointer-events-none disabled:opacity-40 ${
                       active
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                        ? 'border-transparent text-amber-200'
+                        : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
                     }`}
                   >
                     {mm.toFixed(1)}
@@ -522,7 +553,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
 
             {/* Unlinked Release Point (when RT is off) */}
             {separateRelease && !rtEnabled && (
-              <div className="mt-3 border-t border-zinc-800/80 pt-3">
+              <div className="animate-panel-in mt-3 border-t border-zinc-800/80 pt-3">
                 <div className="mb-1.5 flex items-center justify-between text-xs">
                   <span className="text-zinc-300">Release Point (↑)</span>
                   <span className="font-mono font-semibold tabular-nums text-emerald-300">
@@ -551,7 +582,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
           <div
             onMouseEnter={() => onHoverFeature?.('rt')}
             onMouseLeave={() => onHoverFeature?.(null)}
-            className="rounded-2xl border border-sky-500/25 bg-gradient-to-b from-sky-500/[0.06] to-[#0d1017] p-3.5"
+            className="rounded-2xl border border-sky-500/25 bg-gradient-to-b from-sky-500/[0.06] to-[#0d1017] p-3.5 transition-colors duration-150 hover:border-sky-400/45"
           >
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -562,10 +593,13 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 </div>
               </div>
               <Tooltip content="Reset and re-actuate key dynamically at any depth based on travel direction">
-                <button
-                  type="button"
+                <StudioSwitch
+                  checked={rtEnabled}
                   disabled={controlsDisabled}
-                  onClick={() => {
+                  accent="sky"
+                  showText
+                  label="Toggle Rapid Trigger"
+                  onChange={() => {
                     const nextRt = !rtEnabled;
                     onUpdateKeys(
                       selectedList,
@@ -574,14 +608,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                         : { rtEnabled: nextRt }
                     );
                   }}
-                  className={`rounded-full px-3 py-1 text-[11px] font-bold tracking-wide transition disabled:pointer-events-none disabled:opacity-40 ${
-                    rtEnabled
-                      ? 'bg-sky-400 text-zinc-950 shadow-[0_0_12px_rgba(56,189,248,0.4)]'
-                      : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {rtEnabled ? 'ON' : 'OFF'}
-                </button>
+                />
               </Tooltip>
             </div>
 
@@ -610,7 +637,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                             onUpdateKeys(selectedList, { rtReleaseUnits: primaryCfg.rtPressUnits });
                           }
                         }}
-                        className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-400 hover:border-sky-400 hover:text-sky-300 disabled:pointer-events-none disabled:opacity-40"
+                        className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-400 transition hover:border-sky-400 hover:text-sky-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
                       >
                         {linkRt ? <Link className="h-3 w-3" /> : <Unlink2 className="h-3 w-3" />}
                       </button>
@@ -642,7 +669,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               </div>
 
               {!linkRt && (
-                <div>
+                <div className="animate-panel-in">
                   <div className="mb-1.5 flex items-center justify-between text-xs">
                     <span className="text-zinc-300">Release Sensitivity (↑)</span>
                     <span className="font-mono font-semibold tabular-nums text-violet-300">
@@ -667,7 +694,11 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               )}
 
               {/* Quick RT pills */}
-              <div className="flex flex-wrap gap-1">
+              <div ref={rtPill.containerRef} className="relative flex flex-wrap gap-1">
+                <SlidingPill
+                  rect={rtPill.rect}
+                  className="rounded-md border border-sky-400 bg-sky-500/20"
+                />
                 {RT_PILLS_MM.map((mm) => {
                   const u = mmToUnits(mm);
                   const active =
@@ -676,14 +707,15 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                     <button
                       key={mm}
                       type="button"
+                      data-sliding-active={active ? 'true' : undefined}
                       disabled={controlsDisabled || !rtEnabled}
                       onClick={() =>
                         onUpdateKeys(selectedList, { rtPressUnits: u, rtReleaseUnits: u })
                       }
-                      className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition disabled:pointer-events-none disabled:opacity-35 ${
+                      className={`relative z-10 rounded-md border px-2 py-0.5 font-mono text-[10px] transition active:scale-95 disabled:pointer-events-none disabled:opacity-35 ${
                         active
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-sky-500/60 hover:text-zinc-200'
+                          ? 'border-transparent text-sky-200'
+                          : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-sky-500/60 hover:text-zinc-200'
                       }`}
                     >
                       {mm < 0.01 ? mm.toFixed(3) : mm.toFixed(2)}
@@ -697,7 +729,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
 
         {/* Deadzones & Switch LUT Row */}
         <div className={`grid gap-3 transition-opacity md:grid-cols-3 ${disabledCardClass}`}>
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90">
             <div className="mb-2 flex items-center justify-between text-xs">
               <Tooltip content="Ignore minor keycap wobble or sensor noise at the top of the keystroke">
                 <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
@@ -721,7 +753,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             />
           </div>
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90">
             <div className="mb-2 flex items-center justify-between text-xs">
               <Tooltip content="Reserve travel at full bottom-out so Rapid Trigger resets reliably before hitting the housing">
                 <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
@@ -745,7 +777,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             />
           </div>
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90">
             <div className="mb-2 flex items-center justify-between text-xs">
               <Tooltip content="Select the magnetic flux LUT matching your physical Hall-effect switch">
                 <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">

@@ -48,8 +48,11 @@ import {
   type AllUpdatesStatus,
 } from '../protocol/updateChecker';
 import { PlatformNoticeCard } from './PlatformNoticeCard';
+import { SlidingPill } from './SlidingPill';
 import { StudioNumberInput } from './StudioNumberInput';
 import { StudioSelect } from './StudioSelect';
+import { StudioSwitch } from './StudioSwitch';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import { detectHostOs } from '../utils/platformSupport';
 
 declare const __APP_VERSION__: string;
@@ -111,6 +114,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   const [helperChecking, setHelperChecking] = useState(false);
+  const closeActionPill = useSlidingIndicator(minimizeToTray);
   useEffect(() => {
     if (isDesktop) return;
     const unsubStatus = subscribeHelperStatus(setHelperConnected);
@@ -716,24 +720,20 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
+            <StudioSwitch
+              checked={autostartEnabled}
               disabled={autostartLoading}
-              onClick={() => void applyAutostart(!autostartEnabled, startMinimized)}
-              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition disabled:opacity-40 ${
-                autostartEnabled
-                  ? 'bg-amber-500 text-zinc-950 shadow shadow-amber-500/20'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {autostartEnabled ? 'ON' : 'OFF'}
-            </button>
+              accent="amber"
+              showText
+              label="Start with Windows"
+              onChange={() => void applyAutostart(!autostartEnabled, startMinimized)}
+            />
           </div>
 
           {/* Start Minimized to Tray (Desktop App only) */}
           {isDesktop && (
             <div
-              className={`flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition ${
+              className={`flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition hover:border-zinc-700/80 ${
                 autostartEnabled ? '' : 'opacity-50'
               }`}
             >
@@ -746,49 +746,50 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
+              <StudioSwitch
+                checked={startMinimized}
                 disabled={autostartLoading || !autostartEnabled}
-                onClick={() => void applyAutostart(autostartEnabled, !startMinimized)}
-                className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition disabled:opacity-40 ${
-                  startMinimized
-                    ? 'bg-sky-400 text-zinc-950'
-                    : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {startMinimized ? 'ON' : 'OFF'}
-              </button>
+                accent="sky"
+                showText
+                label="Start Minimized to Tray"
+                onChange={() => void applyAutostart(autostartEnabled, !startMinimized)}
+              />
             </div>
           )}
 
           {/* Close Button (X) Behavior (Desktop App only) */}
           {isDesktop && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-zinc-700/80">
               <div>
                 <div className="text-xs font-semibold text-zinc-100">Close Button (×) Action</div>
                 <div className="text-[11px] text-zinc-400">
                   Choose whether clicking × hides Gauss to the system tray or exits completely
                 </div>
               </div>
-              <div className="flex rounded-xl border border-zinc-800 bg-zinc-900 p-1 text-[11px]">
+              <div
+                ref={closeActionPill.containerRef}
+                className="relative flex rounded-xl border border-zinc-800 bg-zinc-900 p-1 text-[11px]"
+              >
+                <SlidingPill
+                  rect={closeActionPill.rect}
+                  className="rounded-lg bg-amber-500 shadow"
+                />
                 <button
                   type="button"
+                  data-sliding-active={minimizeToTray ? 'true' : undefined}
                   onClick={() => onChangeMinimizeToTray(true)}
-                  className={`rounded-lg px-3 py-1.5 font-semibold transition ${
-                    minimizeToTray
-                      ? 'bg-amber-500 text-zinc-950 shadow'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                  className={`relative z-10 rounded-lg px-3 py-1.5 font-semibold transition-colors active:scale-95 ${
+                    minimizeToTray ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   Minimize to Tray
                 </button>
                 <button
                   type="button"
+                  data-sliding-active={!minimizeToTray ? 'true' : undefined}
                   onClick={() => onChangeMinimizeToTray(false)}
-                  className={`rounded-lg px-3 py-1.5 font-semibold transition ${
-                    !minimizeToTray
-                      ? 'bg-amber-500 text-zinc-950 shadow'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                  className={`relative z-10 rounded-lg px-3 py-1.5 font-semibold transition-colors active:scale-95 ${
+                    !minimizeToTray ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   Quit App
@@ -798,7 +799,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
           )}
 
           {/* Auto-Connect on Launch */}
-          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-zinc-700/80">
             <div className="flex items-start gap-2.5">
               <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               <div>
@@ -808,17 +809,13 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onChangeAutoConnect(!autoConnect)}
-              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
-                autoConnect
-                  ? 'bg-emerald-400 text-zinc-950'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {autoConnect ? 'ON' : 'OFF'}
-            </button>
+            <StudioSwitch
+              checked={autoConnect}
+              accent="emerald"
+              showText
+              label="Auto-Connect Keyboard on Launch"
+              onChange={() => onChangeAutoConnect(!autoConnect)}
+            />
           </div>
 
           {/* Quick Tray & Exit Actions (Desktop App only) */}
@@ -867,7 +864,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-zinc-700/80">
             <div>
               <div className="text-xs font-semibold text-zinc-100">
                 Filter Duplicate Knob Pulses (1 Input per Detent)
@@ -878,17 +875,13 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 <span className="font-mono text-teal-300">{knobActionsLabel}</span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onChangeKnobFilter(!knobFilterEnabled, knobFilterWindowMs)}
-              className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
-                knobFilterEnabled
-                  ? 'bg-teal-400 text-zinc-950 shadow shadow-teal-500/20'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {knobFilterEnabled ? 'ON' : 'OFF'}
-            </button>
+            <StudioSwitch
+              checked={knobFilterEnabled}
+              accent="teal"
+              showText
+              label="Filter Duplicate Knob Pulses"
+              onChange={() => onChangeKnobFilter(!knobFilterEnabled, knobFilterWindowMs)}
+            />
           </div>
 
           <div
@@ -924,7 +917,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
               <Bug className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
               <span className="text-[11px] font-medium text-zinc-400">Debug Pulse Counter</span>
               {showDebugCounter && (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 font-mono text-[10.5px] text-teal-300">
+                <span className="animate-badge-in inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 font-mono text-[10.5px] text-teal-300">
                   {passedCount} passed · {filteredCount} blocked
                 </span>
               )}
@@ -935,23 +928,19 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleResetCounter()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                    className="animate-badge-in inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 active:scale-95"
                   >
                     <RotateCcw className="h-3 w-3" /> Reset
                   </button>
                 </Tooltip>
               )}
-              <button
-                type="button"
-                onClick={handleToggleDebugCounter}
-                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
-                  showDebugCounter
-                    ? 'bg-zinc-200 text-zinc-950'
-                    : 'border border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                {showDebugCounter ? 'ON' : 'OFF'}
-              </button>
+              <StudioSwitch
+                checked={showDebugCounter}
+                size="sm"
+                accent="teal"
+                label="Debug Pulse Counter"
+                onChange={handleToggleDebugCounter}
+              />
             </div>
           </div>
         </div>
@@ -1098,45 +1087,37 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
         </div>
 
         {/* App Key Guard */}
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-zinc-700/80">
           <div>
             <div className="text-xs font-semibold text-zinc-100">App Key Guard (Tab &amp; Space)</div>
             <div className="text-[11px] text-zinc-400">
               Prevent Tab focus navigation and Spacebar button activation or scrolling while testing keys in Gauss
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onChangeAppKeyGuard(!appKeyGuard)}
-            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
-              appKeyGuard
-                ? 'bg-emerald-500 text-zinc-950'
-                : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            {appKeyGuard ? 'ON' : 'OFF'}
-          </button>
+          <StudioSwitch
+            checked={appKeyGuard}
+            accent="emerald"
+            showText
+            label="App Key Guard"
+            onChange={() => onChangeAppKeyGuard(!appKeyGuard)}
+          />
         </div>
 
         {/* Reduce Animations */}
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-zinc-700/80">
           <div>
             <div className="text-xs font-semibold text-zinc-100">Reduce Motion &amp; Animations</div>
             <div className="text-[11px] text-zinc-400">
               Disable panel transitions, glow pulses, and animated micro-interactions
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onChangeReduceMotion(!reduceMotion)}
-            className={`shrink-0 rounded-full px-3.5 py-1 text-[11px] font-bold transition ${
-              reduceMotion
-                ? 'bg-amber-500 text-zinc-950'
-                : 'border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            {reduceMotion ? 'ON' : 'OFF'}
-          </button>
+          <StudioSwitch
+            checked={reduceMotion}
+            accent="amber"
+            showText
+            label="Reduce Motion & Animations"
+            onChange={() => onChangeReduceMotion(!reduceMotion)}
+          />
         </div>
       </div>
     </div>

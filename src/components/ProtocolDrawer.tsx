@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check, Copy, Terminal, Trash2, X } from 'lucide-react';
 import type { PacketLogEntry } from '../protocol/types';
 import { Tooltip } from './Tooltip';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 interface ProtocolDrawerProps {
   open: boolean;
@@ -26,8 +27,9 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
   onClear,
 }) => {
   const [copied, setCopied] = useState(false);
+  const { mounted, exiting } = useAnimatedPresence(open, 140);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const handleCopy = async () => {
     // Copy chronologically (oldest -> newest) so write/verify/sync order is easy to read
@@ -44,7 +46,11 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
   };
 
   return (
-    <div className="animate-panel-in mt-4 rounded-2xl border border-zinc-800 bg-[#0b0d12] p-4">
+    <div
+      className={`${
+        exiting ? 'animate-drawer-out' : 'animate-drawer-in'
+      } mt-4 rounded-2xl border border-zinc-800 bg-[#0b0d12] p-4`}
+    >
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
           <Terminal className="h-4 w-4 text-amber-400" />
@@ -58,7 +64,7 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
             <button
               onClick={handleCopy}
               disabled={entries.length === 0}
-              className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:border-amber-400/60 hover:text-amber-200 disabled:pointer-events-none disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 transition hover:border-amber-400/60 hover:bg-zinc-900 hover:text-amber-200 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
             >
               {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
               {copied ? 'Copied' : 'Copy'}
@@ -67,7 +73,7 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
           <Tooltip content="Clear recorded HID packet log">
             <button
               onClick={onClear}
-              className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+              className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 transition hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-200 active:scale-95"
             >
               <Trash2 className="h-3 w-3" /> Clear
             </button>
@@ -75,7 +81,7 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
           <Tooltip content="Close packet inspector">
             <button
               onClick={onClose}
-              className="rounded border border-zinc-800 p-1 text-zinc-400 hover:text-zinc-200"
+              className="rounded border border-zinc-800 p-1 text-zinc-400 transition hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-200 active:scale-95"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -88,7 +94,10 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
           <div className="p-3 text-center text-zinc-600">No HID traffic recorded yet.</div>
         ) : (
           entries.map((e) => (
-            <div key={e.id} className="flex items-baseline gap-2 border-b border-zinc-900/80 py-1">
+            <div
+              key={e.id}
+              className="flex items-baseline gap-2 rounded px-1.5 border-b border-zinc-900/80 py-1 transition-colors hover:bg-zinc-900/60"
+            >
               <span className="shrink-0 text-[10px] text-zinc-600">{formatTs(e.ts)}</span>
               <span
                 className={`w-6 shrink-0 font-bold ${

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Bell,
@@ -11,6 +12,7 @@ import {
   Keyboard,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Shield,
   Sliders,
   Trash2,
@@ -18,7 +20,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { KEY_BY_IDX, formatAkkoKeycode } from '../data/ukIsoLayout';
+import { KEY_BY_IDX, formatAkkoKeycode, getSwitchMaxTravelMm } from '../data/ukIsoLayout';
+import type { KeyHallConfig } from '../protocol/types';
 import { Tooltip } from './Tooltip';
 import {
   GAUSS_INSTALLER_URL,
@@ -45,7 +48,11 @@ import {
   type StickSocdMode,
 } from '../protocol/desktopHid';
 import { CommitSlider } from './CommitSlider';
+import { SlidingPill } from './SlidingPill';
 import { StudioSelect } from './StudioSelect';
+import { StudioSwitch } from './StudioSwitch';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import { detectHostOs, getHostOsLabel } from '../utils/platformSupport';
 
 export interface GamepadTargetMeta {
@@ -176,6 +183,7 @@ interface GamepadPanelProps {
   chimeEnabled: boolean;
   selectedKeyIdx: number | null;
   baseKeymap: Record<number, number>;
+  keys?: Record<number, KeyHallConfig>;
   osLayoutMap?: Map<string, string>;
   liveTravel: Record<number, number>;
   isSimulator: boolean;
@@ -312,6 +320,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   chimeEnabled,
   selectedKeyIdx,
   baseKeymap,
+  keys,
   osLayoutMap,
   liveTravel,
   isSimulator,
@@ -322,6 +331,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   onSelectKey,
   onNotify,
 }) => {
+  const stickSocdPill = useSlidingIndicator(config.stickSocdMode);
   const isDesktop = isTauriDesktop();
   const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
@@ -337,6 +347,44 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   }, [isDesktop]);
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
+
+  const switchMaxTravelMm = useMemo(() => {
+    if (!keys) return getSwitchMaxTravelMm();
+    const boundIds = config.bindings
+      .map((b) => keys[b.keyIdx]?.switchTypeId)
+      .filter((id): id is number => id !== undefined);
+    const ids =
+      boundIds.length > 0
+        ? boundIds
+        : Object.values(keys).map((k) => k.switchTypeId);
+    if (ids.length === 0) return getSwitchMaxTravelMm();
+    return Math.max(...ids.map((id) => getSwitchMaxTravelMm(id)));
+  }, [keys, config.bindings]);
+  const effectiveMaxTravelMm = Math.min(config.maxTravelMm, switchMaxTravelMm);
+
+  const [draftDeadzone, setDraftDeadzone] = useState<number | null>(null);
+  const [draftMaxTravel, setDraftMaxTravel] = useState<number | null>(null);
+  const [draftButtonThreshold, setDraftButtonThreshold] = useState<number | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const resetConfirmPresence = useAnimatedPresence(confirmResetOpen, 140);
+
+  useEffect(() => {
+    if (!confirmResetOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setConfirmResetOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmResetOpen]);
+
+  useEffect(() => {
+    setDraftDeadzone(null);
+    setDraftMaxTravel(null);
+    setDraftButtonThreshold(null);
+  }, [config.deadzoneMm, config.maxTravelMm, config.buttonThresholdMm]);
 
   const [preview, setPreview] = useState<GamepadLivePreview>(DEFAULT_PREVIEW);
   const [probing, setProbing] = useState(hasNative);
@@ -494,7 +542,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     if (hasNative && !isSimulator) return preview;
     const dz = config.deadzoneMm;
     const dzUnits = dz * 200;
-    const span = Math.max(0.1, config.maxTravelMm - dz);
+    const span = Math.max(0.1, effectiveMaxTravelMm - dz);
     const norm = (idx: number) => {
       const mm = (liveTravel[idx] ?? 0) / 200;
       if (mm <= dz) return 0;
@@ -575,7 +623,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     const [lx, ly] = clamp(resolveAxis(lsR, lsRSeq, lsL, lsLSeq), resolveAxis(lsU, lsUSeq, lsD, lsDSeq));
     const [rx, ry] = clamp(resolveAxis(rsR, rsRSeq, rsL, rsLSeq), resolveAxis(rsU, rsUSeq, rsD, rsDSeq));
     return { ...preview, lx, ly, rx, ry, lt, rt, buttons };
-  }, [hasNative, isSimulator, preview, config, liveTravel]);
+  }, [hasNative, isSimulator, preview, config, effectiveMaxTravelMm, liveTravel]);
 
   const selectedKeyDef = selectedKeyIdx !== null ? KEY_BY_IDX.get(selectedKeyIdx) : undefined;
   const selectedKeyLabel =
@@ -601,6 +649,28 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     const p = buildGamepadPreset(kind, baseKeymap);
     onChangeConfig({ ...config, curveGamma: p.curveGamma, bindings: p.bindings }, p.label);
     onNotify(`Loaded ${p.label} gamepad preset`);
+  };
+
+  const resetToDefault = () => {
+    const def = buildGamepadPreset('movement', baseKeymap);
+    setDraftDeadzone(null);
+    setDraftMaxTravel(null);
+    setDraftButtonThreshold(null);
+    onChangeConfig(
+      {
+        enabled: config.enabled,
+        suppressKeys: true,
+        deadzoneMm: 0.15,
+        maxTravelMm: Math.min(3.3, switchMaxTravelMm),
+        buttonThresholdMm: 1.2,
+        curveGamma: def.curveGamma,
+        circularClamp: true,
+        stickSocdMode: 'classic',
+        bindings: def.bindings,
+      },
+      def.label
+    );
+    onNotify('Reset gamepad settings to defaults');
   };
 
   // Curve SVG path preview (0..100 x 0..48)
@@ -645,18 +715,29 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={!hasNative || isSimulator || (!config.enabled && !preview.driverInstalled)}
-          onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
-          className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition active:scale-[0.98] disabled:opacity-40 ${
-            config.enabled
-              ? 'bg-teal-400 text-zinc-950 shadow-lg shadow-teal-500/20 hover:bg-teal-300'
-              : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-teal-400/70 hover:text-teal-200'
-          }`}
-        >
-          {config.enabled ? 'Gamepad Mode: ON' : 'Enable Gamepad Mode'}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Tooltip content="Reset gamepad bindings, curve, deadzone, and travel settings to defaults">
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 active:scale-[0.98]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset to Default
+            </button>
+          </Tooltip>
+          <button
+            type="button"
+            disabled={!hasNative || isSimulator || (!config.enabled && !preview.driverInstalled)}
+            onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
+            className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition active:scale-[0.98] disabled:opacity-40 ${
+              config.enabled
+                ? 'bg-teal-400 text-zinc-950 shadow-lg shadow-teal-500/20 hover:bg-teal-300'
+                : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-teal-400/70 hover:text-teal-200'
+            }`}
+          >
+            {config.enabled ? 'Gamepad Mode: ON' : 'Enable Gamepad Mode'}
+          </button>
+        </div>
       </div>
 
       {/* ViGEmBus Driver Status Banner */}
@@ -1087,7 +1168,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
             </div>
 
             {selectedKeyIdx !== null && (
-              <div className="mb-3 flex items-center gap-2">
+              <div className="animate-panel-in mb-3 flex items-center gap-2">
                 <div className="flex-1">
                   <StudioSelect<GamepadTarget | 'none'>
                     ariaLabel="Assign selected key to gamepad input"
@@ -1136,7 +1217,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
                         isSel
                           ? 'border-amber-500/60 bg-amber-500/12 text-amber-200'
-                          : 'border-zinc-800 bg-zinc-950/80 text-zinc-300'
+                          : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900/70'
                       }`}
                     >
                       <button
@@ -1174,7 +1255,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {/* Suppress Mapped Keyboard Keys */}
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3 transition-colors hover:border-zinc-700/80">
                 <div className="flex items-start gap-2">
                   <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
                   <div>
@@ -1186,23 +1267,19 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
+                <StudioSwitch
+                  checked={config.suppressKeys}
+                  accent="teal"
+                  showText
+                  label="Suppress Mapped Keys"
+                  onChange={() =>
                     onChangeConfig({ ...config, suppressKeys: !config.suppressKeys })
                   }
-                  className={`shrink-0 rounded-full px-3 py-0.5 text-[10.5px] font-bold transition ${
-                    config.suppressKeys
-                      ? 'bg-teal-400 text-zinc-950'
-                      : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
-                  }`}
-                >
-                  {config.suppressKeys ? 'ON' : 'OFF'}
-                </button>
+                />
               </div>
 
               {/* Circular Stick Clamping */}
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3 transition-colors hover:border-zinc-700/80">
                 <div>
                   <div className="text-[11.5px] font-semibold text-zinc-100">
                     Circular Stick Clamp
@@ -1211,27 +1288,23 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                     Normalize diagonal stick input to true 100% radius
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
+                <StudioSwitch
+                  checked={config.circularClamp}
+                  accent="amber"
+                  showText
+                  label="Circular Stick Clamp"
+                  onChange={() =>
                     onChangeConfig({ ...config, circularClamp: !config.circularClamp })
                   }
-                  className={`shrink-0 rounded-full px-3 py-0.5 text-[10.5px] font-bold transition ${
-                    config.circularClamp
-                      ? 'bg-amber-500 text-zinc-950'
-                      : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
-                  }`}
-                >
-                  {config.circularClamp ? 'ON' : 'OFF'}
-                </button>
+                />
               </div>
             </div>
 
             {/* Snappy Joystick / Opposing Stick Axis Resolution */}
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3 transition-colors hover:border-zinc-700/80">
               <div className="flex min-w-0 items-start gap-2">
                 <Zap
-                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 transition-colors ${
                     config.stickSocdMode !== 'classic' ? 'text-teal-400' : 'text-zinc-500'
                   }`}
                 />
@@ -1248,7 +1321,18 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-[#090b10] p-0.5">
+              <div
+                ref={stickSocdPill.containerRef}
+                className="relative inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-[#090b10] p-0.5"
+              >
+                <SlidingPill
+                  rect={stickSocdPill.rect}
+                  className={
+                    config.stickSocdMode === 'classic'
+                      ? 'rounded-md bg-zinc-800'
+                      : 'rounded-md bg-teal-400 shadow-sm'
+                  }
+                />
                 {(
                   [
                     { id: 'classic', label: 'Classic' },
@@ -1261,12 +1345,13 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                     <button
                       key={opt.id}
                       type="button"
+                      data-sliding-active={active ? 'true' : undefined}
                       onClick={() => onChangeConfig({ ...config, stickSocdMode: opt.id })}
-                      className={`rounded-md px-2.5 py-1 text-[10.5px] font-bold transition ${
+                      className={`relative z-10 rounded-md px-2.5 py-1 text-[10.5px] font-bold transition-colors active:scale-95 ${
                         active
                           ? opt.id === 'classic'
-                            ? 'bg-zinc-800 text-zinc-100'
-                            : 'bg-teal-400 text-zinc-950 shadow-sm'
+                            ? 'text-zinc-100'
+                            : 'text-zinc-950'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
@@ -1283,7 +1368,9 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                 <div>
                   <div className="mb-1 flex justify-between text-[11px]">
                     <span className="font-medium text-zinc-300">Analog Deadzone</span>
-                    <span className="font-mono text-teal-300">{config.deadzoneMm.toFixed(2)} mm</span>
+                    <span className="font-mono text-teal-300">
+                      {(draftDeadzone ?? config.deadzoneMm).toFixed(2)} mm
+                    </span>
                   </div>
                   <CommitSlider
                     min={5}
@@ -1291,39 +1378,51 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                     step={5}
                     accent="emerald"
                     value={Math.round(config.deadzoneMm * 100)}
-                    onCommit={(v) =>
+                    onDraftChange={(v) => setDraftDeadzone(v / 100)}
+                    onCommit={(v) => {
+                      setDraftDeadzone(null);
                       onChangeConfig({
                         ...config,
                         deadzoneMm: v / 100,
-                        maxTravelMm: Math.max(config.maxTravelMm, v / 100 + 0.3),
-                      })
-                    }
+                        maxTravelMm: Math.min(
+                          switchMaxTravelMm,
+                          Math.max(effectiveMaxTravelMm, v / 100 + 0.3)
+                        ),
+                      });
+                    }}
                   />
                 </div>
                 <div>
                   <div className="mb-1 flex justify-between text-[11px]">
                     <span className="font-medium text-zinc-300">Full 100% Travel</span>
-                    <span className="font-mono text-amber-300">{config.maxTravelMm.toFixed(2)} mm</span>
+                    <span className="font-mono text-amber-300">
+                      {(draftMaxTravel ?? effectiveMaxTravelMm).toFixed(2)} mm
+                    </span>
                   </div>
                   <CommitSlider
                     min={50}
-                    max={355}
+                    max={Math.round(switchMaxTravelMm * 100)}
                     step={5}
                     accent="amber"
-                    value={Math.round(config.maxTravelMm * 100)}
-                    onCommit={(v) =>
+                    value={Math.round(effectiveMaxTravelMm * 100)}
+                    onDraftChange={(v) => setDraftMaxTravel(v / 100)}
+                    onCommit={(v) => {
+                      setDraftMaxTravel(null);
                       onChangeConfig({
                         ...config,
-                        maxTravelMm: Math.max(config.deadzoneMm + 0.3, v / 100),
-                      })
-                    }
+                        maxTravelMm: Math.min(
+                          switchMaxTravelMm,
+                          Math.max(config.deadzoneMm + 0.3, v / 100)
+                        ),
+                      });
+                    }}
                   />
                 </div>
                 <div>
                   <div className="mb-1 flex justify-between text-[11px]">
                     <span className="font-medium text-zinc-300">Digital Button Threshold</span>
                     <span className="font-mono text-sky-300">
-                      {config.buttonThresholdMm.toFixed(2)} mm
+                      {(draftButtonThreshold ?? config.buttonThresholdMm).toFixed(2)} mm
                     </span>
                   </div>
                   <CommitSlider
@@ -1332,9 +1431,11 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                     step={5}
                     accent="sky"
                     value={Math.round(config.buttonThresholdMm * 100)}
-                    onCommit={(v) =>
-                      onChangeConfig({ ...config, buttonThresholdMm: v / 100 })
-                    }
+                    onDraftChange={(v) => setDraftButtonThreshold(v / 100)}
+                    onCommit={(v) => {
+                      setDraftButtonThreshold(null);
+                      onChangeConfig({ ...config, buttonThresholdMm: v / 100 });
+                    }}
                   />
                 </div>
               </div>
@@ -1369,6 +1470,88 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Confirmation Modal for Reset to Default */}
+      {resetConfirmPresence.mounted &&
+        createPortal(
+          <div
+            className={`${
+              resetConfirmPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            } fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm`}
+            onClick={() => setConfirmResetOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="gamepad-reset-confirm-title"
+              className={`${
+                resetConfirmPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+              } w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#0d1017] p-5 shadow-2xl shadow-black/80`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/15 text-amber-400">
+                  <RotateCcw className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    id="gamepad-reset-confirm-title"
+                    className="text-sm font-semibold text-zinc-100"
+                  >
+                    Reset Gamepad Settings to Default?
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                    This will replace your current gamepad bindings and tuning values with the
+                    default <span className="font-semibold text-zinc-200">Analog Movement</span>{' '}
+                    configuration.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mb-4 space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-500">Bindings Preset</span>
+                  <span className="font-medium text-zinc-200">Analog Movement</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-1.5">
+                  <span className="text-zinc-500">Deadzone / Full Travel</span>
+                  <span className="font-mono text-zinc-200">
+                    0.15 mm / {Math.min(3.3, switchMaxTravelMm).toFixed(2)} mm
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-1.5">
+                  <span className="text-zinc-500">Button Threshold / Curve</span>
+                  <span className="font-mono text-zinc-200">1.20 mm / 1.15</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-1.5">
+                  <span className="text-zinc-500">Opposing Mode / Clamp</span>
+                  <span className="font-medium text-zinc-200">Classic / Circular ON</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetOpen(false)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmResetOpen(false);
+                    resetToDefault();
+                  }}
+                  className="rounded-lg border border-amber-400/60 bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+                >
+                  Reset to Default
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -11,7 +11,10 @@ import {
 } from 'lucide-react';
 import { POLLING_RATES } from '../data/ukIsoLayout';
 import type { DeviceSettings } from '../protocol/types';
+import { SlidingPill } from './SlidingPill';
+import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
 const RT_STABILIZER_LEVELS = [
   { level: 0, label: 'OFF', floorMm: '0.10' },
@@ -54,6 +57,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const stabOption = RT_STABILIZER_LEVELS.find((o) => o.level === stabLevel);
   const stabBadgeLabel = stabOption ? stabOption.label : `Lv ${stabLevel}`;
 
+  const pollingPill = useSlidingIndicator(settings.pollingRateCode);
+  const stabPill = useSlidingIndicator(stabLevel);
+  const osModePill = useSlidingIndicator(settings.osMode);
+
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       {/* Column 1: Polling Rate & Performance Tuning */}
@@ -67,7 +74,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <button
               disabled={busy}
               onClick={onOptimizeV509}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400/70 hover:bg-emerald-500/20 active:scale-95 disabled:opacity-40"
             >
               <Sparkles className="h-3 w-3" /> Max Competitive
             </button>
@@ -77,18 +84,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         {/* Polling Rate Pills */}
         <div>
           <div className="mb-2 text-xs font-medium text-zinc-400">USB Polling Rate</div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div ref={pollingPill.containerRef} className="relative grid grid-cols-3 gap-1.5">
+            <SlidingPill
+              rect={pollingPill.rect}
+              className="rounded-xl border border-sky-400 bg-sky-500/15"
+            />
             {POLLING_RATES.map((p) => {
               const active = settings.pollingRateCode === p.code;
               return (
                 <button
                   key={p.code}
+                  data-sliding-active={active ? 'true' : undefined}
                   disabled={busy}
                   onClick={() => onUpdatePollingRate(p.code)}
-                  className={`rounded-xl border px-2 py-2 text-center transition ${
+                  className={`relative z-10 rounded-xl border px-2 py-2 text-center transition active:scale-95 ${
                     active
-                      ? 'border-sky-400 bg-sky-500/15 text-sky-200'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                      ? 'border-transparent text-sky-200'
+                      : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:bg-zinc-900/60 hover:text-zinc-200'
                   }`}
                 >
                   <div className="font-mono text-xs font-bold">{p.label}</div>
@@ -100,7 +112,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
 
         {/* RT Stabilizer Filter */}
-        <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 transition-colors hover:border-zinc-700/80">
           <div className="mb-2 flex items-center justify-between text-xs">
             <span className="font-medium text-zinc-200">RT Stabilizer Filter</span>
             <span
@@ -111,21 +123,30 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               {stabBadgeLabel} ({effectiveFloorMm.toFixed(2)} mm floor)
             </span>
           </div>
-          <div className="grid grid-cols-5 gap-1.5">
+          <div ref={stabPill.containerRef} className="relative grid grid-cols-5 gap-1.5">
+            <SlidingPill
+              rect={stabPill.rect}
+              className={
+                stabLevel === 0
+                  ? 'rounded-xl border border-emerald-400 bg-emerald-500/15'
+                  : 'rounded-xl border border-amber-400 bg-amber-500/15'
+              }
+            />
             {RT_STABILIZER_LEVELS.map((opt) => {
               const active = stabLevel === opt.level;
               return (
                 <button
                   key={opt.level}
                   type="button"
+                  data-sliding-active={active ? 'true' : undefined}
                   disabled={busy}
                   onClick={() => onUpdateSettings({ ...settings, stabilizerLevel: opt.level })}
-                  className={`rounded-xl border px-1.5 py-2 text-center transition ${
+                  className={`relative z-10 rounded-xl border px-1.5 py-2 text-center transition active:scale-95 ${
                     active
                       ? opt.level === 0
-                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
-                        : 'border-amber-400 bg-amber-500/15 text-amber-200'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                        ? 'border-transparent text-emerald-200'
+                        : 'border-transparent text-amber-200'
+                      : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:bg-zinc-900/60 hover:text-zinc-200'
                   }`}
                 >
                   <div className="font-mono text-[11px] font-bold">{opt.label}</div>
@@ -143,25 +164,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
 
         {/* Falsetouch Guard */}
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 transition-colors hover:border-zinc-700/80">
           <div>
             <div className="text-xs font-medium text-zinc-200">Falsetouch Guard</div>
             <div className="text-[11px] text-zinc-400">
               Clamps actuation ≥ 0.30 mm and RT / bottom deadzone ≥ RT Stabilizer floor when ON.
             </div>
           </div>
-          <button
-            type="button"
+          <StudioSwitch
+            checked={settings.antiJitter}
             disabled={busy}
-            onClick={() => onUpdateSettings({ ...settings, antiJitter: !settings.antiJitter })}
-            className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-bold ${
-              settings.antiJitter
-                ? 'bg-amber-500 text-zinc-950'
-                : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-            }`}
-          >
-            {settings.antiJitter ? 'ON' : 'OFF'}
-          </button>
+            accent="amber"
+            showText
+            label="Toggle Falsetouch Guard"
+            onChange={() => onUpdateSettings({ ...settings, antiJitter: !settings.antiJitter })}
+          />
         </div>
       </div>
 
@@ -172,24 +189,35 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <h3 className="text-sm font-semibold text-zinc-100">System &amp; Hardware Flags</h3>
         </div>
 
-        <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
+        <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 transition-colors hover:border-zinc-700/80">
           <div>
             <div className="text-xs font-medium text-zinc-200">OS Mode</div>
             <div className="text-[11px] text-zinc-500">Windows or macOS modifier mapping</div>
           </div>
-          <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
-            {(['win', 'mac'] as const).map((m) => (
-              <button
-                key={m}
-                disabled={busy}
-                onClick={() => onUpdateSettings({ ...settings, osMode: m })}
-                className={`rounded-md px-2.5 py-1 font-semibold uppercase ${
-                  settings.osMode === m ? 'bg-amber-500 text-zinc-950' : 'text-zinc-400'
-                }`}
-              >
-                {m}
-              </button>
-            ))}
+          <div
+            ref={osModePill.containerRef}
+            className="relative flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]"
+          >
+            <SlidingPill
+              rect={osModePill.rect}
+              className="rounded-md bg-amber-500 shadow shadow-amber-500/20"
+            />
+            {(['win', 'mac'] as const).map((m) => {
+              const active = settings.osMode === m;
+              return (
+                <button
+                  key={m}
+                  data-sliding-active={active ? 'true' : undefined}
+                  disabled={busy}
+                  onClick={() => onUpdateSettings({ ...settings, osMode: m })}
+                  className={`relative z-10 rounded-md px-2.5 py-1 font-semibold uppercase transition-colors active:scale-95 ${
+                    active ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {m}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -211,24 +239,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         ).map((row) => (
           <div
             key={row.title}
-            className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3"
+            className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 transition-colors hover:border-zinc-700/80"
           >
             <div>
               <div className="text-xs font-medium text-zinc-200">{row.title}</div>
               <div className="text-[11px] text-zinc-500">{row.desc}</div>
             </div>
-            <button
-              type="button"
+            <StudioSwitch
+              checked={row.val}
               disabled={busy}
-              onClick={row.toggle}
-              className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
-                row.val
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
-              }`}
-            >
-              {row.val ? 'ON' : 'OFF'}
-            </button>
+              accent="amber"
+              showText
+              label={row.title}
+              onChange={row.toggle}
+            />
           </div>
         ))}
       </div>
@@ -244,13 +268,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <Tooltip content="Save all 4 onboard profiles, keymaps, macros & RGB settings to a JSON file">
             <button
               onClick={onExportJson}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:border-amber-400"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 transition hover:border-amber-400 hover:bg-zinc-800/80 hover:text-amber-200 active:scale-[0.98]"
             >
               <Download className="h-3.5 w-3.5" /> Export JSON
             </button>
           </Tooltip>
           <Tooltip content="Restore profiles & settings from a previously exported Gauss JSON backup">
-            <label className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:border-amber-400">
+            <label className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 transition hover:border-amber-400 hover:bg-zinc-800/80 hover:text-amber-200 active:scale-[0.98]">
               <Upload className="h-3.5 w-3.5" /> Import JSON
               <input
                 type="file"
@@ -271,24 +295,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <button
               disabled={busy}
               onClick={() => setConfirmReset(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-300 hover:border-amber-500/50 hover:text-amber-300"
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-300 transition hover:border-amber-500/50 hover:bg-amber-500/5 hover:text-amber-300 active:scale-[0.98]"
             >
               <RefreshCw className="h-3.5 w-3.5" /> Factory Reset Profile
             </button>
           ) : (
-            <div className="flex gap-2">
+            <div className="animate-menu-in flex gap-2">
               <button
                 onClick={async () => {
                   setConfirmReset(false);
                   await onFactoryReset();
                 }}
-                className="flex-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950"
+                className="flex-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-[0.98]"
               >
                 Confirm Reset
               </button>
               <button
                 onClick={() => setConfirmReset(false)}
-                className="rounded-xl border border-zinc-700 px-3 py-2 text-xs text-zinc-300"
+                className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 active:scale-95"
               >
                 Cancel
               </button>
@@ -299,12 +323,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <button
               disabled={busy}
               onClick={() => setConfirmBoot(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-xs font-medium text-red-300 hover:bg-red-500/15"
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-xs font-medium text-red-300 transition hover:border-red-500/55 hover:bg-red-500/15 active:scale-[0.98]"
             >
               <AlertOctagon className="h-3.5 w-3.5" /> Enter Bootloader Mode
             </button>
           ) : (
-            <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-[11px] text-red-200">
+            <div className="animate-menu-in rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-[11px] text-red-200">
               <p className="mb-2">
                 Reboots the keyboard into firmware bootloader mode. This clears saved profiles and requires a
                 firmware updater to restore.
@@ -315,13 +339,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     setConfirmBoot(false);
                     await onRebootBootloader();
                   }}
-                  className="flex-1 rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white"
+                  className="flex-1 rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-400 active:scale-[0.98]"
                 >
                   Enter Bootloader
                 </button>
                 <button
                   onClick={() => setConfirmBoot(false)}
-                  className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200"
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200 transition hover:border-zinc-500 hover:text-white active:scale-95"
                 >
                   Cancel
                 </button>
