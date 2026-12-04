@@ -24,4 +24,4 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - Made the main workspace scroll container full-width so scrolling works from the outer margins on wide screens across App Settings, Live Telemetry, Gamepad, and Macros tabs
 - Fixed `-` / `+` stepper buttons losing their outline or sticking in a pressed state when Shift-clicking
 - Fixed Live Telemetry oscilloscope, Travel Depth readout, and keycap travel bars displaying up to `3.60 mm` on `3.40 mm` Akko Astrolink switches by scaling and clamping live travel UI to each switch profile's `maxTravelMm` (with raw firmware reading shown in a tooltip when exceeded)
-- Fixed Chrome Local Network Access warnings racking up in DevTools by tagging Gauss Helper `fetch` calls with `targetAddressSpace: 'local'`, checking `local-network-access` permission state, skipping Helper probes on non-Windows browsers, and removing the 4.5-second background polling loop
+- Fixed Chrome Local Network Access warnings racking up in DevTools by checking `local-network-access` permission state, skipping Helper probes on non-Windows browsers, and removing the 4.5-second background polling loop

@@ -40,21 +40,14 @@ const phaseListeners = new Set<PhaseCb>();
 const desktopListeners = new Set<StatusCb>();
 const eventListeners = new Map<string, Set<EventCb>>();
 
-type LocalNetworkRequestInit = RequestInit & {
-  targetAddressSpace?: 'local' | 'private' | 'public';
-};
-
 type LnaPermissionState = 'granted' | 'denied' | 'prompt' | 'unknown';
 
 let lnaPermissionStatus: PermissionStatus | null = null;
 let lnaPermissionState: LnaPermissionState = 'unknown';
 let lnaProbePromise: Promise<LnaPermissionState> | null = null;
 
-function helperFetch(path: string, init: LocalNetworkRequestInit = {}): Promise<Response> {
-  return fetch(`${HELPER_BASE}${path}`, {
-    ...init,
-    targetAddressSpace: 'local',
-  } as RequestInit);
+function helperFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`${HELPER_BASE}${path}`, init);
 }
 
 async function getLocalNetworkAccessState(): Promise<LnaPermissionState> {
