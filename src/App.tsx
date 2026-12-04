@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -405,6 +405,7 @@ export default function App() {
 function GaussApp() {
   const transportRef = useRef<KeyboardTransport | null>(null);
   const adcTimerRef = useRef<number | null>(null);
+  const workspaceScrollRef = useRef<HTMLDivElement | null>(null);
 
   const osLayout = useOsKeyboardLayout();
 
@@ -419,6 +420,12 @@ function GaussApp() {
   const [activeLayer, setActiveLayer] = useState<KeymapLayerId>('base');
   const [selectedKeys, setSelectedKeys] = useState<Set<number>>(new Set());
   const [hoveredFeature, setHoveredFeature] = useState<KeyboardHighlightFeature>(null);
+
+  useLayoutEffect(() => {
+    if (workspaceScrollRef.current) {
+      workspaceScrollRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
@@ -2668,7 +2675,7 @@ function GaussApp() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.7';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.0';
   const buildId = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
   const [updateStatus, setUpdateStatus] = useState<AllUpdatesStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -4650,7 +4657,10 @@ function GaussApp() {
           </div>
 
           {/* Scrollable Options Workspace */}
-          <div className="mt-3 min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden pb-3">
+          <div
+            ref={workspaceScrollRef}
+            className="mt-3 min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden pb-3"
+          >
             {/* Active Workspace View (smooth panel transition per tab) */}
             <div
               key={activeTab}

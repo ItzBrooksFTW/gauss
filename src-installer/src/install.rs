@@ -95,6 +95,27 @@ pub fn install_dir() -> PathBuf {
     base.join("Gauss")
 }
 
+pub fn roaming_gauss_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss")
+}
+
+pub fn roaming_helper_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("GaussHelper")
+}
+
+pub fn desktop_webview_data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("io.github.itzbrooksftw.gauss")
+}
+
 pub fn start_menu_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -221,7 +242,7 @@ fn stop_process(exe_name: &str) {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = Command::new("taskkill")
-        .args(["/F", "/IM", exe_name])
+        .args(["/F", "/T", "/IM", exe_name])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
@@ -615,13 +636,16 @@ pub fn run_install<F: Fn(u32, &str)>(opts: &InstallOptions, on_progress: F) -> R
     Ok(())
 }
 
-pub fn run_uninstall<F: Fn(u32, &str)>(on_progress: F) -> Result<(), String> {
+pub fn run_uninstall<F: Fn(u32, &str)>(
+    delete_user_data: bool,
+    on_progress: F,
+) -> Result<(), String> {
     on_progress(15, "Stopping Gauss processes…");
     #[cfg(windows)]
     {
         stop_process("gauss.exe");
         stop_process("gauss-helper.exe");
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 
     on_progress(40, "Removing startup & uninstall entries…");
@@ -643,11 +667,18 @@ pub fn run_uninstall<F: Fn(u32, &str)>(on_progress: F) -> Result<(), String> {
     let _ = fs::remove_file(desk.join("Gauss.lnk"));
     let _ = fs::remove_file(desk.join("Gauss Helper.lnk"));
 
-    on_progress(85, "Removing installed files…");
+    on_progress(82, "Removing installed files…");
     let dir = install_dir();
     let _ = fs::remove_file(dir.join("gauss.exe"));
     let _ = fs::remove_file(dir.join("gauss-helper.exe"));
     let _ = fs::remove_file(dir.join("gauss.ico"));
+
+    if delete_user_data {
+        on_progress(92, "Removing user settings and profiles…");
+        let _ = fs::remove_dir_all(roaming_gauss_dir());
+        let _ = fs::remove_dir_all(roaming_helper_dir());
+        let _ = fs::remove_dir_all(desktop_webview_data_dir());
+    }
 
     // If running from inside the install dir, schedule delayed cleanup of the folder after exit
     let self_in_dir = std::env::current_exe()

@@ -27,6 +27,8 @@ const ID_INSTALL: i32 = 30;
 const ID_UNINSTALL: i32 = 31;
 const ID_CONFIRM_UNINSTALL: i32 = 32;
 const ID_FINISH: i32 = 33;
+const ID_BACK_TO_SETUP: i32 = 34;
+const ID_OPT_DELETE_DATA: i32 = 35;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_PAINT: u32 = 0x000F;
@@ -84,6 +86,8 @@ struct UiState {
     opts: InstallOptions,
     already_installed: bool,
     installed_ver: Option<String>,
+    started_in_uninstall_mode: bool,
+    delete_user_data: bool,
     progress: u32,
     status: String,
     error: String,
@@ -178,6 +182,9 @@ struct GdiplusStartupInput {
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(hmodule: *mut c_void, name: *const u8) -> *mut c_void;
+    fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+    fn GetLastError() -> u32;
+    fn CloseHandle(h: *mut c_void) -> i32;
 }
 
 #[cfg(windows)]
@@ -205,6 +212,9 @@ extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: *mut c_void) -> i32;
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut c_void;
+    fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
+    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
     fn InvalidateRect(hwnd: *mut c_void, rect: *const Rect, erase: i32) -> i32;
     fn BeginPaint(hwnd: *mut c_void, ps: *mut PaintStruct) -> *mut c_void;
     fn EndPaint(hwnd: *mut c_void, ps: *const PaintStruct) -> i32;
@@ -402,6 +412,9 @@ fn secondary_btn_rect() -> R {
 }
 fn left_btn_rect() -> R {
     R::new(24.0, H - 62.0, 114.0, 40.0)
+}
+fn delete_data_rect() -> R {
+    R::new(24.0, 310.0, W - 48.0, 74.0)
 }
 
 #[cfg(windows)]
@@ -714,11 +727,18 @@ fn hit_test(lx: f32, ly: f32) -> i32 {
             -1
         }
         Stage::UninstallConfirm => {
+            if delete_data_rect().contains(lx, ly) {
+                return ID_OPT_DELETE_DATA;
+            }
             if primary_btn_rect().contains(lx, ly) {
                 return ID_CONFIRM_UNINSTALL;
             }
             if secondary_btn_rect().contains(lx, ly) {
-                return ID_CLOSE;
+                return if st.started_in_uninstall_mode {
+                    ID_CLOSE
+                } else {
+                    ID_BACK_TO_SETUP
+                };
             }
             -1
         }
@@ -734,7 +754,7 @@ fn hit_test(lx: f32, ly: f32) -> i32 {
 
 #[cfg(windows)]
 fn start_worker(is_uninstall: bool) {
-    let opts = {
+    let (opts, delete_user_data) = {
         let mut guard = match STATE.lock() {
             Ok(g) => g,
             Err(_) => return,
@@ -748,7 +768,7 @@ fn start_worker(is_uninstall: bool) {
             "Preparing installation…".to_string()
         };
         st.error.clear();
-        st.opts.clone()
+        (st.opts.clone(), st.delete_user_data)
     };
 
     let hwnd_raw = MAIN_HWND.load(Ordering::Relaxed);
@@ -775,7 +795,7 @@ fn start_worker(is_uninstall: bool) {
         };
 
         let result = if is_uninstall {
-            run_uninstall(notify)
+            run_uninstall(delete_user_data, notify)
         } else {
             run_install(&opts, notify)
         };
@@ -891,6 +911,26 @@ unsafe fn handle_click(hwnd: *mut c_void, id: i32) {
             if let Ok(mut g) = STATE.lock() {
                 if let Some(st) = g.as_mut() {
                     st.stage = Stage::UninstallConfirm;
+                    st.delete_user_data = false;
+                }
+            }
+            HOVER.store(-1, Ordering::Relaxed);
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        ID_BACK_TO_SETUP => {
+            if let Ok(mut g) = STATE.lock() {
+                if let Some(st) = g.as_mut() {
+                    st.stage = Stage::Setup;
+                    st.delete_user_data = false;
+                }
+            }
+            HOVER.store(-1, Ordering::Relaxed);
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        ID_OPT_DELETE_DATA => {
+            if let Ok(mut g) = STATE.lock() {
+                if let Some(st) = g.as_mut() {
+                    st.delete_user_data = !st.delete_user_data;
                 }
             }
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -931,38 +971,53 @@ unsafe fn paint(hwnd: *mut c_void) {
     let old_bmp = SelectObject(mem, bmp);
     let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
 
-    let (stage, opts, already_installed, installed_ver, progress, status, error_msg) =
-        match STATE.lock() {
-            Ok(g) => match g.as_ref() {
-                Some(st) => (
-                    st.stage,
-                    st.opts.clone(),
-                    st.already_installed,
-                    st.installed_ver.clone(),
-                    st.progress,
-                    st.status.clone(),
-                    st.error.clone(),
-                ),
-                None => (
-                    Stage::Setup,
-                    InstallOptions::default(),
-                    false,
-                    None,
-                    0,
-                    String::new(),
-                    String::new(),
-                ),
-            },
-            Err(_) => (
+    let (
+        stage,
+        opts,
+        already_installed,
+        installed_ver,
+        started_in_uninstall_mode,
+        delete_user_data,
+        progress,
+        status,
+        error_msg,
+    ) = match STATE.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(st) => (
+                st.stage,
+                st.opts.clone(),
+                st.already_installed,
+                st.installed_ver.clone(),
+                st.started_in_uninstall_mode,
+                st.delete_user_data,
+                st.progress,
+                st.status.clone(),
+                st.error.clone(),
+            ),
+            None => (
                 Stage::Setup,
                 InstallOptions::default(),
                 false,
                 None,
+                false,
+                false,
                 0,
                 String::new(),
                 String::new(),
             ),
-        };
+        },
+        Err(_) => (
+            Stage::Setup,
+            InstallOptions::default(),
+            false,
+            None,
+            false,
+            false,
+            0,
+            String::new(),
+            String::new(),
+        ),
+    };
     let hover = HOVER.load(Ordering::Relaxed);
     let can_install = opts.install_desktop || opts.install_helper;
 
@@ -1165,8 +1220,40 @@ unsafe fn paint(hwnd: *mut c_void) {
                 let badge = R::new(W / 2.0 - 26.0, 134.0, 52.0, 52.0);
                 p.fill_ellipse(badge, 0x22EF_4444);
 
+                let del_r = delete_data_rect();
+                let del_h = hover == ID_OPT_DELETE_DATA;
+                let del_fill = if delete_user_data {
+                    0xFF1A_1318
+                } else if del_h {
+                    0xFF13_1824
+                } else {
+                    0xFF0E_121C
+                };
+                let del_stroke = if delete_user_data {
+                    0x80EF_4444
+                } else if del_h {
+                    0xFF34_3946
+                } else {
+                    0xFF22_2734
+                };
+                p.fill_round(del_r, 12.0, del_fill);
+                p.stroke_round(del_r, 12.0, del_stroke, if delete_user_data { 1.2 } else { 1.0 });
+
+                let cb = R::new(del_r.x + 16.0, del_r.y + 27.0, 20.0, 20.0);
+                if delete_user_data {
+                    p.fill_round(cb, 5.0, 0xFFEF_4444);
+                } else {
+                    p.fill_round(cb, 5.0, 0xFF0A_0D14);
+                    p.stroke_round(cb, 5.0, 0xFF3A_3F4B, 1.2);
+                }
+
                 let sr = secondary_btn_rect();
-                p.fill_round(sr, 10.0, if hover == ID_CLOSE { 0xFF1A_1F2B } else { 0xFF11_151F });
+                let cancel_h = if started_in_uninstall_mode {
+                    hover == ID_CLOSE
+                } else {
+                    hover == ID_BACK_TO_SETUP
+                };
+                p.fill_round(sr, 10.0, if cancel_h { 0xFF1A_1F2B } else { 0xFF11_151F });
                 p.stroke_round(sr, 10.0, 0xFF28_2D38, 1.0);
 
                 let pr = primary_btn_rect();
@@ -1423,6 +1510,42 @@ unsafe fn paint(hwnd: *mut c_void) {
                 R::new(48.0, 226.0, W - 96.0, 54.0).to_px(s),
                 DT_CENTER | DT_WORDBREAK,
             );
+
+            let del_r = delete_data_rect();
+            if delete_user_data {
+                draw_text(
+                    mem,
+                    f_icon_sm,
+                    cref(255, 255, 255),
+                    GLYPH_CHECK,
+                    R::new(del_r.x + 16.0, del_r.y + 27.0, 20.0, 20.0),
+                    s,
+                    DT_CENTER,
+                );
+            }
+            draw_text(
+                mem,
+                f_body,
+                if delete_user_data { cref(254, 202, 202) } else { cref(244, 244, 245) },
+                "Also delete user settings & saved profiles",
+                R::new(del_r.x + 48.0, del_r.y + 13.0, del_r.w - 64.0, 20.0),
+                s,
+                DT_LEFT,
+            );
+            let del_sub = if delete_user_data {
+                "Permanently deletes %APPDATA%\\Gauss, GaussHelper & Desktop WebView data."
+            } else {
+                "Kept by default in %APPDATA%\\Gauss so reinstalling restores your settings."
+            };
+            draw_text_px(
+                mem,
+                f_sub,
+                if delete_user_data { cref(248, 113, 113) } else { cref(148, 152, 164) },
+                del_sub,
+                R::new(del_r.x + 48.0, del_r.y + 36.0, del_r.w - 64.0, 30.0).to_px(s),
+                DT_LEFT | DT_WORDBREAK,
+            );
+
             draw_btn_label(mem, f_icon_sm, f_body, None, "Cancel", cref(212, 212, 216), secondary_btn_rect(), s);
             draw_btn_label(mem, f_icon_sm, f_body, Some(GLYPH_TRASH), "Uninstall", cref(255, 255, 255), primary_btn_rect(), s);
         }
@@ -1465,12 +1588,17 @@ unsafe fn paint(hwnd: *mut c_void) {
         Stage::DoneUninstall => {
             draw_text(mem, f_icon_lg, cref(52, 211, 153), GLYPH_CHECK, R::new(W / 2.0 - 28.0, 144.0, 56.0, 56.0), s, DT_CENTER);
             draw_text(mem, f_h2, cref(244, 244, 245), "Uninstall Complete", R::new(40.0, 212.0, W - 80.0, 24.0), s, DT_CENTER);
+            let done_uninstall_msg = if delete_user_data {
+                "Gauss Desktop, Gauss Helper, and all local user settings and profiles have been removed from your PC."
+            } else {
+                "Gauss Desktop and Gauss Helper have been cleanly removed. Your saved settings and profiles were kept."
+            };
             draw_text_px(
                 mem,
                 f_sub,
                 cref(161, 161, 170),
-                "Gauss Desktop and Gauss Helper have been cleanly removed from your PC.",
-                R::new(48.0, 242.0, W - 96.0, 42.0).to_px(s),
+                done_uninstall_msg,
+                R::new(48.0, 242.0, W - 96.0, 48.0).to_px(s),
                 DT_CENTER | DT_WORDBREAK,
             );
             draw_btn_label(mem, f_icon_sm, f_body, None, "Close", cref(11, 14, 21), primary_btn_rect(), s);
@@ -1609,9 +1737,51 @@ fn primary_dpi() -> u32 {
     96
 }
 
+#[cfg(windows)]
+struct SetupInstanceGuard(*mut c_void);
+
+#[cfg(windows)]
+impl Drop for SetupInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_setup_instance_guard() -> Option<SetupInstanceGuard> {
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_RESTORE: i32 = 9;
+    let mutex_name = wide("Local\\GaussSetupSingleInstance");
+    let class_name = wide("GaussSetupWindow");
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, mutex_name.as_ptr());
+        if handle.is_null() {
+            return Some(SetupInstanceGuard(std::ptr::null_mut()));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            let existing = FindWindowW(class_name.as_ptr(), std::ptr::null());
+            if !existing.is_null() {
+                ShowWindow(existing, SW_RESTORE);
+                SetForegroundWindow(existing);
+            }
+            return None;
+        }
+        Some(SetupInstanceGuard(handle))
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     {
+        let Some(_instance_guard) = acquire_setup_instance_guard() else {
+            return;
+        };
+
         enable_high_dpi();
         let dpi = primary_dpi();
         DPI.store(dpi, Ordering::SeqCst);
@@ -1647,6 +1817,8 @@ fn main() {
                 opts,
                 already_installed: has_desk || has_help,
                 installed_ver,
+                started_in_uninstall_mode: uninstall_mode,
+                delete_user_data: false,
                 progress: 0,
                 status: String::new(),
                 error: String::new(),

@@ -1,6 +1,6 @@
 [package]
 name = "gauss"
-version = "1.0.7"
+version = "1.1.0"
 description = "Open-source Hall-effect keyboard configurator for Akko MOD007S V3 HE / YOTD V2"
 authors = ["ItzBrooksFTW"]
 license = "AGPL-3.0-only"
