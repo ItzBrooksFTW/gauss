@@ -112,33 +112,43 @@ interface GithubReleaseApiItem {
 }
 
 function extractDownloadableRelease(
-  data: GithubReleaseApiItem | null | undefined
+  data: GithubReleaseApiItem | null | undefined,
+  preferredAssetName?: string
 ): LatestReleaseInfo | null {
   if (!data || data.draft || data.prerelease) return null;
   const tag = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
   if (!tag) return null;
 
-  const setupAsset = Array.isArray(data.assets)
-    ? data.assets.find(
-        (a) =>
-          a.name?.toLowerCase() === 'gauss-setup.exe' &&
-          typeof a.browser_download_url === 'string' &&
-          a.browser_download_url.length > 0
-      )
-    : undefined;
-  if (!setupAsset?.browser_download_url) return null;
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const findAsset = (wanted: string) =>
+    assets.find(
+      (a) =>
+        a.name?.toLowerCase() === wanted &&
+        typeof a.browser_download_url === 'string' &&
+        a.browser_download_url.length > 0
+    );
+
+  const chosenAsset =
+    (preferredAssetName ? findAsset(preferredAssetName.toLowerCase()) : undefined) ??
+    findAsset('gauss-setup.exe') ??
+    findAsset('gauss.exe') ??
+    findAsset('gauss-helper.exe');
+  if (!chosenAsset?.browser_download_url) return null;
 
   return {
     version: normalizeVersion(tag),
     tag,
     releaseUrl: data.html_url || GAUSS_RELEASES_URL,
-    downloadUrl: setupAsset.browser_download_url,
+    downloadUrl: chosenAsset.browser_download_url,
     publishedAt: data.published_at ?? null,
     fetchedAt: Date.now(),
   };
 }
 
-export async function fetchLatestGithubRelease(force = false): Promise<LatestReleaseInfo | null> {
+export async function fetchLatestGithubRelease(
+  force = false,
+  preferredAssetName?: string
+): Promise<LatestReleaseInfo | null> {
   if (!force) {
     const cached = readCache();
     if (cached) return cached;
@@ -155,14 +165,14 @@ export async function fetchLatestGithubRelease(force = false): Promise<LatestRel
     });
     if (!res.ok) return null;
     const data = (await res.json()) as GithubReleaseApiItem;
-    const latestInfo = extractDownloadableRelease(data);
+    const latestInfo = extractDownloadableRelease(data, preferredAssetName);
     if (latestInfo) {
       writeCache(latestInfo);
       return latestInfo;
     }
 
-    // Latest release tag exists but Gauss-Setup.exe is not attached yet (e.g. mid-upload).
-    // Fall back to the newest published release that actually has Gauss-Setup.exe uploaded.
+    // Latest release tag exists but binary assets are not attached yet (e.g. mid-upload).
+    // Fall back to the newest published release that actually has downloadable binaries uploaded.
     const listRes = await fetch(RELEASES_LIST_API, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github+json' },
@@ -173,7 +183,10 @@ export async function fetchLatestGithubRelease(force = false): Promise<LatestRel
     const items = (await listRes.json()) as unknown;
     if (!Array.isArray(items)) return null;
     for (const item of items) {
-      const candidate = extractDownloadableRelease(item as GithubReleaseApiItem);
+      const candidate = extractDownloadableRelease(
+        item as GithubReleaseApiItem,
+        preferredAssetName
+      );
       if (candidate) {
         writeCache(candidate);
         return candidate;
@@ -260,8 +273,9 @@ export async function checkForUpdates(opts: {
     : Promise.resolve(null);
 
   const shouldCheckBinary = isDesktop || Boolean(helperVersion);
+  const preferredAsset = isDesktop ? 'gauss.exe' : 'gauss-helper.exe';
   const releasePromise: Promise<LatestReleaseInfo | null> = shouldCheckBinary
-    ? fetchLatestGithubRelease(force)
+    ? fetchLatestGithubRelease(force, preferredAsset)
     : Promise.resolve(null);
 
   const [web, release] = await Promise.all([webPromise, releasePromise]);

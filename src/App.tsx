@@ -60,7 +60,9 @@ import {
   RGB_EFFECTS,
   TRAVEL_SHIFT_MULTIPLIERS,
   TRAVEL_STEP_OPTIONS,
+  UK_ISO_KEYS,
   formatAkkoKeycode,
+  resolveKeyDomCodes,
 } from './data/ukIsoLayout';
 import { useOsKeyboardLayout } from './hooks/useOsKeyboardLayout';
 import { AkkoV509Transport } from './protocol/akkoV509';
@@ -74,14 +76,19 @@ import {
   gamepadPlayChime,
   gamepadSetHotkey,
   cancelLaunchHelper,
+  getDesktopUpdateState,
   getHelperPhase,
+  getHelperUpdateStatus,
   getHelperVersion,
   getWebAppActive,
   hideToTray,
+  installDesktopUpdate,
   isDesktopAppDetected,
   isHelperConnected,
   isTauriDesktop,
+  listenDesktopUpdateProgress,
   listenGamepadHotkeyPressed,
+  listenHelperUpdateStatus,
   listenTrayGamepadToggle,
   listenTrayKnobFilterToggle,
   listenTrayProfileSwitch,
@@ -99,8 +106,10 @@ import {
   subscribeHelperStatus,
   syncHelperPrefs,
   syncTrayState,
+  triggerHelperUpdateCheck,
   tryLaunchHelper,
   updateTrayTooltip,
+  type AppUpdateSnapshot,
   type GamepadConfig,
   type GamepadHotkey,
   type HelperPhase,
@@ -184,6 +193,10 @@ function GaussApp() {
   const [liveTravel, setLiveTravel] = useState<Record<number, number>>({});
   const [lastTravelEvent, setLastTravelEvent] = useState<{ keyIdx: number; seq: number; ts: number } | null>(null);
   const travelSeqRef = useRef(0);
+  const [osPressedCodes, setOsPressedCodes] = useState<Set<string>>(() => new Set());
+  const [windowFocused, setWindowFocused] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hasFocus() : true
+  );
   const [liveAdc, setLiveAdc] = useState<Record<number, number>>({});
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [adcPolling, setAdcPolling] = useState(false);
@@ -408,6 +421,56 @@ function GaussApp() {
       window.removeEventListener('pointerup', onPointerUp, true);
     };
   }, [appKeyGuard]);
+
+  // Track real OS keydown/keyup events from the keyboard so visualizers reflect actual hardware actuation
+  const isHardwareConnected = Boolean(snapshot && snapshot.info.protocolType !== 'simulator');
+  useEffect(() => {
+    if (!isHardwareConnected) {
+      setOsPressedCodes((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    const clearPressed = () => {
+      setOsPressedCodes((prev) => (prev.size === 0 ? prev : new Set()));
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.code) return;
+      setOsPressedCodes((prev) => {
+        if (prev.has(e.code)) return prev;
+        const next = new Set(prev);
+        next.add(e.code);
+        return next;
+      });
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!e.code) return;
+      setOsPressedCodes((prev) => {
+        if (!prev.has(e.code)) return prev;
+        const next = new Set(prev);
+        next.delete(e.code);
+        return next;
+      });
+    };
+    const onFocus = () => setWindowFocused(true);
+    const onBlur = () => {
+      setWindowFocused(false);
+      clearPressed();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) clearPressed();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isHardwareConnected]);
 
   const flashStatus = useCallback((msg: string) => {
     setStatusMsg(msg);
@@ -846,7 +909,7 @@ function GaussApp() {
       await transportRef.current.setKeyboardSettings(nextSettings);
       await transportRef.current.setPowerFlags(true, snapshot.settings.winLock);
       setSnapshot({ ...snapshot, settings: nextSettings });
-      flashStatus('Applied Max Competitive preset (8K · 0.10 mm · Anti-Jitter OFF · RGB OFF)');
+      flashStatus('Applied Max Competitive preset (8K · RT Stabilizer OFF · Falsetouch Guard OFF · RGB OFF)');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1607,7 +1670,82 @@ function GaussApp() {
   const buildId = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
   const [updateStatus, setUpdateStatus] = useState<AllUpdatesStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [binaryUpdateProgress, setBinaryUpdateProgress] = useState<AppUpdateSnapshot | null>(null);
   const lastAutoCheckRef = useRef<number>(0);
+  const prevHelperVersionRef = useRef<string | null>(null);
+
+  const isBinaryUpdating =
+    binaryUpdateProgress?.phase === 'checking' ||
+    binaryUpdateProgress?.phase === 'downloading' ||
+    binaryUpdateProgress?.phase === 'verifying' ||
+    binaryUpdateProgress?.phase === 'installing' ||
+    binaryUpdateProgress?.phase === 'restarting';
+
+  const handleInstallDesktopUpdate = useCallback(async () => {
+    if (!isDesktop || isBinaryUpdating) return;
+    try {
+      await installDesktopUpdate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBinaryUpdateProgress({
+        phase: 'error',
+        currentVersion: appVersion,
+        latestVersion: updateStatus?.binary?.latestVersion ?? null,
+        releaseUrl: updateStatus?.binary?.releaseUrl ?? null,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        message: null,
+        error: msg,
+        checkedAtMs: Date.now(),
+      });
+      flashStatus(`Update failed: ${msg}`);
+    }
+  }, [isDesktop, isBinaryUpdating, appVersion, updateStatus?.binary, flashStatus]);
+
+  useEffect(() => {
+    if (isDesktop) {
+      let unlisten: (() => void) | null = null;
+      void getDesktopUpdateState().then((s) => {
+        if (s && s.phase !== 'idle') setBinaryUpdateProgress(s);
+      });
+      void listenDesktopUpdateProgress((s) => {
+        setBinaryUpdateProgress(s);
+      }).then((fn) => {
+        unlisten = fn;
+      });
+      return () => {
+        unlisten?.();
+      };
+    }
+
+    if (helperConnected) {
+      const curVer = getHelperVersion();
+      if (
+        prevHelperVersionRef.current &&
+        curVer &&
+        curVer !== prevHelperVersionRef.current
+      ) {
+        flashStatus(`Gauss Helper updated to v${curVer}`);
+        setBinaryUpdateProgress(null);
+      }
+      if (curVer) {
+        prevHelperVersionRef.current = curVer;
+      }
+
+      void getHelperUpdateStatus().then((s) => {
+        if (s && s.phase !== 'idle') setBinaryUpdateProgress(s);
+      });
+      const unsub = listenHelperUpdateStatus((s) => {
+        setBinaryUpdateProgress(s);
+      });
+      return () => {
+        unsub();
+      };
+    }
+
+    setBinaryUpdateProgress((prev) => (prev?.phase === 'restarting' ? prev : null));
+  }, [isDesktop, helperConnected, flashStatus]);
 
   const handleCheckUpdates = useCallback(
     async (force = false) => {
@@ -1623,14 +1761,26 @@ function GaussApp() {
         lastAutoCheckRef.current = Date.now();
         setUpdateStatus(res);
 
+        // Keep Helper's native tray menu synced immediately when a newer Helper version is detected
+        if (!isDesktop && helperConnected && (force || res.binary?.hasUpdate)) {
+          void triggerHelperUpdateCheck();
+        }
+
         if (force) {
           const msgs: string[] = [];
           if (res.web?.hasUpdate) {
             msgs.push('New Web App update ready — click Update to refresh');
           }
           if (res.binary?.hasUpdate) {
-            const label = res.binary.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper';
-            msgs.push(`${label} update available: v${res.binary.currentVersion} → v${res.binary.latestVersion}`);
+            if (res.binary.target === 'desktop') {
+              msgs.push(
+                `Gauss Desktop update available: v${res.binary.currentVersion} → v${res.binary.latestVersion}`
+              );
+            } else {
+              msgs.push(
+                `Gauss Helper v${res.binary.latestVersion} available — update from the Helper tray menu`
+              );
+            }
           }
           if (msgs.length > 0) {
             flashStatus(msgs.join(' · '));
@@ -1993,9 +2143,17 @@ function GaussApp() {
 
   useEffect(() => {
     if (!hasNative) return;
+    const desktopUpdateVer =
+      isDesktop && updateStatus?.binary?.hasUpdate
+        ? updateStatus.binary.latestVersion
+        : null;
     if (!snapshot) {
       if (isDesktop) {
-        void updateTrayTooltip('Gauss — Not Connected');
+        void updateTrayTooltip(
+          desktopUpdateVer
+            ? `Gauss — Update v${desktopUpdateVer} available · Not Connected`
+            : 'Gauss — Not Connected'
+        );
       }
       void syncTrayState({
         connected: false,
@@ -2007,6 +2165,7 @@ function GaussApp() {
         knobActionsLabel,
         gamepadEnabled: false,
         gamepadPresetLabel: gamepadPresetName,
+        updateAvailableVersion: desktopUpdateVer,
       });
       return;
     }
@@ -2014,7 +2173,11 @@ function GaussApp() {
     const isSim = transportRef.current?.isSimulator ?? false;
     const modeTag = isSim ? 'Demo' : snapshot.info.firmwareVersion;
     if (isDesktop) {
-      void updateTrayTooltip(`Gauss — P${snapshot.settings.profile + 1} · ${poll} (${modeTag})`);
+      void updateTrayTooltip(
+        desktopUpdateVer
+          ? `Gauss — Update v${desktopUpdateVer} available · P${snapshot.settings.profile + 1} · ${poll} (${modeTag})`
+          : `Gauss — P${snapshot.settings.profile + 1} · ${poll} (${modeTag})`
+      );
     }
     void syncTrayState({
       connected: true,
@@ -2026,6 +2189,7 @@ function GaussApp() {
       knobActionsLabel,
       gamepadEnabled: gamepadConfig.enabled,
       gamepadPresetLabel: gamepadPresetName,
+      updateAvailableVersion: desktopUpdateVer,
     });
   }, [
     hasNative,
@@ -2037,6 +2201,8 @@ function GaussApp() {
     knobActionsLabel,
     gamepadConfig.enabled,
     gamepadPresetName,
+    updateStatus?.binary?.hasUpdate,
+    updateStatus?.binary?.latestVersion,
   ]);
 
   const handleToggleMinimizeToTray = (next: boolean) => {
@@ -2128,6 +2294,41 @@ function GaussApp() {
     }
     return out;
   }, [gamepadConfig.bindings]);
+
+  // Real keyboard actuation per keyIdx from live OS keydown/keyup events.
+  // Keys omitted from this map (simulator, unfocused window, Fn/macros/media, or Gamepad-suppressed keys)
+  // gracefully fall back to firmware-accurate analog visualization.
+  const hardwareActuatedKeys = useMemo(() => {
+    const out: Record<number, boolean> = {};
+    if (!snapshot || snapshot.info.protocolType === 'simulator' || !windowFocused) {
+      return out;
+    }
+    const suppressed =
+      gamepadConfig.enabled && gamepadConfig.suppressKeys
+        ? new Set(gamepadConfig.bindings.map((b) => b.keyIdx))
+        : null;
+    for (const k of UK_ISO_KEYS) {
+      if (suppressed?.has(k.keyIdx)) continue;
+      const codes = resolveKeyDomCodes(
+        k.keyIdx,
+        snapshot.keymaps.base,
+        snapshot.settings,
+        snapshot.keys[k.keyIdx]?.mode,
+        snapshot.actionSlots
+      );
+      if (codes.length > 0) {
+        out[k.keyIdx] = codes.some((c) => osPressedCodes.has(c));
+      }
+    }
+    return out;
+  }, [
+    snapshot,
+    windowFocused,
+    osPressedCodes,
+    gamepadConfig.enabled,
+    gamepadConfig.suppressKeys,
+    gamepadConfig.bindings,
+  ]);
 
   const navItems: {
     id: StudioTab;
@@ -2310,36 +2511,100 @@ function GaussApp() {
               </div>
             )}
 
-            {updateStatus?.binary?.hasUpdate && (
-              <div className="mx-auto mt-3 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left">
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-amber-200">
-                    {updateStatus.binary.target === 'desktop'
-                      ? 'New Gauss Desktop Version Available'
-                      : 'New Gauss Helper Version Available'}
+            {(updateStatus?.binary?.hasUpdate || isBinaryUpdating) && (
+              <div className="mx-auto mt-3 max-w-xl space-y-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-amber-200">
+                      {isDesktop
+                        ? 'New Gauss Desktop Version Available'
+                        : 'New Gauss Helper Version Available'}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-amber-200/85">
+                      {binaryUpdateProgress?.phase === 'error' && binaryUpdateProgress.error ? (
+                        <span className="text-red-300">{binaryUpdateProgress.error}</span>
+                      ) : isBinaryUpdating ? (
+                        binaryUpdateProgress?.phase === 'downloading' ? (
+                          `Downloading v${updateStatus?.binary?.latestVersion ?? binaryUpdateProgress.latestVersion ?? ''}… ${binaryUpdateProgress.percent}%`
+                        ) : (
+                          binaryUpdateProgress?.message || 'Installing update…'
+                        )
+                      ) : isDesktop ? (
+                        <span className="font-mono">
+                          v{updateStatus!.binary!.currentVersion} → v{updateStatus!.binary!.latestVersion}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-mono">
+                            v{updateStatus!.binary!.currentVersion} → v{updateStatus!.binary!.latestVersion}
+                          </span>{' '}
+                          — right-click the <strong>Gauss Helper</strong> icon in your system tray to download &amp; restart.
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-amber-200/80">
-                    v{updateStatus.binary.currentVersion} → v{updateStatus.binary.latestVersion}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isDesktop ? (
+                      <button
+                        type="button"
+                        disabled={isBinaryUpdating}
+                        onClick={() => void handleInstallDesktopUpdate()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-65"
+                      >
+                        {isBinaryUpdating ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {binaryUpdateProgress?.phase === 'downloading'
+                              ? `${binaryUpdateProgress.percent}%`
+                              : binaryUpdateProgress?.phase === 'restarting'
+                                ? 'Restarting…'
+                                : 'Installing…'}
+                          </>
+                        ) : (
+                          <>
+                            <Download className="h-3.5 w-3.5" />
+                            {binaryUpdateProgress?.phase === 'error' ? 'Retry Update' : 'Update Now'}
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-2 font-mono text-[11px] font-semibold text-amber-200">
+                        {isBinaryUpdating ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            {binaryUpdateProgress?.phase === 'downloading'
+                              ? `Updating ${binaryUpdateProgress.percent}%`
+                              : 'Restarting…'}
+                          </>
+                        ) : (
+                          <>Update in Tray Menu</>
+                        )}
+                      </span>
+                    )}
+                    <a
+                      href={updateStatus?.binary?.releaseUrl ?? GAUSS_RELEASES_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-medium text-amber-200 transition hover:border-amber-400"
+                    >
+                      Notes
+                    </a>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <a
-                    href={updateStatus.binary.downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Download Update
-                  </a>
-                  <a
-                    href={updateStatus.binary.releaseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-xl border border-amber-500/35 bg-zinc-950/60 px-2.5 py-2 text-[11px] font-medium text-amber-200 transition hover:border-amber-400"
-                  >
-                    Notes
-                  </a>
-                </div>
+                {isBinaryUpdating && (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-amber-500/20">
+                    <div
+                      className="h-full rounded-full bg-amber-400 transition-all duration-150"
+                      style={{
+                        width: `${
+                          binaryUpdateProgress?.phase === 'downloading'
+                            ? Math.max(6, binaryUpdateProgress.percent)
+                            : 100
+                        }%`,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -2674,19 +2939,43 @@ function GaussApp() {
                     </button>
                   </Tooltip>
                 )}
-                {updateStatus?.binary?.hasUpdate && (
+                {(updateStatus?.binary?.hasUpdate || isBinaryUpdating) && (
                   <Tooltip
-                    content={`Download Gauss Setup to update ${updateStatus.binary.target === 'desktop' ? 'Gauss Desktop' : 'Gauss Helper'} from v${updateStatus.binary.currentVersion} to v${updateStatus.binary.latestVersion}`}
+                    content={
+                      isDesktop
+                        ? isBinaryUpdating
+                          ? binaryUpdateProgress?.message || 'Updating Gauss Desktop…'
+                          : `Click to download and install Gauss Desktop v${updateStatus?.binary?.latestVersion ?? ''} in place`
+                        : `Gauss Helper v${updateStatus?.binary?.latestVersion ?? ''} is available — right-click the Gauss Helper icon in your system tray to update`
+                    }
                   >
-                    <a
-                      href={updateStatus.binary.downloadUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
+                    <button
+                      type="button"
+                      disabled={isDesktop && isBinaryUpdating}
+                      onClick={() => {
+                        if (isDesktop) {
+                          void handleInstallDesktopUpdate();
+                        } else {
+                          setActiveTab('appSettings');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25 disabled:opacity-75"
                     >
-                      <Download className="h-3 w-3 text-amber-400" />
-                      {updateStatus.binary.target === 'desktop' ? 'Update' : 'Helper'} v{updateStatus.binary.latestVersion}
-                    </a>
+                      {isBinaryUpdating ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                      ) : (
+                        <Download className="h-3 w-3 text-amber-400" />
+                      )}
+                      {isBinaryUpdating
+                        ? binaryUpdateProgress?.phase === 'downloading'
+                          ? `Updating ${binaryUpdateProgress.percent}%`
+                          : binaryUpdateProgress?.phase === 'restarting'
+                            ? 'Restarting…'
+                            : 'Updating…'
+                        : isDesktop
+                          ? `Update v${updateStatus?.binary?.latestVersion ?? ''}`
+                          : `Helper v${updateStatus?.binary?.latestVersion ?? ''} (Tray)`}
+                    </button>
                   </Tooltip>
                 )}
                 {!isDesktop && helperConnected && (
@@ -2735,7 +3024,7 @@ function GaussApp() {
                     Fn {snapshot.settings.activeFnLayer + 1}
                   </button>
                 </Tooltip>
-                <Tooltip content="Minimum travel step & anti-jitter clamp — click to adjust in Keyboard Settings">
+                <Tooltip content="RT Stabilizer Filter & Falsetouch Guard — click to adjust in Keyboard Settings">
                   <button
                     onClick={() => setActiveTab('settings')}
                     className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
@@ -2743,8 +3032,8 @@ function GaussApp() {
                         : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                       }`}
                   >
-                    Step: {effectiveFloorMm.toFixed(2)}mm
-                    {snapshot.settings.antiJitter ? ' · Clamp ON' : ''}
+                    Floor: {effectiveFloorMm.toFixed(2)}mm
+                    {snapshot.settings.antiJitter ? ' · Guard ON' : ''}
                   </button>
                 </Tooltip>
                 <Tooltip content="Current onboard RGB lighting mode — click to configure Lighting">
@@ -2790,6 +3079,8 @@ function GaussApp() {
                 hoveredFeature={hoveredFeature}
                 liveTravel={liveTravel}
                 liveAdc={liveAdc}
+                hardwareActuatedKeys={hardwareActuatedKeys}
+                antiJitter={snapshot.settings.antiJitter}
                 osLayoutMap={osLayout.layoutMap}
                 osShiftedMap={osLayout.shiftedMap}
                 osLayoutLabel={osLayout.detectedName}
@@ -2810,7 +3101,9 @@ function GaussApp() {
                 <PerformancePanel
                   selectedKeys={selectedKeys}
                   keys={snapshot.keys}
+                  settings={snapshot.settings}
                   liveTravel={liveTravel}
+                  hardwareActuatedKeys={hardwareActuatedKeys}
                   lastTravelEvent={lastTravelEvent}
                   osLayoutMap={osLayout.layoutMap}
                   busy={busy}
@@ -3005,6 +3298,8 @@ function GaussApp() {
                   updateStatus={updateStatus}
                   checkingUpdate={checkingUpdate}
                   onCheckUpdates={handleCheckUpdates}
+                  binaryUpdateProgress={binaryUpdateProgress}
+                  onInstallDesktopUpdate={handleInstallDesktopUpdate}
                   onNotify={flashStatus}
                 />
               )}
@@ -3018,6 +3313,8 @@ function GaussApp() {
                   updateStatus={updateStatus}
                   checkingUpdate={checkingUpdate}
                   onCheckUpdates={handleCheckUpdates}
+                  binaryUpdateProgress={binaryUpdateProgress}
+                  onInstallDesktopUpdate={handleInstallDesktopUpdate}
                 />
               )}
             </div>

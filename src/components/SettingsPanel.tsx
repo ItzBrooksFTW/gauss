@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertOctagon,
   Cpu,
@@ -11,8 +11,15 @@ import {
 } from 'lucide-react';
 import { POLLING_RATES } from '../data/ukIsoLayout';
 import type { DeviceSettings } from '../protocol/types';
-import { CommitSlider } from './CommitSlider';
 import { Tooltip } from './Tooltip';
+
+const RT_STABILIZER_LEVELS = [
+  { level: 0, label: 'OFF', floorMm: '0.10' },
+  { level: 1, label: '25%', floorMm: '0.15' },
+  { level: 2, label: '50%', floorMm: '0.20' },
+  { level: 3, label: '75%', floorMm: '0.25' },
+  { level: 4, label: '100%', floorMm: '0.30' },
+] as const;
 
 interface SettingsPanelProps {
   settings: DeviceSettings;
@@ -39,15 +46,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onFactoryReset,
   onRebootBootloader,
 }) => {
-  const [draftStab, setDraftStab] = useState(settings.stabilizerLevel);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmBoot, setConfirmBoot] = useState(false);
 
-  useEffect(() => {
-    setDraftStab(settings.stabilizerLevel);
-  }, [settings.stabilizerLevel]);
-
-  const effectiveFloorMm = 0.1 + 0.05 * draftStab;
+  const stabLevel = settings.stabilizerLevel;
+  const effectiveFloorMm = 0.1 + 0.05 * stabLevel;
+  const stabOption = RT_STABILIZER_LEVELS.find((o) => o.level === stabLevel);
+  const stabBadgeLabel = stabOption ? stabOption.label : `Lv ${stabLevel}`;
 
   return (
     <div className="grid gap-4 lg:grid-cols-3">
@@ -58,7 +63,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <Gauge className="h-4 w-4 text-sky-400" />
             <h3 className="text-sm font-semibold text-zinc-100">USB Polling &amp; Performance</h3>
           </div>
-          <Tooltip content="Sets 8000 Hz, Minimum Step 0.10 mm, Anti-Jitter OFF & RGB OFF for lowest latency">
+          <Tooltip content="Sets 8000 Hz, RT Stabilizer OFF (0.10 mm floor), Falsetouch Guard OFF & RGB OFF for lowest latency">
             <button
               disabled={busy}
               onClick={onOptimizeV509}
@@ -94,44 +99,62 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
         </div>
 
-        {/* Minimum Travel Step */}
+        {/* RT Stabilizer Filter */}
         <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
-          <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className="font-medium text-zinc-200">Minimum Travel Step</span>
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-medium text-zinc-200">RT Stabilizer Filter</span>
             <span
               className={`font-mono font-semibold ${
-                draftStab === 0 ? 'text-emerald-400' : 'text-amber-400'
+                stabLevel === 0 ? 'text-emerald-400' : 'text-amber-400'
               }`}
             >
-              Lv {draftStab} ({effectiveFloorMm.toFixed(2)} mm)
+              {stabBadgeLabel} ({effectiveFloorMm.toFixed(2)} mm floor)
             </span>
           </div>
-          <CommitSlider
-            min={0}
-            max={5}
-            step={1}
-            showSteppers
-            value={settings.stabilizerLevel}
-            onDraftChange={setDraftStab}
-            onCommit={(v) => onUpdateSettings({ ...settings, stabilizerLevel: v })}
-          />
-          <p className="mt-1.5 text-[11px] text-zinc-400">
-            Keep at <strong className="text-emerald-400">0</strong> for the finest actuation step (0.10 mm).
-            Higher levels add +0.05 mm each.
+          <div className="grid grid-cols-5 gap-1.5">
+            {RT_STABILIZER_LEVELS.map((opt) => {
+              const active = stabLevel === opt.level;
+              return (
+                <button
+                  key={opt.level}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onUpdateSettings({ ...settings, stabilizerLevel: opt.level })}
+                  className={`rounded-xl border px-1.5 py-2 text-center transition ${
+                    active
+                      ? opt.level === 0
+                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                        : 'border-amber-400 bg-amber-500/15 text-amber-200'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-mono text-[11px] font-bold">{opt.label}</div>
+                  <div className="font-mono text-[9px] text-zinc-500">{opt.floorMm} mm</div>
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-[11px] text-zinc-400">
+            Keep <strong className="text-emerald-400">OFF</strong> for stock V509&apos;s finest{' '}
+            <span className="font-mono text-zinc-300">0.10 mm</span> live travel-delta floor
+            (thresholds remain stored in <span className="font-mono text-zinc-300">0.005 mm</span> units).
+            Each filter step adds <span className="font-mono text-zinc-300">+0.05 mm</span> hysteresis.
           </p>
         </div>
 
-        {/* Anti-Jitter */}
-        <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+        {/* Falsetouch Guard */}
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
           <div>
-            <div className="text-xs font-medium text-zinc-200">Global Anti-Jitter Clamp</div>
-            <div className="text-[11px] text-zinc-400">Clamps actuation ≥ 0.30 mm when ON.</div>
+            <div className="text-xs font-medium text-zinc-200">Falsetouch Guard</div>
+            <div className="text-[11px] text-zinc-400">
+              Clamps actuation ≥ 0.30 mm and RT / bottom deadzone ≥ RT Stabilizer floor when ON.
+            </div>
           </div>
           <button
             type="button"
             disabled={busy}
             onClick={() => onUpdateSettings({ ...settings, antiJitter: !settings.antiJitter })}
-            className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+            className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-bold ${
               settings.antiJitter
                 ? 'bg-amber-500 text-zinc-950'
                 : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-300'

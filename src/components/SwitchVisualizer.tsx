@@ -12,6 +12,12 @@ interface SwitchVisualizerProps {
   topDeadzoneUnits: number;
   bottomDeadzoneUnits: number;
   liveTravelUnits: number;
+  /** Real hardware key state from OS keydown/keyup; undefined when unavailable (simulator/unfocused/non-OS key) */
+  hardwareActuated?: boolean;
+  /** Falsetouch Guard (+0xE3): clamps actuation >= 0.30 mm and RT/bottom deadzone >= RT Stabilizer floor */
+  antiJitter?: boolean;
+  /** RT Stabilizer Filter level (+0xE5): floor = 0.10 + 0.05 * level mm */
+  stabilizerLevel?: number;
   maxTravelMm?: number;
   autoDetected?: boolean;
   waitingForKey?: boolean;
@@ -46,6 +52,9 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   topDeadzoneUnits,
   bottomDeadzoneUnits,
   liveTravelUnits,
+  hardwareActuated,
+  antiJitter = false,
+  stabilizerLevel = 0,
   maxTravelMm = 3.4,
   autoDetected = false,
   waitingForKey = false,
@@ -88,13 +97,45 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   }, [keyId, keyLabel, rtEnabled]);
 
   // Exact V509 firmware thresholds (FUN_0800f2f4)
-  const effectivePressMm = Math.min(maxTravelMm, actMm + topDzMm);
+  const stabFloorMm = 0.1 + 0.05 * Math.max(0, stabilizerLevel);
+  const configuredPressMm = Math.min(maxTravelMm, actMm + topDzMm);
+  const effectivePressMm = antiJitter
+    ? Math.min(maxTravelMm, Math.max(0.3, configuredPressMm))
+    : configuredPressMm;
+  const effectiveRtPressMm = antiJitter ? Math.max(stabFloorMm, rtPressMm) : rtPressMm;
+  const effectiveRtRelMm = antiJitter ? Math.max(stabFloorMm, rtRelMm) : rtRelMm;
+  const effectiveBotDzMm = antiJitter ? Math.max(stabFloorMm, botDzMm) : botDzMm;
+  const guardClampingAct = Boolean(antiJitter && configuredPressMm < 0.3);
   const relMarkerMm = Math.min(maxTravelMm, relMm + topDzMm);
-  const effectiveBottomMm = Math.max(effectivePressMm, maxTravelMm - botDzMm);
+  const effectiveBottomMm = Math.max(effectivePressMm, maxTravelMm - effectiveBotDzMm);
   const rtTopResetMm = Math.min(effectivePressMm, topDzMm + 0.1);
 
+  const isPreviewDragging = testMm > 0;
+  const useLiveHw = hardwareActuated !== undefined && !isPreviewDragging;
+
   const st = trigRef.current;
-  if (clampedMm < (rtEnabled ? rtTopResetMm : Math.max(0.01, topDzMm))) {
+  if (useLiveHw) {
+    // Live hardware mode: actuation comes directly from real OS keydown/keyup sent by the keyboard.
+    // Track peak/valley around real edges only to render RT RELEASED and the dynamic RT guide line.
+    if (clampedMm < (rtEnabled ? rtTopResetMm : Math.max(0.01, topDzMm)) && !hardwareActuated) {
+      st.rtArmed = false;
+      st.passedRel = false;
+      st.waitReset = false;
+      st.peakMm = 0;
+      st.valleyMm = 0;
+    } else if (hardwareActuated && !st.active) {
+      st.rtArmed = rtEnabled;
+      st.peakMm = clampedMm;
+      st.valleyMm = clampedMm;
+    } else if (!hardwareActuated && st.active) {
+      st.valleyMm = clampedMm;
+    } else if (hardwareActuated) {
+      if (clampedMm > st.peakMm) st.peakMm = clampedMm;
+    } else if (rtEnabled && st.rtArmed) {
+      if (clampedMm < st.valleyMm) st.valleyMm = clampedMm;
+    }
+    st.active = hardwareActuated;
+  } else if (clampedMm < (rtEnabled ? rtTopResetMm : Math.max(0.01, topDzMm))) {
     st.active = false;
     st.rtArmed = false;
     st.passedRel = false;
@@ -146,7 +187,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       if (clampedMm > st.peakMm) {
         st.peakMm = clampedMm;
       }
-      if (clampedMm <= st.peakMm - rtRelMm) {
+      if (clampedMm <= st.peakMm - effectiveRtRelMm) {
         st.active = false;
         st.valleyMm = clampedMm;
       }
@@ -154,20 +195,20 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       if (clampedMm < st.valleyMm) {
         st.valleyMm = clampedMm;
       }
-      if (clampedMm >= st.valleyMm + rtPressMm) {
+      if (clampedMm >= st.valleyMm + effectiveRtPressMm) {
         st.active = true;
         st.peakMm = clampedMm;
       }
     }
   }
 
-  const isActuated = st.active;
-  const isRtReset = rtEnabled && st.rtArmed && !st.active;
+  const isActuated = useLiveHw ? hardwareActuated : st.active;
+  const isRtReset = rtEnabled && st.rtArmed && !isActuated;
   const dynamicRtThresholdMm =
     rtEnabled && st.rtArmed
-      ? st.active
-        ? Math.max(rtTopResetMm, st.peakMm - rtRelMm)
-        : Math.min(effectiveBottomMm, st.valleyMm + rtPressMm)
+      ? isActuated
+        ? Math.max(rtTopResetMm, st.peakMm - effectiveRtRelMm)
+        : Math.min(effectiveBottomMm, st.valleyMm + effectiveRtPressMm)
       : null;
 
   // === Wide Gauss Hall-Effect Switch Geometry (cx = 79, width = 132 px, max travel = 25 px) ===
@@ -195,13 +236,14 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   const mmToY = (mm: number) =>
     rulerTop + (Math.min(maxTravelMm, Math.max(0, mm)) / maxTravelMm) * rulerH;
 
+  const configuredActY = mmToY(configuredPressMm);
   const actY = mmToY(effectivePressMm);
   const relY = mmToY(relMarkerMm);
   const curY = mmToY(clampedMm);
   const dynRtY = dynamicRtThresholdMm !== null ? mmToY(dynamicRtThresholdMm) : null;
   const rtTopY = mmToY(rtTopResetMm);
   const topDzH = Math.max(0, mmToY(topDzMm) - rulerTop);
-  const botDzY = mmToY(maxTravelMm - botDzMm);
+  const botDzY = mmToY(maxTravelMm - effectiveBotDzMm);
   const botDzH = Math.max(0, rulerTop + rulerH - botDzY);
 
   const statusText = isActuated
@@ -667,6 +709,19 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
             });
           })()}
 
+          {/* Configured actuation ghost line when Falsetouch Guard clamps it to >= 0.30 mm */}
+          {guardClampingAct && (
+            <line
+              x1="171"
+              y1={configuredActY}
+              x2="197"
+              y2={configuredActY}
+              stroke="rgba(245, 158, 11, 0.4)"
+              strokeWidth="1.2"
+              strokeDasharray="2 2"
+            />
+          )}
+
           {/* Actuation point marker (amber arrow + crisp line) */}
           <line x1="169" y1={actY} x2="198" y2={actY} stroke="#f59e0b" strokeWidth="2" />
           <polygon
@@ -727,11 +782,13 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       <div className="mb-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
         <div className="mb-1 flex items-center justify-between text-[10px]">
           <span className="text-zinc-500">
-            {liveTravelUnits > 0
-              ? 'Live Key Depth'
-              : waitingForKey
-                ? 'Press any key to test'
-                : 'Preview Press'}
+            {useLiveHw && (liveTravelUnits > 0 || hardwareActuated)
+              ? 'Live HID'
+              : liveTravelUnits > 0
+                ? 'Live Key Depth'
+                : waitingForKey
+                  ? 'Press any key to test'
+                  : 'Preview Press'}
           </span>
           <span className="font-mono font-semibold tabular-nums text-sky-300">
             {formatUnitsMm(mmToUnits(clampedMm))} mm
@@ -753,9 +810,11 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       {/* Compact Metrics Grid */}
       <div className="grid grid-cols-2 gap-1.5 text-[10px]">
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">
-          <div className="text-zinc-500">Actuation</div>
+          <div className="text-zinc-500">{guardClampingAct ? 'Actuation (Guard)' : 'Actuation'}</div>
           <div className="font-mono font-bold tabular-nums text-amber-400">
-            {formatUnitsMm(actuationUnits)} mm
+            {guardClampingAct
+              ? `${formatUnitsMm(actuationUnits)} → 0.30 mm`
+              : `${formatUnitsMm(actuationUnits)} mm`}
           </div>
         </div>
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">

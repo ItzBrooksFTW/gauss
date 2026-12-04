@@ -645,7 +645,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                 <span className="text-[11px] font-normal text-zinc-500">mm</span>
               </span>
               <span className="text-zinc-700">·</span>
-              <Tooltip content="Stock V509 firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm with Anti-Jitter OFF)">
+              <Tooltip content="Stock V509 firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm with Falsetouch Guard OFF)">
                 <span className="inline-flex cursor-help items-center gap-1 text-[11px] text-zinc-400">
                   Stage 2 Bottom-Out:{' '}
                   <strong className="font-mono text-violet-300">

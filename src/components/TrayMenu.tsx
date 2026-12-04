@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { AppWindow, Disc3, Gamepad2, Power } from 'lucide-react';
+import { AppWindow, Disc3, Download, Gamepad2, Loader2, Power } from 'lucide-react';
 import { GaussMark } from './AboutPanel';
 import { Tooltip } from './Tooltip';
 import {
+  getDesktopUpdateState,
   getTrayState,
+  installDesktopUpdate,
+  listenDesktopUpdateProgress,
   listenTrayStateUpdated,
   quitDesktopApp,
   trayHideMenu,
@@ -11,6 +14,7 @@ import {
   traySelectProfile,
   trayToggleGamepad,
   trayToggleKnobFilter,
+  type AppUpdateSnapshot,
   type TraySnapshot,
 } from '../protocol/desktopHid';
 
@@ -24,20 +28,31 @@ const DEFAULT_SNAP: TraySnapshot = {
   knobActionsLabel: 'Vol - / Vol +',
   gamepadEnabled: false,
   gamepadPresetLabel: 'Analog Movement',
+  updateAvailableVersion: null,
 };
 
 export const TrayMenu: React.FC = () => {
   const [snap, setSnap] = useState<TraySnapshot>(DEFAULT_SNAP);
+  const [updateProg, setUpdateProg] = useState<AppUpdateSnapshot | null>(null);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
+    let unlistenUpd: (() => void) | null = null;
     void getTrayState().then((s) => {
       if (s) setSnap(s);
+    });
+    void getDesktopUpdateState().then((u) => {
+      if (u && u.phase !== 'idle') setUpdateProg(u);
     });
     void listenTrayStateUpdated((s) => {
       setSnap(s);
     }).then((fn) => {
       unlisten = fn;
+    });
+    void listenDesktopUpdateProgress((u) => {
+      setUpdateProg(u);
+    }).then((fn) => {
+      unlistenUpd = fn;
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -48,9 +63,38 @@ export const TrayMenu: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => {
       unlisten?.();
+      unlistenUpd?.();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
+
+  const updateVer = snap.updateAvailableVersion || updateProg?.latestVersion || null;
+  const isUpdating =
+    updateProg?.phase === 'checking' ||
+    updateProg?.phase === 'downloading' ||
+    updateProg?.phase === 'verifying' ||
+    updateProg?.phase === 'installing' ||
+    updateProg?.phase === 'restarting';
+  const updateError = updateProg?.phase === 'error' ? updateProg.error : null;
+  const showUpdateRow = Boolean(snap.updateAvailableVersion) || isUpdating || Boolean(updateError);
+
+  const handleInstallUpdate = () => {
+    if (isUpdating) return;
+    void installDesktopUpdate().catch((err) => {
+      setUpdateProg({
+        phase: 'error',
+        currentVersion: '',
+        latestVersion: updateVer,
+        releaseUrl: null,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        message: null,
+        error: err instanceof Error ? err.message : String(err),
+        checkedAtMs: Date.now(),
+      });
+    });
+  };
 
   const statusText = snap.connected
     ? snap.isSimulator
@@ -209,6 +253,80 @@ export const TrayMenu: React.FC = () => {
             </span>
           </button>
         </div>
+
+        {/* In-App Update Action Card */}
+        {showUpdateRow && (
+          <button
+            type="button"
+            disabled={isUpdating}
+            onClick={handleInstallUpdate}
+            className={`relative mt-2 flex w-full flex-col gap-1.5 overflow-hidden rounded-xl border px-3 py-2 text-left transition active:scale-[0.99] disabled:cursor-default ${
+              updateError
+                ? 'border-red-500/45 bg-red-500/12 hover:border-red-400/70'
+                : 'border-amber-500/45 bg-amber-500/12 hover:border-amber-400/80 hover:bg-amber-500/18'
+            }`}
+          >
+            <div className="flex w-full items-center gap-2.5">
+              <div
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                  updateError
+                    ? 'border-red-500/45 bg-red-500/20 text-red-300'
+                    : 'border-amber-500/45 bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                {isUpdating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`truncate text-xs font-semibold ${
+                    updateError ? 'text-red-200' : 'text-amber-100'
+                  }`}
+                >
+                  {updateProg?.phase === 'downloading'
+                    ? `Updating to v${updateVer ?? ''}… ${updateProg.percent}%`
+                    : updateProg?.phase === 'verifying'
+                      ? `Verifying v${updateVer ?? ''}…`
+                      : updateProg?.phase === 'installing'
+                        ? `Installing v${updateVer ?? ''}…`
+                        : updateProg?.phase === 'restarting'
+                          ? `Restarting into v${updateVer ?? ''}…`
+                          : updateError
+                            ? 'Update Failed · Click to retry'
+                            : `Update Available · v${updateVer ?? ''}`}
+                </div>
+                <div
+                  className={`truncate font-mono text-[10px] ${
+                    updateError ? 'text-red-300/85' : 'text-amber-300/80'
+                  }`}
+                >
+                  {updateError
+                    ? updateError
+                    : isUpdating
+                      ? updateProg?.message || 'Downloading gauss.exe'
+                      : 'Click to download & restart'}
+                </div>
+              </div>
+            </div>
+            {isUpdating && (
+              <div className="h-1 w-full overflow-hidden rounded-full bg-amber-500/20">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-all duration-150"
+                  style={{
+                    width: `${
+                      updateProg?.phase === 'downloading'
+                        ? Math.max(6, updateProg.percent)
+                        : 100
+                    }%`,
+                  }}
+                />
+              </div>
+            )}
+          </button>
+        )}
 
         {/* Footer Actions */}
         <div className="mt-2.5 flex items-center gap-2 border-t border-zinc-800/80 pt-2.5">

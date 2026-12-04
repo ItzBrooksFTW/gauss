@@ -34,6 +34,8 @@ let monitorStarted = false;
 let launchInFlight: Promise<boolean> | null = null;
 let launchSeq = 0;
 let launchWake: (() => void) | null = null;
+let restartReconnectTimer: number | null = null;
+let expectingHelperRestart = false;
 
 const statusListeners = new Set<StatusCb>();
 const phaseListeners = new Set<PhaseCb>();
@@ -166,15 +168,62 @@ function triggerHelperUri(): void {
   }
 }
 
+function stopRestartReconnectWatcher() {
+  expectingHelperRestart = false;
+  if (restartReconnectTimer !== null) {
+    window.clearTimeout(restartReconnectTimer);
+    restartReconnectTimer = null;
+  }
+}
+
+/**
+ * Bounded reconnect watcher used ONLY when Helper explicitly announces `phase: 'restarting'`
+ * after an in-app update, so the Web App reconnects within ~1s with zero idle polling afterward.
+ */
+function startRestartReconnectWatcher() {
+  stopRestartReconnectWatcher();
+  expectingHelperRestart = true;
+  const deadline = Date.now() + 15_000;
+  const poll = async () => {
+    if (!expectingHelperRestart || Date.now() > deadline) {
+      stopRestartReconnectWatcher();
+      return;
+    }
+    const ok = await probeHelper(500);
+    if (ok) {
+      stopRestartReconnectWatcher();
+      return;
+    }
+    if (expectingHelperRestart && Date.now() <= deadline) {
+      restartReconnectTimer = window.setTimeout(() => {
+        void poll();
+      }, 500);
+    } else {
+      stopRestartReconnectWatcher();
+    }
+  };
+  restartReconnectTimer = window.setTimeout(() => {
+    void poll();
+  }, 600);
+}
+
 function dispatchSse(eventName: string, rawData: string) {
-  const set = eventListeners.get(eventName);
-  if (!set || set.size === 0) return;
   let parsed: unknown = rawData;
   try {
     parsed = JSON.parse(rawData);
   } catch {
     // keep raw string
   }
+  if (
+    eventName === 'helper-update-status' &&
+    parsed &&
+    typeof parsed === 'object' &&
+    (parsed as { phase?: string }).phase === 'restarting'
+  ) {
+    startRestartReconnectWatcher();
+  }
+  const set = eventListeners.get(eventName);
+  if (!set || set.size === 0) return;
   for (const cb of set) cb(parsed);
 }
 
@@ -184,6 +233,7 @@ const SSE_EVENTS = [
   'tray-knob-filter-changed',
   'tray-switch-profile',
   'gamepad-hotkey-pressed',
+  'helper-update-status',
 ];
 
 function ensureEventSource() {

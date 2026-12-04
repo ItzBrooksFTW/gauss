@@ -71,6 +71,10 @@ interface KeyboardVisualProps {
   hoveredFeature?: KeyboardHighlightFeature;
   liveTravel: Record<number, number>;
   liveAdc: Record<number, number>;
+  /** Real hardware actuation state per keyIdx from live OS keydown/keyup events */
+  hardwareActuatedKeys?: Record<number, boolean>;
+  /** Falsetouch Guard (antiJitter) flag for analog fallback accuracy */
+  antiJitter?: boolean;
   osLayoutMap: Map<string, string>;
   osShiftedMap?: Map<string, string>;
   osLayoutLabel: string;
@@ -175,6 +179,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   hoveredFeature = null,
   liveTravel,
   liveAdc,
+  hardwareActuatedKeys,
+  antiJitter = false,
   osLayoutMap,
   osShiftedMap,
   osLayoutLabel,
@@ -1173,7 +1179,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const maxUnits = mmToUnits(getSwitchMaxTravelMm(cfg?.switchTypeId));
               const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
               const travelPct = Math.min(100, Math.round((clampedTravel / maxUnits) * 100));
-              const isPressed = cfg ? travel >= cfg.actuationUnits : travel > 60;
+              const hwActuated = hardwareActuatedKeys?.[k.keyIdx];
+              const fallbackActUnits = cfg
+                ? Math.max(antiJitter ? 60 : 20, cfg.actuationUnits + cfg.topDeadzoneUnits)
+                : 60;
+              const isPressed = hwActuated !== undefined ? hwActuated : travel >= fallbackActUnits;
               const adc = liveAdc[k.keyIdx];
 
               const left = k.x * UNIT_PX;

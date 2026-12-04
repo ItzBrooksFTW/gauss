@@ -3,6 +3,7 @@ use crate::gamepad::{GamepadConfig, GamepadState};
 use crate::hid::{EventHub, HidManager, HidTransactReq};
 use crate::knob_filter::{self, KnobFilterState};
 use crate::osd;
+use crate::updater::{self, UpdatePhase, UpdateSnapshot, UpdateTarget};
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,6 +13,10 @@ use std::thread;
 use std::time::Duration;
 
 pub const WM_APP_UPDATE_TRAY: u32 = 0x8004;
+#[cfg(windows)]
+const WM_CLOSE_MSG: u32 = 0x0010;
+const AUTO_CHECK_COOLDOWN_MS: u64 = 30 * 60 * 1000;
+const FORCE_CHECK_DEBOUNCE_MS: u64 = 5 * 1000;
 
 pub struct AppState {
     pub hid: Arc<HidManager>,
@@ -21,6 +26,9 @@ pub struct AppState {
     pub config: Mutex<PersistedConfig>,
     pub web_live_stream: AtomicBool,
     pub tray_hwnd: AtomicU64,
+    pub update_state: Mutex<UpdateSnapshot>,
+    pub update_busy: AtomicBool,
+    pub update_check_busy: AtomicBool,
 }
 
 impl AppState {
@@ -168,6 +176,194 @@ impl AppState {
             }
         }
         self.notify_tray_update();
+    }
+
+    pub fn update_snapshot(&self) -> UpdateSnapshot {
+        self.update_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| UpdateSnapshot::idle(env!("CARGO_PKG_VERSION")))
+    }
+
+    fn set_update_snapshot(&self, snap: UpdateSnapshot) {
+        if let Ok(mut g) = self.update_state.lock() {
+            *g = snap.clone();
+        }
+        if let Ok(val) = serde_json::to_value(&snap) {
+            self.events.broadcast("helper-update-status", &val);
+        }
+        self.notify_tray_update();
+    }
+
+    /// Quietly checks GitHub Releases for a newer `gauss-helper.exe` on a background thread.
+    pub fn check_update_async(self: &Arc<Self>, force: bool) {
+        if self.update_busy.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = updater::now_epoch_ms();
+        let cur = self.update_snapshot();
+        if let Some(last) = cur.checked_at_ms {
+            let cooldown = if force {
+                FORCE_CHECK_DEBOUNCE_MS
+            } else {
+                AUTO_CHECK_COOLDOWN_MS
+            };
+            if now.saturating_sub(last) < cooldown {
+                return;
+            }
+        }
+        if self
+            .update_check_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        let st = Arc::clone(self);
+        thread::spawn(move || {
+            let cur_ver = updater::normalize_version(env!("CARGO_PKG_VERSION"));
+            let res = updater::check_latest_release(UpdateTarget::Helper);
+            st.update_check_busy.store(false, Ordering::SeqCst);
+
+            // Never clobber an active download/install started while check was in flight
+            if st.update_busy.load(Ordering::SeqCst) {
+                return;
+            }
+
+            if let Ok(rel) = res {
+                let has_new = updater::compare_semver(&rel.version, &cur_ver) > 0;
+                st.set_update_snapshot(UpdateSnapshot {
+                    phase: if has_new {
+                        UpdatePhase::Available
+                    } else {
+                        UpdatePhase::UpToDate
+                    },
+                    current_version: cur_ver,
+                    latest_version: Some(rel.version),
+                    release_url: Some(rel.release_url),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    percent: 0,
+                    message: None,
+                    error: None,
+                    checked_at_ms: Some(updater::now_epoch_ms()),
+                });
+            }
+        });
+    }
+
+    /// Downloads, verifies, swaps `gauss-helper.exe`, and cleanly restarts into the new version.
+    /// Initiated exclusively from the native Win32 Helper tray popup.
+    pub fn install_update_async(self: &Arc<Self>) {
+        if self
+            .update_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        let st = Arc::clone(self);
+        thread::spawn(move || {
+            let prev = st.update_snapshot();
+            let mut last_latest = prev.latest_version.clone();
+            let mut last_url = prev.release_url.clone();
+
+            let res = updater::download_and_apply_update(
+                UpdateTarget::Helper,
+                env!("CARGO_PKG_VERSION"),
+                |snap| {
+                    if snap.latest_version.is_some() {
+                        last_latest = snap.latest_version.clone();
+                    }
+                    if snap.release_url.is_some() {
+                        last_url = snap.release_url.clone();
+                    }
+                    st.set_update_snapshot(snap);
+                },
+            );
+
+            let osd_en = st.config.lock().map(|g| g.osd_enabled).unwrap_or(true);
+
+            match res {
+                Ok(rel) => {
+                    if osd_en {
+                        osd::show(
+                            "Gauss Helper Updated".to_string(),
+                            format!("Restarting into v{}…", rel.version),
+                            true,
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                    match updater::spawn_updated_self(&[]) {
+                        Ok(()) => {
+                            #[cfg(windows)]
+                            {
+                                let hwnd = st.tray_hwnd.load(Ordering::SeqCst) as usize;
+                                if hwnd != 0 {
+                                    #[link(name = "user32")]
+                                    extern "system" {
+                                        fn PostMessageW(
+                                            hwnd: *mut std::ffi::c_void,
+                                            msg: u32,
+                                            w: usize,
+                                            l: isize,
+                                        ) -> i32;
+                                    }
+                                    unsafe {
+                                        PostMessageW(
+                                            hwnd as *mut std::ffi::c_void,
+                                            WM_CLOSE_MSG,
+                                            0,
+                                            0,
+                                        );
+                                    }
+                                    return;
+                                }
+                            }
+                            std::process::exit(0);
+                        }
+                        Err(err) => {
+                            st.update_busy.store(false, Ordering::SeqCst);
+                            if osd_en {
+                                osd::show("Helper Update Failed".to_string(), err.clone(), false);
+                            }
+                            st.set_update_snapshot(UpdateSnapshot {
+                                phase: UpdatePhase::Error,
+                                current_version: updater::normalize_version(env!("CARGO_PKG_VERSION")),
+                                latest_version: last_latest,
+                                release_url: last_url,
+                                downloaded_bytes: 0,
+                                total_bytes: 0,
+                                percent: 0,
+                                message: None,
+                                error: Some(err),
+                                checked_at_ms: Some(updater::now_epoch_ms()),
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    st.update_busy.store(false, Ordering::SeqCst);
+                    if osd_en {
+                        osd::show("Helper Update Failed".to_string(), err.clone(), false);
+                    }
+                    st.set_update_snapshot(UpdateSnapshot {
+                        phase: UpdatePhase::Error,
+                        current_version: updater::normalize_version(env!("CARGO_PKG_VERSION")),
+                        latest_version: last_latest,
+                        release_url: last_url,
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        percent: 0,
+                        message: None,
+                        error: Some(err),
+                        checked_at_ms: Some(updater::now_epoch_ms()),
+                    });
+                }
+            }
+        });
     }
 }
 
@@ -708,6 +904,19 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             },
             Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
         },
+
+        ("GET", "/api/update/status") => {
+            let snap = state.update_snapshot();
+            let out = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
+            write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
+
+        ("POST", "/api/update/check") => {
+            state.check_update_async(true);
+            let snap = state.update_snapshot();
+            let out = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
+            write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
 
         _ => write_error(&mut stream, "404 Not Found", orig_ref, "Unknown endpoint"),
     }

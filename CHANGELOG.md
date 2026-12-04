@@ -5,6 +5,11 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 ## [Unreleased]
 
 ### Added
+- Built-in Windows in-app self-updater (`winhttp.dll` + CNG `bcrypt.dll` SHA-256 & PE signature verification, atomic swap with rollback, and `--wait-pid` restart handoff) so users no longer need to re-download `Gauss-Setup.exe`:
+  - **Gauss Desktop**: 1-click **Update Now** with live download progress and automatic restart in the header badge, landing banner, App Settings, About, and Desktop tray menu (updates `gauss.exe` independently)
+  - **Gauss Helper**: Native **Update Available** card with inline progress bar and OSD toast inside the Helper system tray popup (updates `gauss-helper.exe` independently)
+  - **Gauss Web App**: Notifies users when a Gauss Helper update is ready to install from the Helper tray menu, reflects live Helper update progress, and auto-reconnects when Helper restarts
+  - **GitHub Releases CI**: Publishes `SHA256SUMS.txt` alongside release binaries for updater integrity verification
 - Separate GitHub Pages deployment workflow (`.github/workflows/deploy-testing.yml`) for the `testing` branch at `/testing/` without overwriting the `main` production site
 - Mutual Web App & Desktop App detection: when both the Web App and Desktop App are open simultaneously, both grey out their UIs and prompt that only 1 instance should be used at a time
 - App Key Guard (ON by default in App Settings): prevents `Tab` focus navigation and `Space` button activation or page scrolling while testing keys in Gauss
@@ -17,6 +22,8 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - Redesigned the DKS (Dynamic Keystroke) editor to an industry-standard 4-stage node-and-span timeline (click nodes to Tap, drag across nodes to Hold & Release, live travel depth bar & real-time stage/output highlighting, plus Walk → Sprint, Double Tap, and Tap · Deep Hold presets)
 - Updated `README.md` with non-clickable Gauss logo and brand heading
 - Expanded Rapid Trigger sensitivity range to `0.005–2.500 mm` (`0.005 mm` steps) and Actuation/Release step size to `0.005 mm` with 3-decimal `.xx5` display precision across sliders, keycaps, visualizer, and diagnostics
+- Aligned Keyboard Settings, header status pill, DKS tooltip, and Health Auditor labels with the official Akko Cloud Driver terminology: replaced the `Minimum Travel Step` slider with **RT Stabilizer Filter** (`OFF` / `25%` / `50%` / `75%` / `100%`, showing stock V509's `0.10–0.30 mm` live travel-delta floor) and renamed `Global Anti-Jitter Clamp` to **Falsetouch Guard**
+- Wired both **Switch Visualizer** and the main **Keyboard Visual** keycap highlights to drive live actuation directly from real OS `keydown`/`keyup` events sent by the keyboard (accounting for remaps, WASD↔Arrow swap, macOS swap, Mod-Tap, and DKS), and updated threshold markers and preview fallback to reflect **Falsetouch Guard** and **RT Stabilizer Filter** clamping
 
 ### Fixed
 - Fixed Web App Gauss Helper update check advertising newer versions that are not yet uploaded to GitHub Releases: removed the Web App version override and offline fallback, and verified that `Gauss-Setup.exe` is actually attached to the published release before prompting to update

@@ -277,7 +277,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       });
     }
 
-    // 2. Anti-Jitter Clamp Check
+    // 2. Falsetouch Guard Check
     const keysUnder030 = boardKeys
       .filter((k) => (snapshot.keys[k.keyIdx]?.actuationUnits ?? 400) < 60)
       .map((k) => k.keyIdx);
@@ -288,14 +288,14 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         category: 'Config',
         title:
           keysUnder030.length > 0
-            ? `Anti-Jitter Clamp is overriding ${keysUnder030.length} hair-trigger key${keysUnder030.length === 1 ? '' : 's'}`
-            : 'Global Anti-Jitter Clamp is ON',
+            ? `Falsetouch Guard is overriding ${keysUnder030.length} hair-trigger key${keysUnder030.length === 1 ? '' : 's'}`
+            : 'Falsetouch Guard is ON',
         detail:
           keysUnder030.length > 0
-            ? `Keys set below 0.30 mm are silently clamped to 0.30 mm while Anti-Jitter is enabled.`
-            : 'Clamps minimum actuation to 0.30 mm. Disable if you plan to use 0.10–0.25 mm actuation.',
+            ? `Keys set below 0.30 mm are silently clamped to 0.30 mm while Falsetouch Guard is enabled.`
+            : 'Clamps minimum actuation to 0.30 mm and RT / bottom deadzone to the RT Stabilizer floor. Disable to use 0.10–0.25 mm actuation.',
         keyIndices: keysUnder030.slice(0, 8),
-        actionLabel: 'Disable Clamp',
+        actionLabel: 'Turn OFF',
         onAction: () => void onUpdateSettings({ ...s, antiJitter: false }),
       });
     } else {
@@ -303,15 +303,16 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         id: 'anti-jitter-ok',
         severity: 'pass',
         category: 'Config',
-        title: 'Anti-Jitter Clamp OFF',
+        title: 'Falsetouch Guard OFF',
         detail: 'Full 0.10 mm actuation range unlocked.',
       });
     }
 
-    // 3. Minimum Travel Step (Stabilizer Level)
+    // 3. RT Stabilizer Filter (Live Travel-Delta Floor)
     if (s.stabilizerLevel > 0) {
       const floorMm = 0.1 + 0.05 * s.stabilizerLevel;
       const floorUnits = Math.round(floorMm * 200);
+      const stabPct = s.stabilizerLevel <= 4 ? `${s.stabilizerLevel * 25}%` : `Lv ${s.stabilizerLevel}`;
       const clipped = boardKeys
         .filter((k) => {
           const cfg = snapshot.keys[k.keyIdx];
@@ -322,13 +323,13 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         id: 'stab-level',
         severity: 'warn',
         category: 'Config',
-        title: `Minimum Travel Step raised to Lv ${s.stabilizerLevel} (${floorMm.toFixed(2)} mm floor)`,
+        title: `RT Stabilizer Filter set to ${stabPct} (${floorMm.toFixed(2)} mm floor)`,
         detail:
           clipped.length > 0
-            ? `${clipped.length} key(s) have actuation or Rapid Trigger set finer than the ${floorMm.toFixed(2)} mm floor.`
+            ? `${clipped.length} key(s) have actuation or Rapid Trigger set finer than the ${floorMm.toFixed(2)} mm travel-delta floor.`
             : `Adds +${(0.05 * s.stabilizerLevel).toFixed(2)} mm hysteresis floor across all switches.`,
         keyIndices: clipped.slice(0, 8),
-        actionLabel: 'Reset to Lv 0',
+        actionLabel: 'Turn OFF',
         onAction: () => void onUpdateSettings({ ...s, stabilizerLevel: 0 }),
       });
     } else {
@@ -336,8 +337,8 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         id: 'stab-ok',
         severity: 'pass',
         category: 'Config',
-        title: 'Finest 0.10 mm Step Floor',
-        detail: 'Minimum travel step at Level 0.',
+        title: 'RT Stabilizer Filter OFF (0.10 mm floor)',
+        detail: "At stock V509's finest 0.10 mm live travel-delta floor.",
       });
     }
 
@@ -560,10 +561,16 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
 
   const handleCopyReport = async () => {
     const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
+    const stabSummary =
+      snapshot.settings.stabilizerLevel === 0
+        ? 'OFF (0.10 mm)'
+        : snapshot.settings.stabilizerLevel <= 4
+          ? `${snapshot.settings.stabilizerLevel * 25}% (${(0.1 + 0.05 * snapshot.settings.stabilizerLevel).toFixed(2)} mm)`
+          : `Lv ${snapshot.settings.stabilizerLevel} (${(0.1 + 0.05 * snapshot.settings.stabilizerLevel).toFixed(2)} mm)`;
     const lines = [
       `Gauss — Performance Diagnostic Report`,
       `Firmware: ${snapshot.info.firmwareVersion} | Profile: P${snapshot.settings.profile + 1} | Polling: ${pollDef?.label ?? '?'}`,
-      `Anti-Jitter: ${snapshot.settings.antiJitter ? 'ON' : 'OFF'} | Min Step: Lv ${snapshot.settings.stabilizerLevel} | RGB Mode: ${snapshot.rgb.mode} (Br ${snapshot.rgb.brightness})`,
+      `Falsetouch Guard: ${snapshot.settings.antiJitter ? 'ON' : 'OFF'} | RT Stabilizer: ${stabSummary} | RGB Mode: ${snapshot.rgb.mode} (Br ${snapshot.rgb.brightness})`,
       deepScan
         ? `Deep Scan (${deepScan.samples} samples): Median ADC ${deepScan.medianAdc} cts | Avg Jitter ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts | Max Jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts | Max Resting Drift ${deepScan.maxDriftMm.toFixed(2)} mm | Config HID RTT ${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg / ${deepScan.usbMaxMs.toFixed(1)} ms/pkt peak`
         : `Deep Hardware Scan: Not run yet`,

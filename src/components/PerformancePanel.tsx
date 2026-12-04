@@ -17,7 +17,7 @@ import {
   mmToUnits,
   normalizeSwitchTypeId,
 } from '../data/ukIsoLayout';
-import type { KeyHallConfig } from '../protocol/types';
+import type { DeviceSettings, KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import type { KeyboardHighlightFeature } from './KeyboardVisual';
 import { StudioSelect } from './StudioSelect';
@@ -27,7 +27,9 @@ import { Tooltip } from './Tooltip';
 interface PerformancePanelProps {
   selectedKeys: Set<number>;
   keys: Record<number, KeyHallConfig>;
+  settings: DeviceSettings;
   liveTravel: Record<number, number>;
+  hardwareActuatedKeys?: Record<number, boolean>;
   lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   osLayoutMap: Map<string, string>;
   busy: boolean;
@@ -46,7 +48,9 @@ const RT_PILLS_MM = [0.005, 0.01, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5];
 export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   selectedKeys,
   keys,
+  settings,
   liveTravel,
+  hardwareActuatedKeys,
   lastTravelEvent,
   osLayoutMap,
   busy,
@@ -264,6 +268,9 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
           useDrafts ? (draftBotDz ?? vizCfg?.bottomDeadzoneUnits ?? 20) : (vizCfg?.bottomDeadzoneUnits ?? 20)
         }
         liveTravelUnits={vizKeyIdx !== undefined ? (liveTravel[vizKeyIdx] ?? 0) : 0}
+        hardwareActuated={vizKeyIdx !== undefined ? hardwareActuatedKeys?.[vizKeyIdx] : undefined}
+        antiJitter={settings.antiJitter}
+        stabilizerLevel={settings.stabilizerLevel}
         maxTravelMm={vizSwitchMaxMm}
         autoDetected={showingUnselectedLive}
         waitingForKey={isWaitingForKey}

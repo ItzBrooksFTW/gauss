@@ -9,6 +9,7 @@ import {
   Globe,
   HardDrive,
   Keyboard,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -20,6 +21,7 @@ import {
   getHelperVersion,
   isHelperConnected,
   isTauriDesktop,
+  type AppUpdateSnapshot,
 } from '../protocol/desktopHid';
 import type { KeyboardSnapshot } from '../protocol/types';
 import {
@@ -59,6 +61,8 @@ interface AboutPanelProps {
   updateStatus: AllUpdatesStatus | null;
   checkingUpdate: boolean;
   onCheckUpdates: (force?: boolean) => Promise<void>;
+  binaryUpdateProgress: AppUpdateSnapshot | null;
+  onInstallDesktopUpdate: () => Promise<void>;
 }
 
 const FEATURES = [
@@ -86,6 +90,8 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   updateStatus,
   checkingUpdate,
   onCheckUpdates,
+  binaryUpdateProgress,
+  onInstallDesktopUpdate,
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -94,6 +100,14 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   const helperActive = !isDesktop && isHelperConnected();
   const helperVer = helperActive ? getHelperVersion() : null;
   const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
+  const isBinaryUpdating =
+    binaryUpdateProgress?.phase === 'checking' ||
+    binaryUpdateProgress?.phase === 'downloading' ||
+    binaryUpdateProgress?.phase === 'verifying' ||
+    binaryUpdateProgress?.phase === 'installing' ||
+    binaryUpdateProgress?.phase === 'restarting';
+  const binaryUpdateErr =
+    binaryUpdateProgress?.phase === 'error' ? binaryUpdateProgress.error : null;
 
   const handleCopyInfo = async () => {
     const lines = [
@@ -228,12 +242,20 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                   . Click <strong>Update</strong> to refresh and load it.
                 </>
               ) : isDesktop ? (
-                updateStatus?.binary?.hasUpdate ? (
+                binaryUpdateErr ? (
+                  <span className="text-red-300">{binaryUpdateErr}</span>
+                ) : isBinaryUpdating ? (
+                  <span className="text-amber-200">
+                    {binaryUpdateProgress?.phase === 'downloading'
+                      ? `Downloading Gauss Desktop v${updateStatus?.binary?.latestVersion ?? binaryUpdateProgress.latestVersion ?? ''}… ${binaryUpdateProgress.percent}%`
+                      : binaryUpdateProgress?.message || 'Updating Gauss Desktop…'}
+                  </span>
+                ) : updateStatus?.binary?.hasUpdate ? (
                   <>
                     A newer version of <strong>Gauss Desktop</strong> (v
-                    {updateStatus.binary.latestVersion}) is ready. Download{' '}
-                    <span className="font-mono text-zinc-200">Gauss-Setup.exe</span> to update
-                    seamlessly without losing your settings.
+                    {updateStatus.binary.latestVersion}) is ready. Click{' '}
+                    <strong>Update Now</strong> to download, verify, and restart automatically
+                    without losing your settings.
                   </>
                 ) : (
                   <>
@@ -242,12 +264,18 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                   </>
                 )
               ) : helperActive ? (
-                updateStatus?.binary?.hasUpdate ? (
+                isBinaryUpdating ? (
+                  <span className="text-amber-200">
+                    {binaryUpdateProgress?.phase === 'downloading'
+                      ? `Gauss Helper is downloading v${updateStatus?.binary?.latestVersion ?? binaryUpdateProgress.latestVersion ?? ''}… ${binaryUpdateProgress.percent}%`
+                      : binaryUpdateProgress?.message || 'Updating Gauss Helper…'}
+                  </span>
+                ) : updateStatus?.binary?.hasUpdate ? (
                   <>
                     A newer version of <strong>Gauss Helper</strong> (v
-                    {updateStatus.binary.latestVersion}) is available. Run{' '}
-                    <span className="font-mono text-zinc-200">Gauss-Setup.exe</span> to update from
-                    v{updateStatus.binary.currentVersion} in place.
+                    {updateStatus.binary.latestVersion}) is available. Right-click the{' '}
+                    <strong>Gauss Helper</strong> icon in your Windows system tray and click{' '}
+                    <strong>Update Available</strong> to download and restart automatically.
                   </>
                 ) : (
                   <>
@@ -276,15 +304,55 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                 <RefreshCw className="h-3.5 w-3.5" /> Update Web App
               </button>
             )}
-            {(updateStatus?.binary?.hasUpdate || (!isDesktop && !helperActive)) && (
+            {isDesktop && (updateStatus?.binary?.hasUpdate || isBinaryUpdating || binaryUpdateErr) && (
+              <button
+                type="button"
+                disabled={isBinaryUpdating}
+                onClick={() => void onInstallDesktopUpdate()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-65"
+              >
+                {isBinaryUpdating ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {binaryUpdateProgress?.phase === 'downloading'
+                      ? `Updating ${binaryUpdateProgress.percent}%`
+                      : binaryUpdateProgress?.phase === 'restarting'
+                        ? 'Restarting…'
+                        : 'Installing…'}
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    {binaryUpdateErr ? 'Retry Update' : 'Update Now'}
+                  </>
+                )}
+              </button>
+            )}
+            {helperActive && (updateStatus?.binary?.hasUpdate || isBinaryUpdating) && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-mono text-[11px] font-semibold text-amber-200">
+                {isBinaryUpdating ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {binaryUpdateProgress?.phase === 'downloading'
+                      ? `Updating ${binaryUpdateProgress.percent}%`
+                      : binaryUpdateProgress?.phase === 'restarting'
+                        ? 'Restarting…'
+                        : 'Updating…'}
+                  </>
+                ) : (
+                  <>Update in Tray Menu</>
+                )}
+              </span>
+            )}
+            {!isDesktop && !helperActive && (
               <a
-                href={updateStatus?.binary?.downloadUrl ?? GAUSS_INSTALLER_URL}
+                href={GAUSS_INSTALLER_URL}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400"
               >
                 <Download className="h-3.5 w-3.5" />
-                {updateStatus?.binary?.hasUpdate ? 'Download Update' : 'Download Gauss Setup'}
+                Download Gauss Setup
               </a>
             )}
             <a

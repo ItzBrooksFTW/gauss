@@ -1,17 +1,19 @@
 mod gamepad;
 mod hid;
 mod knob_filter;
+mod updater;
 mod web_presence;
 
 use gamepad::{GamepadConfig, GamepadLivePreview, GamepadState};
 use hid::HidState;
 use knob_filter::{KnobFilterState, KnobFilterStats};
+use updater::{UpdatePhase, UpdateSnapshot, UpdateTarget};
 use web_presence::WebPresenceState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +27,8 @@ pub struct TraySnapshot {
     pub knob_actions_label: String,
     pub gamepad_enabled: bool,
     pub gamepad_preset_label: String,
+    #[serde(default)]
+    pub update_available_version: Option<String>,
 }
 
 impl Default for TraySnapshot {
@@ -39,6 +43,21 @@ impl Default for TraySnapshot {
             knob_actions_label: "Vol - / Vol +".to_string(),
             gamepad_enabled: false,
             gamepad_preset_label: "Xbox 360 Analog".to_string(),
+            update_available_version: None,
+        }
+    }
+}
+
+pub struct AppUpdaterState {
+    busy: AtomicBool,
+    snapshot: Mutex<UpdateSnapshot>,
+}
+
+impl Default for AppUpdaterState {
+    fn default() -> Self {
+        Self {
+            busy: AtomicBool::new(false),
+            snapshot: Mutex::new(UpdateSnapshot::idle(env!("CARGO_PKG_VERSION"))),
         }
     }
 }
@@ -278,9 +297,24 @@ fn toggle_tray_popup(app: &AppHandle, click_pos: PhysicalPosition<f64>) {
         return;
     }
 
+    let has_update_banner = app
+        .state::<TrayState>()
+        .snapshot
+        .lock()
+        .map(|s| s.update_available_version.is_some())
+        .unwrap_or(false)
+        || app
+            .state::<AppUpdaterState>()
+            .snapshot
+            .lock()
+            .map(|s| s.has_update())
+            .unwrap_or(false);
+    let desired_h = if has_update_banner { 424.0 } else { 356.0 };
+    let _ = tray_win.set_size(LogicalSize::new(286.0, desired_h));
+
     let win_size = tray_win
         .outer_size()
-        .unwrap_or(tauri::PhysicalSize::new(286, 356));
+        .unwrap_or(tauri::PhysicalSize::new(286, desired_h as u32));
     let w = win_size.width as i32;
     let h = win_size.height as i32;
     let cx = click_pos.x.round() as i32;
@@ -752,6 +786,109 @@ fn app_quit(app: AppHandle) {
     quit_app(&app);
 }
 
+fn emit_app_update_progress(app: &AppHandle, snap: UpdateSnapshot) {
+    if let Ok(mut guard) = app.state::<AppUpdaterState>().snapshot.lock() {
+        *guard = snap.clone();
+    }
+    let _ = app.emit("app-update-progress", snap);
+}
+
+#[tauri::command]
+fn get_app_update_state(updater_state: State<'_, AppUpdaterState>) -> UpdateSnapshot {
+    updater_state
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| UpdateSnapshot::idle(env!("CARGO_PKG_VERSION")))
+}
+
+#[tauri::command]
+fn install_app_update(app: AppHandle) -> Result<(), String> {
+    let updater_state = app.state::<AppUpdaterState>();
+    if updater_state
+        .busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+
+    let main_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(true);
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let mut last_latest: Option<String> = None;
+        let mut last_url: Option<String> = None;
+
+        let res = updater::download_and_apply_update(
+            UpdateTarget::Desktop,
+            env!("CARGO_PKG_VERSION"),
+            |snap| {
+                if snap.latest_version.is_some() {
+                    last_latest = snap.latest_version.clone();
+                }
+                if snap.release_url.is_some() {
+                    last_url = snap.release_url.clone();
+                }
+                emit_app_update_progress(&app_clone, snap);
+            },
+        );
+
+        match res {
+            Ok(_rel) => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let extra: &[&str] = if main_visible { &[] } else { &["--minimized"] };
+                match updater::spawn_updated_self(extra) {
+                    Ok(()) => {
+                        quit_app(&app_clone);
+                    }
+                    Err(err) => {
+                        app_clone.state::<AppUpdaterState>().busy.store(false, Ordering::SeqCst);
+                        emit_app_update_progress(
+                            &app_clone,
+                            UpdateSnapshot {
+                                phase: UpdatePhase::Error,
+                                current_version: updater::normalize_version(env!("CARGO_PKG_VERSION")),
+                                latest_version: last_latest,
+                                release_url: last_url,
+                                downloaded_bytes: 0,
+                                total_bytes: 0,
+                                percent: 0,
+                                message: None,
+                                error: Some(err),
+                                checked_at_ms: Some(updater::now_epoch_ms()),
+                            },
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                app_clone.state::<AppUpdaterState>().busy.store(false, Ordering::SeqCst);
+                emit_app_update_progress(
+                    &app_clone,
+                    UpdateSnapshot {
+                        phase: UpdatePhase::Error,
+                        current_version: updater::normalize_version(env!("CARGO_PKG_VERSION")),
+                        latest_version: last_latest,
+                        release_url: last_url,
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        percent: 0,
+                        message: None,
+                        error: Some(err),
+                        checked_at_ms: Some(updater::now_epoch_ms()),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(())
+}
+
 /// Opens a native Save As dialog and writes `contents` to the chosen JSON path.
 /// Returns `Ok(true)` if saved, `Ok(false)` if the user cancelled.
 #[tauri::command]
@@ -1036,6 +1173,8 @@ fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::handle_post_update_startup_args();
+
     #[cfg(windows)]
     let _instance_mutex = match acquire_single_instance_or_focus() {
         Some(h) => h,
@@ -1051,6 +1190,7 @@ pub fn run() {
         .manage(GamepadState::default())
         .manage(OsdState::default())
         .manage(WebPresenceState::default())
+        .manage(AppUpdaterState::default())
         .setup(move |app| {
             web_presence::start(app.handle().clone());
             // Install WH_KEYBOARD_LL + focused hotkey subclass directly on Tauri's main Win32 UI thread
@@ -1147,6 +1287,8 @@ pub fn run() {
             show_osd_toast,
             tray_toggle_gamepad,
             app_quit,
+            get_app_update_state,
+            install_app_update,
             save_json_file_dialog,
             web_presence::get_web_app_active,
         ])

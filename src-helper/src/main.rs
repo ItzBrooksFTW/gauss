@@ -9,6 +9,8 @@ mod osd;
 mod server;
 #[cfg(windows)]
 mod tray_popup;
+#[path = "../../src-tauri/src/updater.rs"]
+mod updater;
 
 use config::{get_autostart, load_config, set_autostart, WEB_APP_URL};
 use gamepad::GamepadState;
@@ -24,8 +26,8 @@ static GLOBAL_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 mod win_tray {
     use super::*;
     use crate::tray_popup::{
-        self, ID_OPEN_WEB, ID_PROFILE_0, ID_PROFILE_3, ID_QUIT, ID_TOGGLE_AUTOSTART,
-        ID_TOGGLE_GAMEPAD, ID_TOGGLE_KNOB,
+        self, ID_INSTALL_UPDATE, ID_OPEN_WEB, ID_PROFILE_0, ID_PROFILE_3, ID_QUIT,
+        ID_TOGGLE_AUTOSTART, ID_TOGGLE_GAMEPAD, ID_TOGGLE_KNOB,
     };
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
@@ -274,6 +276,14 @@ mod win_tray {
             "OFF"
         };
         let prof = state.config.lock().map(|g| g.profile + 1).unwrap_or(1);
+        let upd = state.update_snapshot();
+        if upd.has_update() {
+            if let Some(ref ver) = upd.latest_version {
+                return format!(
+                    "Gauss Helper · Update v{ver} available · P{prof} · Knob {knob} · Gamepad {gp}"
+                );
+            }
+        }
         format!("Gauss Helper · P{prof} · Knob {knob} · Gamepad {gp}")
     }
 
@@ -363,6 +373,9 @@ mod win_tray {
                             let next = !get_autostart().enabled;
                             let _ = set_autostart(next);
                             tray_popup::refresh();
+                        }
+                        ID_INSTALL_UPDATE => {
+                            st.install_update_async();
                         }
                         ID_QUIT => {
                             tray_popup::hide();
@@ -535,6 +548,8 @@ mod win_tray {
 }
 
 fn main() {
+    updater::handle_post_update_startup_args();
+
     #[cfg(windows)]
     win_tray::enable_high_dpi();
 
@@ -580,10 +595,25 @@ fn main() {
         config: Mutex::new(persisted),
         web_live_stream: AtomicBool::new(false),
         tray_hwnd: AtomicU64::new(0),
+        update_state: Mutex::new(updater::UpdateSnapshot::idle(env!("CARGO_PKG_VERSION"))),
+        update_busy: AtomicBool::new(false),
+        update_check_busy: AtomicBool::new(false),
     });
 
     let _ = GLOBAL_STATE.set(Arc::clone(&state));
     start_http_server(Arc::clone(&state));
+
+    // Quietly check for Helper updates 5s after launch and every 6 hours (zero idle CPU while sleeping)
+    {
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            loop {
+                st.check_update_async(false);
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            }
+        });
+    }
 
     #[cfg(windows)]
     win_tray::run_event_loop(state);

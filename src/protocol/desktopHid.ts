@@ -171,6 +171,90 @@ export interface TraySnapshot {
   knobActionsLabel: string;
   gamepadEnabled: boolean;
   gamepadPresetLabel: string;
+  updateAvailableVersion?: string | null;
+}
+
+export type AppUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'upToDate'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'error';
+
+export interface AppUpdateSnapshot {
+  phase: AppUpdatePhase;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string | null;
+  error: string | null;
+  checkedAtMs: number | null;
+}
+
+export async function getDesktopUpdateState(): Promise<AppUpdateSnapshot | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<AppUpdateSnapshot>('get_app_update_state');
+  } catch {
+    return null;
+  }
+}
+
+export async function installDesktopUpdate(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('install_app_update');
+}
+
+export async function listenDesktopUpdateProgress(
+  cb: (snap: AppUpdateSnapshot) => void
+): Promise<() => void> {
+  if (!isTauriDesktop()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<AppUpdateSnapshot>('app-update-progress', (ev) => {
+      if (ev.payload) cb(ev.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getHelperUpdateStatus(): Promise<AppUpdateSnapshot | null> {
+  if (!isHelperConnected()) return null;
+  try {
+    return await helperGet<AppUpdateSnapshot>('/api/update/status');
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerHelperUpdateCheck(): Promise<AppUpdateSnapshot | null> {
+  if (!isHelperConnected()) return null;
+  try {
+    return await helperPost<AppUpdateSnapshot>('/api/update/check');
+  } catch {
+    return null;
+  }
+}
+
+export function listenHelperUpdateStatus(
+  cb: (snap: AppUpdateSnapshot) => void
+): () => void {
+  if (!isHelperConnected()) return () => {};
+  return onHelperEvent<AppUpdateSnapshot>('helper-update-status', (payload) => {
+    if (payload && typeof payload === 'object' && 'phase' in payload) {
+      cb(payload);
+    }
+  });
 }
 
 export type GamepadTarget =

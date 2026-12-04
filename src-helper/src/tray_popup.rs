@@ -4,6 +4,7 @@
 
 use crate::config::get_autostart;
 use crate::hid::HidManager;
+use crate::updater::{UpdatePhase, UpdateSnapshot};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -14,6 +15,7 @@ pub const ID_PROFILE_3: usize = 1013;
 pub const ID_TOGGLE_KNOB: usize = 1020;
 pub const ID_TOGGLE_GAMEPAD: usize = 1021;
 pub const ID_TOGGLE_AUTOSTART: usize = 1022;
+pub const ID_INSTALL_UPDATE: usize = 1030;
 pub const ID_QUIT: usize = 1099;
 
 const WM_COMMAND: u32 = 0x0111;
@@ -61,13 +63,15 @@ const DT_END_ELLIPSIS: u32 = 0x8000;
 
 // Layout in logical pixels @ 96 DPI (scaled per-monitor at paint time)
 const W: f32 = 304.0;
-const H: f32 = 352.0;
-const BTN_Y: f32 = 302.0;
+const H_BASE: f32 = 352.0;
+const UPDATE_EXTRA_H: f32 = 58.0;
+const BTN_Y_BASE: f32 = 302.0;
 const QUIT_W: f32 = 104.0;
 
 const GLYPH_KNOB: &str = "\u{E767}"; // Volume
 const GLYPH_GAMEPAD: &str = "\u{E7FC}"; // Game
 const GLYPH_AUTOSTART: &str = "\u{E945}"; // LightningBolt
+const GLYPH_DOWNLOAD: &str = "\u{E896}"; // Download
 const GLYPH_GLOBE: &str = "\u{E774}"; // Globe
 const GLYPH_POWER: &str = "\u{E7E8}"; // PowerButton
 
@@ -292,6 +296,7 @@ static DWM_ROUNDED: AtomicBool = AtomicBool::new(false);
 static GDIP_TOKEN: AtomicUsize = AtomicUsize::new(0);
 static ICON_HANDLE: AtomicUsize = AtomicUsize::new(0);
 static ICON_PX: AtomicI32 = AtomicI32::new(0);
+static LAST_SHOWN_UPDATE_CARD: AtomicBool = AtomicBool::new(false);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -332,6 +337,24 @@ impl R {
     }
 }
 
+fn current_update_snapshot() -> Option<UpdateSnapshot> {
+    crate::GLOBAL_STATE.get().map(|st| st.update_snapshot())
+}
+
+fn has_update_card() -> bool {
+    current_update_snapshot()
+        .map(|u| u.has_update())
+        .unwrap_or(false)
+}
+
+fn popup_h(show_update: bool) -> f32 {
+    if show_update {
+        H_BASE + UPDATE_EXTRA_H
+    } else {
+        H_BASE
+    }
+}
+
 fn seg_rect(i: usize) -> R {
     let bw = (W - 28.0 - 6.0 - 9.0) / 4.0;
     R::new(17.0 + i as f32 * (bw + 3.0), 97.0, bw, 30.0)
@@ -341,12 +364,32 @@ fn row_rect(i: usize) -> R {
     R::new(8.0, 142.0 + i as f32 * 48.0, W - 16.0, 46.0)
 }
 
-fn open_rect() -> R {
-    R::new(14.0, BTN_Y, W - 28.0 - QUIT_W - 8.0, 36.0)
+fn update_card_rect() -> R {
+    R::new(14.0, 294.0, W - 28.0, 48.0)
 }
 
-fn quit_rect() -> R {
-    R::new(W - 14.0 - QUIT_W, BTN_Y, QUIT_W, 36.0)
+fn footer_divider_y(show_update: bool) -> f32 {
+    if show_update {
+        292.0 + UPDATE_EXTRA_H
+    } else {
+        292.0
+    }
+}
+
+fn btn_y(show_update: bool) -> f32 {
+    if show_update {
+        BTN_Y_BASE + UPDATE_EXTRA_H
+    } else {
+        BTN_Y_BASE
+    }
+}
+
+fn open_rect(show_update: bool) -> R {
+    R::new(14.0, btn_y(show_update), W - 28.0 - QUIT_W - 8.0, 36.0)
+}
+
+fn quit_rect(show_update: bool) -> R {
+    R::new(W - 14.0 - QUIT_W, btn_y(show_update), QUIT_W, 36.0)
 }
 
 fn badge_rect() -> R {
@@ -354,6 +397,7 @@ fn badge_rect() -> R {
 }
 
 fn hit_test(lx: f32, ly: f32) -> i32 {
+    let show_update = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
     for i in 0..4 {
         if seg_rect(i).contains(lx, ly) {
             return (ID_PROFILE_0 + i) as i32;
@@ -365,10 +409,13 @@ fn hit_test(lx: f32, ly: f32) -> i32 {
             return *id as i32;
         }
     }
-    if open_rect().contains(lx, ly) {
+    if show_update && update_card_rect().contains(lx, ly) {
+        return ID_INSTALL_UPDATE as i32;
+    }
+    if open_rect(show_update).contains(lx, ly) {
         return ID_OPEN_WEB as i32;
     }
-    if quit_rect().contains(lx, ly) {
+    if quit_rect(show_update).contains(lx, ly) {
         return ID_QUIT as i32;
     }
     -1
@@ -608,6 +655,9 @@ unsafe fn paint(hwnd: *mut c_void) {
     let kb = KB_CONNECTED.load(Ordering::Relaxed);
     let auto_on = AUTOSTART_ON.load(Ordering::Relaxed);
     let hover = HOVER.load(Ordering::Relaxed);
+    let upd_snap = current_update_snapshot();
+    let show_update = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
+    let h_log = popup_h(show_update);
 
     let rows = [
         RowSpec {
@@ -659,7 +709,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         let p = Painter { g, s };
 
         if !DWM_ROUNDED.load(Ordering::Relaxed) {
-            p.stroke_round(R::new(0.0, 0.0, W, H), 12.0, 0xFF2A_2E37, 1.0);
+            p.stroke_round(R::new(0.0, 0.0, W, h_log), 12.0, 0xFF2A_2E37, 1.0);
         }
 
         // Logo tile
@@ -682,7 +732,10 @@ unsafe fn paint(hwnd: *mut c_void) {
 
         // Dividers
         p.fill_rect(R::new(14.0, 64.0, W - 28.0, 1.0), 0xFF1C_2028);
-        p.fill_rect(R::new(14.0, 292.0, W - 28.0, 1.0), 0xFF1C_2028);
+        p.fill_rect(
+            R::new(14.0, footer_divider_y(show_update), W - 28.0, 1.0),
+            0xFF1C_2028,
+        );
 
         // Segmented profile switcher
         let seg_box = R::new(14.0, 94.0, W - 28.0, 36.0);
@@ -725,14 +778,63 @@ unsafe fn paint(hwnd: *mut c_void) {
             );
         }
 
+        // Update Available / Progress Card (shown only when a newer Helper release exists)
+        if show_update {
+            if let Some(ref u) = upd_snap {
+                let ur = update_card_rect();
+                let is_err = u.phase == UpdatePhase::Error;
+                let is_busy = u.is_busy();
+                let uh = hover == ID_INSTALL_UPDATE as i32 && !is_busy;
+
+                let (fill, border, icon_bg, icon_border) = if is_err {
+                    (
+                        if uh { 0x30EF_4444 } else { 0x20EF_4444 },
+                        if uh { 0xB0EF_4444 } else { 0x70EF_4444 },
+                        0x30EF_4444,
+                        0x80EF_4444,
+                    )
+                } else {
+                    (
+                        if uh { 0x2DF5_9E0B } else { 0x1CF5_9E0B },
+                        if uh { 0xB8F5_9E0B } else { 0x66F5_9E0B },
+                        0x33F5_9E0B,
+                        0x7AF5_9E0B,
+                    )
+                };
+                p.fill_round(ur, 11.0, fill);
+                p.stroke_round(ur, 11.0, border, 1.0);
+
+                // Progress bar track when downloading/verifying/installing
+                if is_busy {
+                    let track = R::new(ur.x + 10.0, ur.y + ur.h - 7.0, ur.w - 20.0, 3.5);
+                    p.fill_round(track, 2.0, 0x33F5_9E0B);
+                    let pct = if u.phase == UpdatePhase::Downloading {
+                        (u.percent as f32 / 100.0).clamp(0.06, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let fill_w = (track.w * pct).max(6.0);
+                    p.fill_round(
+                        R::new(track.x, track.y, fill_w, track.h),
+                        2.0,
+                        0xFFF5_9E0B,
+                    );
+                }
+
+                let tile = R::new(ur.x + 10.0, ur.y + 9.0, 28.0, 28.0);
+                p.fill_round(tile, 8.0, icon_bg);
+                p.stroke_round(tile, 8.0, icon_border, 1.0);
+            }
+        }
+
         // Footer buttons
-        let o = open_rect();
+        let o = open_rect(show_update);
         p.fill_round(
             o,
             10.0,
             if hover == ID_OPEN_WEB as i32 { 0xFFFB_BF24 } else { 0xFFF5_9E0B },
         );
-        let q = quit_rect();
+        let q = quit_rect(show_update);
         let qh = hover == ID_QUIT as i32;
         p.fill_round(q, 10.0, if qh { 0x1FEF_4444 } else { 0xFF0F_1218 });
         p.stroke_round(q, 10.0, if qh { 0x80EF_4444 } else { 0xFF2A_2D35 }, 1.0);
@@ -819,7 +921,83 @@ unsafe fn paint(hwnd: *mut c_void) {
         );
     }
 
-    draw_button_content(mem, f_icon_sm, f_btn, GLYPH_GLOBE, "Open Gauss", cref(11, 14, 20), open_rect(), s);
+    if show_update {
+        if let Some(ref u) = upd_snap {
+            let ur = update_card_rect();
+            let tile = R::new(ur.x + 10.0, ur.y + 9.0, 28.0, 28.0);
+            let is_err = u.phase == UpdatePhase::Error;
+            let ver = u.latest_version.as_deref().unwrap_or("new");
+            let (title, sub, title_col, sub_col, icon_col) = match u.phase {
+                UpdatePhase::Downloading => (
+                    format!("Updating to v{ver}… {}%", u.percent),
+                    "Downloading gauss-helper.exe".to_string(),
+                    cref(254, 243, 199),
+                    cref(252, 211, 77),
+                    cref(252, 211, 77),
+                ),
+                UpdatePhase::Verifying => (
+                    format!("Verifying v{ver}…"),
+                    "Checking SHA-256 & PE signature".to_string(),
+                    cref(254, 243, 199),
+                    cref(252, 211, 77),
+                    cref(252, 211, 77),
+                ),
+                UpdatePhase::Installing => (
+                    format!("Installing v{ver}…"),
+                    "Swapping Helper binary".to_string(),
+                    cref(254, 243, 199),
+                    cref(252, 211, 77),
+                    cref(252, 211, 77),
+                ),
+                UpdatePhase::Restarting => (
+                    format!("Restarting into v{ver}…"),
+                    "Reconnecting automatically".to_string(),
+                    cref(167, 243, 208),
+                    cref(110, 231, 183),
+                    cref(110, 231, 183),
+                ),
+                UpdatePhase::Error => (
+                    "Update Failed · Click to retry".to_string(),
+                    u.error
+                        .clone()
+                        .unwrap_or_else(|| "Check connection and try again".to_string()),
+                    cref(254, 202, 202),
+                    cref(252, 165, 165),
+                    cref(252, 165, 165),
+                ),
+                _ => (
+                    format!("Update Available · v{ver}"),
+                    "Click to download & restart Helper".to_string(),
+                    cref(254, 243, 199),
+                    cref(252, 211, 77),
+                    cref(252, 211, 77),
+                ),
+            };
+            let _ = is_err;
+            draw_text(mem, f_icon, icon_col, GLYPH_DOWNLOAD, tile, s, DT_CENTER);
+            let text_w = ur.w - 46.0 - 10.0;
+            draw_text(
+                mem,
+                f_row,
+                title_col,
+                &title,
+                R::new(ur.x + 46.0, ur.y + 6.0, text_w, 18.0),
+                s,
+                DT_LEFT,
+            );
+            draw_text(
+                mem,
+                f_sub,
+                sub_col,
+                &sub,
+                R::new(ur.x + 46.0, ur.y + 23.0, text_w, 15.0),
+                s,
+                DT_LEFT,
+            );
+        }
+    }
+
+    draw_button_content(mem, f_icon_sm, f_btn, GLYPH_GLOBE, "Open Gauss", cref(11, 14, 20), open_rect(show_update), s);
     draw_button_content(
         mem,
         f_icon_sm,
@@ -827,7 +1005,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         GLYPH_POWER,
         "Quit",
         if hover == ID_QUIT as i32 { cref(252, 165, 165) } else { cref(161, 161, 170) },
-        quit_rect(),
+        quit_rect(show_update),
         s,
     );
 
@@ -873,6 +1051,10 @@ unsafe fn on_click(hwnd: *mut c_void, id: i32) {
         }
         ID_OPEN_WEB | ID_QUIT => {
             hide();
+            PostMessageW(tray, WM_COMMAND, idu, 0);
+        }
+        ID_INSTALL_UPDATE => {
+            // Keep popup open so live download progress is visible right inside the card
             PostMessageW(tray, WM_COMMAND, idu, 0);
         }
         _ => {
@@ -1073,7 +1255,8 @@ pub fn toggle_at_cursor() {
     show_at_cursor();
 }
 
-/// Re-reads cached state (autostart) and repaints if visible. Call on the tray GUI thread.
+/// Re-reads cached state (autostart, update availability) and repaints/resizes if visible.
+/// Call on the tray GUI thread.
 pub fn refresh() {
     AUTOSTART_ON.store(get_autostart().enabled, Ordering::Relaxed);
     if let Some(st) = crate::GLOBAL_STATE.get() {
@@ -1083,7 +1266,33 @@ pub fn refresh() {
     }
     let hwnd = POPUP_HWND.load(Ordering::Relaxed) as *mut c_void;
     if !hwnd.is_null() && is_visible() {
+        let want_update = has_update_card();
+        let prev_update = LAST_SHOWN_UPDATE_CARD.swap(want_update, Ordering::SeqCst);
         unsafe {
+            if prev_update != want_update {
+                let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
+                let w = (W * s).round() as i32;
+                let h = (popup_h(want_update) * s).round() as i32;
+                let mut wr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                GetWindowRect(hwnd, &mut wr);
+                let new_y = (wr.bottom - h).max(8);
+                if !DWM_ROUNDED.load(Ordering::Relaxed) {
+                    let r = (24.0 * s).round() as i32;
+                    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r);
+                    if !rgn.is_null() {
+                        SetWindowRgn(hwnd, rgn, 0);
+                    }
+                }
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST as *mut c_void,
+                    wr.left,
+                    new_y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
             InvalidateRect(hwnd, std::ptr::null(), 0);
         }
     }
@@ -1094,6 +1303,12 @@ fn show_at_cursor() {
     if hwnd.is_null() {
         return;
     }
+    if let Some(st) = crate::GLOBAL_STATE.get() {
+        st.check_update_async(false);
+    }
+    let show_update = has_update_card();
+    LAST_SHOWN_UPDATE_CARD.store(show_update, Ordering::SeqCst);
+
     unsafe {
         let mut pt = Point { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -1110,7 +1325,7 @@ fn show_at_cursor() {
         let s = dpi as f32 / 96.0;
 
         let w = (W * s).round() as i32;
-        let h = (H * s).round() as i32;
+        let h = (popup_h(show_update) * s).round() as i32;
         let pad = (8.0 * s).round() as i32;
         let gap = (12.0 * s).round() as i32;
 

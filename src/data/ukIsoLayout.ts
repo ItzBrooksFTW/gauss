@@ -167,10 +167,117 @@ export const FPS_CLUSTER_INDICES = [14, 9, 15, 21, 20, 26, 27, 4, 41, 5, 28, 34]
 export const ALPHA_INDICES = UK_ISO_KEYS.filter((k) => k.category === 'alpha').map((k) => k.keyIdx);
 export const MODIFIER_INDICES = UK_ISO_KEYS.filter((k) => k.category === 'mod').map((k) => k.keyIdx);
 
-/** Map 32-bit Akko defaultCode -> W3C DOM KeyboardEvent.code for OS layout display */
-export const AKKO_CODE_TO_DOM = new Map<number, string>(
-  UK_ISO_KEYS.filter((k) => k.domCode).map((k) => [k.defaultCode, k.domCode!])
-);
+const EXTRA_AKKO_CODE_TO_DOM: [number, string][] = [
+  [0x00310000, 'Backslash'],
+  [0x00460000, 'PrintScreen'],
+  [0x00470000, 'ScrollLock'],
+  [0x00480000, 'Pause'],
+  [0x00490000, 'Insert'],
+  [0x00530000, 'NumLock'],
+  [0x00540000, 'NumpadDivide'],
+  [0x00550000, 'NumpadMultiply'],
+  [0x00560000, 'NumpadSubtract'],
+  [0x00570000, 'NumpadAdd'],
+  [0x00580000, 'NumpadEnter'],
+  [0x00590000, 'Numpad1'],
+  [0x005a0000, 'Numpad2'],
+  [0x005b0000, 'Numpad3'],
+  [0x005c0000, 'Numpad4'],
+  [0x005d0000, 'Numpad5'],
+  [0x005e0000, 'Numpad6'],
+  [0x005f0000, 'Numpad7'],
+  [0x00600000, 'Numpad8'],
+  [0x00610000, 'Numpad9'],
+  [0x00620000, 'Numpad0'],
+  [0x00630000, 'NumpadDecimal'],
+  [0x00650000, 'ContextMenu'],
+  [0x00670000, 'NumpadEqual'],
+  [0x00680000, 'F13'],
+  [0x00690000, 'F14'],
+  [0x006a0000, 'F15'],
+  [0x006b0000, 'F16'],
+  [0x006c0000, 'F17'],
+  [0x006d0000, 'F18'],
+  [0x006e0000, 'F19'],
+  [0x006f0000, 'F20'],
+  [0x00700000, 'F21'],
+  [0x00710000, 'F22'],
+  [0x00720000, 'F23'],
+  [0x00730000, 'F24'],
+  [0x00850000, 'NumpadComma'],
+  [0x00e70000, 'MetaRight'],
+];
+
+/** Map 32-bit Akko keycode -> W3C DOM KeyboardEvent.code for OS layout display & live HID tracking */
+export const AKKO_CODE_TO_DOM = new Map<number, string>([
+  ...UK_ISO_KEYS.filter((k) => k.domCode).map((k): [number, string] => [k.defaultCode, k.domCode!]),
+  ...EXTRA_AKKO_CODE_TO_DOM,
+]);
+
+const WASD_ARROW_SWAP_PARTNER: Record<number, number> = {
+  14: 82, // W <-> Up
+  82: 14,
+  9: 77,  // A <-> Left
+  77: 9,
+  15: 83, // S <-> Down
+  83: 15,
+  21: 89, // D <-> Right
+  89: 21,
+};
+
+const MAC_ALT_WIN_SWAP_PARTNER: Record<number, number> = {
+  17: 23, // LWin <-> LAlt
+  23: 17,
+};
+
+/**
+ * Resolve the W3C KeyboardEvent.code value(s) a physical key emits over USB HID,
+ * accounting for base keymap remaps, Mod-Tap/DKS sub-slots, WASD<->Arrow swap, and macOS swap.
+ * Returns an empty array for non-OS keys (Fn, macros, media, mouse, disabled).
+ */
+export function resolveKeyDomCodes(
+  keyIdx: number,
+  baseKeymap?: Record<number, number>,
+  settings?: { wasdArrowSwap?: boolean; osMode?: 'win' | 'mac' },
+  mode?: number,
+  actionSlots?: Record<0 | 1 | 2 | 3, Record<number, number>>
+): string[] {
+  let effectiveIdx = keyIdx;
+  if (settings?.wasdArrowSwap && WASD_ARROW_SWAP_PARTNER[effectiveIdx] !== undefined) {
+    effectiveIdx = WASD_ARROW_SWAP_PARTNER[effectiveIdx];
+  }
+  if (settings?.osMode === 'mac' && MAC_ALT_WIN_SWAP_PARTNER[effectiveIdx] !== undefined) {
+    effectiveIdx = MAC_ALT_WIN_SWAP_PARTNER[effectiveIdx];
+  }
+
+  const rawCodes: number[] = [];
+  if (mode === 3 && actionSlots) {
+    // Mod-Tap: Hold (slot 0) + Tap (slot 1)
+    rawCodes.push(
+      actionSlots[0]?.[effectiveIdx] ?? baseKeymap?.[effectiveIdx] ?? KEY_BY_IDX.get(effectiveIdx)?.defaultCode ?? 0,
+      actionSlots[1]?.[effectiveIdx] ?? 0
+    );
+  } else if (mode === 2 && actionSlots) {
+    // DKS: up to 4 action slots
+    rawCodes.push(
+      actionSlots[0]?.[effectiveIdx] ?? 0,
+      actionSlots[1]?.[effectiveIdx] ?? 0,
+      actionSlots[2]?.[effectiveIdx] ?? 0,
+      actionSlots[3]?.[effectiveIdx] ?? 0
+    );
+  } else {
+    rawCodes.push(baseKeymap?.[effectiveIdx] ?? KEY_BY_IDX.get(effectiveIdx)?.defaultCode ?? 0);
+  }
+
+  const out: string[] = [];
+  for (const code of rawCodes) {
+    const dom = AKKO_CODE_TO_DOM.get(code);
+    if (dom && !out.includes(dom)) {
+      out.push(dom);
+    }
+  }
+  return out;
+}
 
 export interface SwitchTypeDef {
   id: number;
