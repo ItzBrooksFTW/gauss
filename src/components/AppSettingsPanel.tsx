@@ -29,6 +29,7 @@ import {
   gamepadProbeDriver,
   gamepadUninstallVigembus,
   getAutostart,
+  cancelLaunchHelper,
   getHelperPhase,
   getHelperVersion,
   getKnobFilterStats,
@@ -143,11 +144,9 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
     try {
       const ok = await tryLaunchHelper();
       setHelperConnected(ok);
-      onNotify(
-        ok
-          ? 'Connected to Gauss Helper background service'
-          : 'Gauss Helper did not respond — install Gauss Setup if not installed yet'
-      );
+      if (ok) {
+        onNotify('Connected to Gauss Helper background service');
+      }
     } finally {
       setHelperChecking(false);
     }
@@ -467,24 +466,34 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
               ) : helperTrying ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/10 px-2.5 py-0.5 font-mono text-[10.5px] text-teal-300">
                   <Loader2 className="h-3 w-3 animate-spin" />
-                  {helperPhase === 'launching' ? 'Starting…' : 'Checking…'}
+                  {helperPhase === 'launching' ? 'Waiting…' : 'Checking…'}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
                   Not Running
                 </span>
               )}
-              <Tooltip content="Try launching or connecting to local Gauss Helper">
+              {helperPhase === 'launching' ? (
                 <button
                   type="button"
-                  disabled={helperChecking || helperTrying}
-                  onClick={() => void handleRecheckHelper()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-50"
+                  onClick={() => cancelLaunchHelper()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-zinc-500 hover:text-white"
                 >
-                  <RefreshCw className={`h-3 w-3 ${helperChecking || helperTrying ? 'animate-spin' : ''}`} />
-                  {helperConnected ? 'Re-check' : 'Launch / Retry'}
+                  Cancel
                 </button>
-              </Tooltip>
+              ) : (
+                <Tooltip content="Try launching or connecting to local Gauss Helper">
+                  <button
+                    type="button"
+                    disabled={helperChecking || helperTrying}
+                    onClick={() => void handleRecheckHelper()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-teal-500/50 hover:text-teal-200 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${helperChecking || helperTrying ? 'animate-spin' : ''}`} />
+                    {helperConnected ? 'Re-check' : 'Launch / Retry'}
+                  </button>
+                </Tooltip>
+              )}
             </div>
           </div>
 
@@ -500,9 +509,18 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 </>
               ) : helperTrying ? (
                 <>
-                  Attempting to start <span className="font-mono text-teal-300">gauss-helper.exe</span>{' '}
-                  via <span className="font-mono text-zinc-300">gauss-helper://</span> and connect on{' '}
-                  <span className="font-mono text-zinc-300">127.0.0.1:47629</span>…
+                  {helperPhase === 'launching' ? (
+                    <>
+                      Waiting for <span className="font-mono text-teal-300">gauss-helper.exe</span>{' '}
+                      to open and connect on{' '}
+                      <span className="font-mono text-zinc-300">127.0.0.1:47629</span>…
+                    </>
+                  ) : (
+                    <>
+                      Checking for <span className="font-mono text-teal-300">gauss-helper.exe</span>{' '}
+                      on <span className="font-mono text-zinc-300">127.0.0.1:47629</span>…
+                    </>
+                  )}
                 </>
               ) : (
                 <>

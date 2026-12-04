@@ -73,6 +73,7 @@ import {
   gamepadConfigure,
   gamepadPlayChime,
   gamepadSetHotkey,
+  cancelLaunchHelper,
   getHelperPhase,
   getHelperVersion,
   getWebAppActive,
@@ -2339,11 +2340,22 @@ function GaussApp() {
             )}
 
             {!hasNative && helperTrying && (
-              <div className="mx-auto mt-6 inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-2 text-xs font-medium text-teal-200">
+              <div className="mx-auto mt-6 inline-flex items-center gap-2.5 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-2 text-xs font-medium text-teal-200">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
-                {helperPhase === 'launching'
-                  ? 'Starting Gauss Helper…'
-                  : 'Checking for Gauss Helper…'}
+                <span>
+                  {helperPhase === 'launching'
+                    ? 'Waiting for Gauss Helper…'
+                    : 'Checking for Gauss Helper…'}
+                </span>
+                {helperPhase === 'launching' && (
+                  <button
+                    type="button"
+                    onClick={() => cancelLaunchHelper()}
+                    className="ml-1 rounded-full border border-teal-400/35 bg-zinc-950/70 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-200 transition hover:border-zinc-500 hover:text-white"
+                  >
+                    Use Web-only
+                  </button>
+                )}
               </div>
             )}
 

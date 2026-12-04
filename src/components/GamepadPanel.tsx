@@ -29,6 +29,7 @@ import {
   gamepadInstallVigembus,
   gamepadProbeDriver,
   gamepadSetHotkeySuspended,
+  cancelLaunchHelper,
   getHelperPhase,
   isHelperConnected,
   isTauriDesktop,
@@ -730,13 +731,24 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
       </div>
 
       {!hasNative && helperTrying && (
-        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-500/35 bg-teal-500/10 px-4 py-3 text-xs text-teal-200">
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-teal-400" />
-          <span>
-            {helperPhase === 'launching'
-              ? 'Trying to start Gauss Helper in the background…'
-              : 'Checking for local Gauss Helper…'}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-teal-500/35 bg-teal-500/10 px-4 py-3 text-xs text-teal-200">
+          <div className="flex items-center gap-2.5">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-teal-400" />
+            <span>
+              {helperPhase === 'launching'
+                ? 'Waiting for Gauss Helper to open…'
+                : 'Checking for local Gauss Helper…'}
+            </span>
+          </div>
+          {helperPhase === 'launching' && (
+            <button
+              type="button"
+              onClick={() => cancelLaunchHelper()}
+              className="rounded-lg border border-teal-400/35 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 transition hover:border-zinc-500 hover:text-white"
+            >
+              Use Web-only
+            </button>
+          )}
         </div>
       )}
 

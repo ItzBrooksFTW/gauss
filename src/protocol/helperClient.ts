@@ -32,6 +32,8 @@ let desktopDetected = false;
 let eventSource: EventSource | null = null;
 let monitorStarted = false;
 let launchInFlight: Promise<boolean> | null = null;
+let launchSeq = 0;
+let launchWake: (() => void) | null = null;
 
 const statusListeners = new Set<StatusCb>();
 const phaseListeners = new Set<PhaseCb>();
@@ -82,18 +84,14 @@ function setConnected(next: boolean, version: string | null = null) {
 function triggerHelperUri(): void {
   if (typeof document === 'undefined' || !isWindowsBrowser()) return;
   try {
-    const iframe = document.createElement('iframe');
-    iframe.style.display = 'none';
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.src = HELPER_URI;
-    document.body.appendChild(iframe);
-    window.setTimeout(() => {
-      try {
-        iframe.remove();
-      } catch {
-        // ignore
-      }
-    }, 800);
+    const link = document.createElement('a');
+    link.href = HELPER_URI;
+    link.rel = 'noreferrer';
+    link.style.display = 'none';
+    link.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   } catch {
     // ignore
   }
@@ -232,9 +230,46 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
   }
 }
 
+function waitForNextPoll(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', finish);
+      if (launchWake === finish) launchWake = null;
+      resolve();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') finish();
+    };
+    launchWake = finish;
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', finish);
+    if (document.visibilityState !== 'hidden') {
+      timer = window.setTimeout(finish, ms);
+    }
+  });
+}
+
 /**
- * Attempts to launch an installed Gauss Helper via `gauss-helper://start` and polls
- * `127.0.0.1:47629/api/health` for ~2.1s before declaring it unavailable.
+ * Cancels an in-progress `tryLaunchHelper()` wait and returns the UI to Web-only mode.
+ */
+export function cancelLaunchHelper(): void {
+  launchSeq++;
+  launchInFlight = null;
+  launchWake?.();
+  if (!helperConnected) {
+    setPhase('unavailable');
+  }
+}
+
+/**
+ * Attempts to launch an installed Gauss Helper via `gauss-helper://start` and waits
+ * until `127.0.0.1:47629/api/health` responds or the user cancels.
  */
 export function tryLaunchHelper(): Promise<boolean> {
   if (isTauri() || typeof window === 'undefined') return Promise.resolve(false);
@@ -244,33 +279,37 @@ export function tryLaunchHelper(): Promise<boolean> {
   }
   if (launchInFlight) return launchInFlight;
 
+  const seq = ++launchSeq;
   launchInFlight = (async () => {
     setPhase('checking');
     if (await probeHelper(450)) {
       return true;
     }
-    if (desktopDetected) {
+    if (desktopDetected || seq !== launchSeq) {
       return false;
     }
 
     if (isWindowsBrowser()) {
       setPhase('launching');
       triggerHelperUri();
-      // Poll for up to ~2.1s while gauss-helper.exe starts its loopback server
-      for (let i = 0; i < 7; i++) {
-        await new Promise((r) => window.setTimeout(r, 300));
-        if (await probeHelper(350)) {
+      while (seq === launchSeq && !helperConnected && !desktopDetected) {
+        await waitForNextPoll(500);
+        if (seq !== launchSeq || desktopDetected) break;
+        if (document.visibilityState === 'hidden') continue;
+        if (await probeHelper(450)) {
           return true;
         }
       }
     }
 
-    if (!helperConnected) {
+    if (seq === launchSeq && !helperConnected) {
       setPhase('unavailable');
     }
     return helperConnected;
   })().finally(() => {
-    launchInFlight = null;
+    if (seq === launchSeq) {
+      launchInFlight = null;
+    }
   });
 
   return launchInFlight;
@@ -279,21 +318,34 @@ export function tryLaunchHelper(): Promise<boolean> {
 export function startHelperMonitor(): void {
   if (monitorStarted || isTauri() || typeof window === 'undefined') return;
   monitorStarted = true;
-  // On initial page load, check health and try launching installed Gauss Helper before showing Download UI
-  void tryLaunchHelper();
+  // On initial page load, probe for an already-running Gauss Helper without auto-firing
+  // gauss-helper://start (unprompted protocol launches on load can cause browsers to close the tab).
+  void (async () => {
+    setPhase('checking');
+    const ok = await probeHelper(500);
+    if (!ok && !launchInFlight && !helperConnected) {
+      setPhase('unavailable');
+    }
+  })();
   window.setInterval(() => {
     if (document.visibilityState === 'visible' && !launchInFlight) {
       void probeHelper(700);
     }
   }, 4500);
   window.addEventListener('focus', () => {
-    if (!launchInFlight) {
+    if (launchInFlight) {
+      launchWake?.();
+    } else {
       void probeHelper(700);
     }
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !launchInFlight) {
-      void probeHelper(700);
+    if (document.visibilityState === 'visible') {
+      if (launchInFlight) {
+        launchWake?.();
+      } else {
+        void probeHelper(700);
+      }
     }
   });
   window.addEventListener('pagehide', () => {

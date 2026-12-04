@@ -1,4 +1,5 @@
 import {
+  cancelLaunchHelper,
   createHelperHidLink,
   getHelperPhase,
   getHelperVersion,
@@ -17,6 +18,7 @@ import {
 } from './helperClient';
 
 export {
+  cancelLaunchHelper,
   createHelperHidLink,
   getHelperPhase,
   getHelperVersion,

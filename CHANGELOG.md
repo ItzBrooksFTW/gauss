@@ -19,6 +19,7 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - Expanded Rapid Trigger sensitivity range to `0.005–2.500 mm` (`0.005 mm` steps) and Actuation/Release step size to `0.005 mm` with 3-decimal `.xx5` display precision across sliders, keycaps, visualizer, and diagnostics
 
 ### Fixed
+- Fixed the Web App closing its browser tab when launching Gauss Helper via `gauss-helper://start` by probing silently on startup, triggering the URI in-page on user action, and waiting on the page until Helper connects (with a **Use Web-only** / **Cancel** option)
 - Fixed V509 DKS (Dynamic Keystroke) not working on hardware: corrected `CMD 0x65 sub 0x08` 2-bit stage encoding to use V509 continuous-hold spans (`val = 3`, also avoiding a stock V509 `0x0040` stuck-key quirk on fast release), corrected `CMD 0x65 sub 0x04` to configure Stage 1 Shallow Actuation (with Stage 2 reflecting hardware bottom-out), added on-demand DKS flash hydration, prevented `0x0A`/`0x65` write races, and cleanly cleared Rapid Trigger / SOCD conflicts when enabling DKS
 - Made the main workspace scroll container full-width so scrolling works from the outer margins on wide screens across App Settings, Live Telemetry, Gamepad, and Macros tabs
 - Fixed `-` / `+` stepper buttons losing their outline or sticking in a pressed state when Shift-clicking
