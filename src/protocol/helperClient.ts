@@ -40,13 +40,35 @@ const phaseListeners = new Set<PhaseCb>();
 const desktopListeners = new Set<StatusCb>();
 const eventListeners = new Map<string, Set<EventCb>>();
 
+type LocalNetworkRequestInit = RequestInit & {
+  targetAddressSpace?: 'loopback' | 'local' | 'private' | 'public';
+};
+
 type LnaPermissionState = 'granted' | 'denied' | 'prompt' | 'unknown';
+
+const SUPPORTS_LOOPBACK_TARGET_SPACE: boolean = (() => {
+  if (typeof Request === 'undefined') return false;
+  try {
+    new Request('http://127.0.0.1/', {
+      targetAddressSpace: 'loopback',
+    } as RequestInit);
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 let lnaPermissionStatus: PermissionStatus | null = null;
 let lnaPermissionState: LnaPermissionState = 'unknown';
 let lnaProbePromise: Promise<LnaPermissionState> | null = null;
 
-function helperFetch(path: string, init: RequestInit = {}): Promise<Response> {
+function helperFetch(path: string, init: LocalNetworkRequestInit = {}): Promise<Response> {
+  if (SUPPORTS_LOOPBACK_TARGET_SPACE) {
+    return fetch(`${HELPER_BASE}${path}`, {
+      ...init,
+      targetAddressSpace: 'loopback',
+    } as RequestInit);
+  }
   return fetch(`${HELPER_BASE}${path}`, init);
 }
 
@@ -286,21 +308,32 @@ function waitForNextPoll(ms: number): Promise<void> {
   return new Promise((resolve) => {
     let settled = false;
     let timer = 0;
+    const startedAt = Date.now();
     const finish = () => {
       if (settled) return;
       settled = true;
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', finish);
-      if (launchWake === finish) launchWake = null;
+      window.removeEventListener('focus', onWake);
+      if (launchWake === onWake) launchWake = null;
       resolve();
     };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') finish();
+    const onWake = () => {
+      if (settled) return;
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= 400) {
+        finish();
+      } else {
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(finish, 400 - elapsed);
+      }
     };
-    launchWake = finish;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') onWake();
+    };
+    launchWake = onWake;
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', finish);
+    window.addEventListener('focus', onWake);
     if (document.visibilityState !== 'hidden') {
       timer = window.setTimeout(finish, ms);
     }
@@ -383,12 +416,11 @@ export function startHelperMonitor(): void {
     setPhase('unavailable');
     return;
   }
-  // On initial page load, probe once for an already-running Gauss Helper without auto-firing
-  // gauss-helper://start (unprompted protocol launches on load can cause browsers to close the tab),
-  // and avoid background interval polling that racks up Chrome Local Network Access errors.
+  // On initial page load, only auto-probe when loopback permission is already granted
+  // (or unsupported/unknown) so Web-only visitors never trigger unsolicited LNA prompts/issues.
   void (async () => {
     const lna = await getLocalNetworkAccessState();
-    if (lna === 'denied') {
+    if (lna === 'denied' || lna === 'prompt') {
       setPhase('unavailable');
       return;
     }
@@ -403,11 +435,10 @@ export function startHelperMonitor(): void {
       launchWake?.();
       return;
     }
-    void (async () => {
-      if (helperConnected || (await getLocalNetworkAccessState()) === 'granted') {
-        void probeHelper(700);
-      }
-    })();
+    // Only re-probe on tab/window focus if a local Gauss process was already confirmed running.
+    if (helperConnected || desktopDetected) {
+      void probeHelper(700);
+    }
   };
   window.addEventListener('focus', handleReturnToTab);
   document.addEventListener('visibilitychange', () => {
