@@ -1328,3 +1328,95 @@ export async function saveJsonFileDialog(
 
   return 'unsupported';
 }
+
+export async function loadProfileLibraryNative(): Promise<string | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<string | null>('profile_library_load');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      const res = await helperGet<{ json: string | null }>('/api/profile-library');
+      return res?.json ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function saveProfileLibraryNative(json: string): Promise<boolean> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('profile_library_save', { json });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/profile-library', { json });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function loadProfileIndicatorNative(): Promise<string | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<string | null>('profile_indicator_load');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      const res = await helperGet<{ json: string | null }>('/api/profile-indicator');
+      return res?.json ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function saveProfileIndicatorNative(json: string): Promise<boolean> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('profile_indicator_save', { json });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/profile-indicator', { json });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function syncHelperProfileIndicator(payload: unknown): Promise<boolean> {
+  if (!isHelperConnected()) return false;
+  try {
+    await helperPost('/api/profile-indicator-sync', payload);
+    return true;
+  } catch {
+    return false;
+  }
+}

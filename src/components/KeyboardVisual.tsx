@@ -38,6 +38,7 @@ export type StudioTab =
   | 'gamepad'
   | 'lighting'
   | 'diagnostics'
+  | 'profiles'
   | 'settings'
   | 'appSettings'
   | 'about';
@@ -65,6 +66,9 @@ interface KeyboardVisualProps {
   paintBrushActive: boolean;
   onPaintKey?: (keyIdx: number) => void;
   onPaintStrokeEnd?: () => void;
+  pickingIndicatorKey?: boolean;
+  onPickIndicatorKey?: (keyIdx: number) => void;
+  indicatorKeyIndices?: number[];
   selectedKeys: Set<number>;
   onSelectKeys: (next: Set<number>) => void;
   maxSelect?: number;
@@ -173,6 +177,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   paintBrushActive,
   onPaintKey,
   onPaintStrokeEnd,
+  pickingIndicatorKey = false,
+  onPickIndicatorKey,
+  indicatorKeyIndices,
   selectedKeys,
   onSelectKeys,
   maxSelect,
@@ -295,6 +302,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
     if (isReactiveRgbMode && !isPaintingNow) {
       spawnReactivePulse(keyIdx, true);
+    }
+
+    if (pickingIndicatorKey && onPickIndicatorKey) {
+      onPickIndicatorKey(keyIdx);
+      return;
     }
 
     if (isPaintingNow && onPaintKey) {
@@ -1479,6 +1491,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   className={`group absolute flex ${
                     isPaintingNow ? 'cursor-crosshair' : 'cursor-pointer'
                   } flex-col justify-between overflow-hidden px-1.5 py-1.5 text-left ${
+                    indicatorKeyIndices?.includes(k.keyIdx)
+                      ? 'ring-2 ring-amber-400/90 ring-offset-1 ring-offset-[#090b10]'
+                      : ''
+                  } ${
                     shouldAnimateRgb
                       ? 'transition-[transform,opacity] duration-100'
                       : 'transition-[background-color,border-color,transform,opacity] duration-100'

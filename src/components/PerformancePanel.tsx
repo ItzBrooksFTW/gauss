@@ -335,6 +335,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                       className="relative grid grid-cols-5 gap-1"
                     >
                       <SlidingPill
+                        above
                         rect={stepPill.rect}
                         className="rounded-md border border-amber-400 bg-amber-500/20"
                       />
@@ -370,6 +371,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                       className="relative grid grid-cols-4 gap-1"
                     >
                       <SlidingPill
+                        above
                         rect={multPill.rect}
                         className="rounded-md border border-sky-400 bg-sky-500/20"
                       />
@@ -521,6 +523,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             {/* Quick mm pills */}
             <div ref={actPill.containerRef} className="relative mt-3 flex flex-wrap gap-1">
               <SlidingPill
+                above
                 rect={actPill.rect}
                 className="rounded-md border border-amber-400 bg-amber-500/20"
               />
@@ -696,6 +699,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               {/* Quick RT pills */}
               <div ref={rtPill.containerRef} className="relative flex flex-wrap gap-1">
                 <SlidingPill
+                  above
                   rect={rtPill.rect}
                   className="rounded-md border border-sky-400 bg-sky-500/20"
                 />

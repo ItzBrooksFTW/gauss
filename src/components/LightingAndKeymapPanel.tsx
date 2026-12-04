@@ -1,5 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Ban, Eraser, Keyboard, Lightbulb, Lock, Paintbrush, Redo2, Sparkles, Undo2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  Crosshair,
+  Eraser,
+  Keyboard,
+  Layers,
+  Lightbulb,
+  Lock,
+  Paintbrush,
+  Redo2,
+  RotateCcw,
+  Sparkles,
+  Undo2,
+} from 'lucide-react';
 import {
   DEFAULT_MAC_FN_LAYER,
   DEFAULT_WIN_FN_LAYER,
@@ -14,12 +28,21 @@ import {
   getFilteredRemapKeycodes,
   type RemapGroup,
 } from '../data/ukIsoLayout';
+import {
+  detectProfileSwitchKeys,
+  resolveSlotIndicatorColor,
+  type ProfileIndicatorColorSource,
+  type ProfileIndicatorConfig,
+  type ProfileIndicatorTargetMode,
+} from '../protocol/profileIndicator';
+import type { LocalProfileLibrary } from '../protocol/profileLibrary';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
 import { SlidingPill } from './SlidingPill';
 import { StudioColorPicker } from './StudioColorPicker';
 import { StudioSelect } from './StudioSelect';
+import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
@@ -40,6 +63,25 @@ interface LightingPanelProps {
   busy: boolean;
   onUpdateRgb: (next: RgbSettings) => Promise<void>;
   onSetLedPowerOff: (off: boolean) => Promise<void>;
+  activeProfile: 0 | 1 | 2 | 3;
+  profileNames: [string, string, string, string];
+  keymaps: Record<KeymapLayerId, Record<number, number>>;
+  profileLibrary: LocalProfileLibrary;
+  profileIndicator: ProfileIndicatorConfig;
+  pickingIndicatorKey: boolean;
+  onTogglePickingIndicatorKey: () => void;
+  onToggleProfileIndicator: (enabled: boolean) => Promise<void>;
+  onUpdateProfileIndicator: (
+    patch: Partial<
+      Pick<
+        ProfileIndicatorConfig,
+        'targetMode' | 'singleKeyIdx' | 'colorSource' | 'staticColor' | 'perProfileColors'
+      >
+    >
+  ) => Promise<void>;
+  onSwitchIndicatorToPerKeyCustom: () => Promise<void>;
+  onRestoreSavedPerKeyCustom: () => Promise<void>;
+  osLayoutMap: Map<string, string>;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -80,6 +122,18 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   busy,
   onUpdateRgb,
   onSetLedPowerOff,
+  activeProfile,
+  profileNames,
+  keymaps,
+  profileLibrary,
+  profileIndicator,
+  pickingIndicatorKey,
+  onTogglePickingIndicatorKey,
+  onToggleProfileIndicator,
+  onUpdateProfileIndicator,
+  onSwitchIndicatorToPerKeyCustom,
+  onRestoreSavedPerKeyCustom,
+  osLayoutMap,
 }) => {
   // Stock V509 speed byte is a delay divisor: 0 = fastest (delay 1), 4 = slowest (delay 5).
   // Map to intuitive UI scale where 0/4 = slowest and 4/4 = fastest.
@@ -88,6 +142,15 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const [draftSpd, setDraftSpd] = useState(() => uiSpeedFromHw(rgb.speed));
   const lastBrightnessRef = useRef(rgb.brightness > 0 ? rgb.brightness : 3);
   const dirPill = useSlidingIndicator(ledPowerOff ? null : (rgb.direction ?? 0), [rgb.mode, ledPowerOff]);
+  const targetModePill = useSlidingIndicator(profileIndicator.targetMode, [profileIndicator.enabled]);
+  const colorSourcePill = useSlidingIndicator(profileIndicator.colorSource, [profileIndicator.enabled]);
+
+  const detectedProfileKeys = useMemo(() => detectProfileSwitchKeys(keymaps), [keymaps]);
+
+  const formatKeyIdxLabel = (keyIdx: number) => {
+    const def = KEY_BY_IDX.get(keyIdx);
+    return def ? formatAkkoKeycode(def.defaultCode, osLayoutMap) : `k${keyIdx}`;
+  };
 
   useEffect(() => {
     setDraftBr(rgb.brightness);
@@ -239,6 +302,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             </div>
             <div ref={dirPill.containerRef} className="relative flex flex-wrap items-center gap-2">
               <SlidingPill
+                above
                 rect={dirPill.rect}
                 className="rounded-lg border border-amber-400 bg-amber-500/15"
               />
@@ -481,6 +545,359 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Profile Indicator LED Card */}
+      <div
+        className={`rounded-2xl border p-5 transition ${
+          profileIndicator.enabled
+            ? 'border-amber-500/30 bg-gradient-to-b from-amber-500/[0.04] to-[#0d1017]'
+            : 'border-zinc-800/80 bg-[#0d1017]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+              <Layers className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-zinc-100">Profile Indicator LED</h3>
+                {profileIndicator.enabled && (
+                  <span className="animate-badge-in rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                    P{activeProfile + 1} ·{' '}
+                    {formatKeyIdxLabel(
+                      profileIndicator.targetMode === 'singleKey'
+                        ? profileIndicator.singleKeyIdx
+                        : detectedProfileKeys[activeProfile]
+                    )}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                Highlight the active profile key (e.g. F9–F12) or a dedicated key in a per-profile color.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {profileIndicator.enabled &&
+              (profileIndicator.backgroundOrigin?.kind === 'staticColor' ||
+                profileIndicator.backgroundOrigin?.kind === 'off') &&
+              profileIndicator.savedPerKeyCustom && (
+                <Tooltip content="Restore your backed-up Per-Key Custom paint as the background layer (keeps the Profile Indicator LED active)">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onRestoreSavedPerKeyCustom()}
+                    className="animate-badge-in inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Use Saved Per-Key Paint
+                  </button>
+                </Tooltip>
+              )}
+
+            <StudioSwitch
+              checked={profileIndicator.enabled}
+              disabled={busy}
+              onChange={() => void onToggleProfileIndicator(!profileIndicator.enabled)}
+              label="Toggle Profile Indicator LED"
+            />
+          </div>
+        </div>
+
+        {/* V509 Hardware Mode Notice when an animated effect is active */}
+        {!ledPowerOff && rgb.mode !== 13 && rgb.mode !== 1 && rgb.mode !== 0 && (
+          <div className="animate-panel-in mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3.5 py-2.5 text-xs text-amber-200/90">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                V509 stock firmware only supports individual key LEDs in{' '}
+                <strong>Per-Key Custom</strong> mode (not over animated effects like{' '}
+                <strong>{activeEffect?.name ?? `Mode ${rgb.mode}`}</strong>).
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onSwitchIndicatorToPerKeyCustom()}
+              className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+            >
+              Switch to Per-Key Custom &amp; Apply
+            </button>
+          </div>
+        )}
+
+        {/* Info note when using Static Color / Off with saved Per-Key Custom backup */}
+        {profileIndicator.enabled &&
+          (profileIndicator.backgroundOrigin?.kind === 'staticColor' ||
+            profileIndicator.backgroundOrigin?.kind === 'off') && (
+            <div className="animate-panel-in mt-3 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2 text-[11px] text-zinc-400">
+              Running on a{' '}
+              <strong className="text-zinc-200">
+                {profileIndicator.backgroundOrigin.kind === 'staticColor' ? 'Static Color' : 'Lights Off'}
+              </strong>{' '}
+              backdrop via Per-Key Custom. Your previous Per-Key Custom layout is safely backed up and will
+              be restored if you disable this indicator or click <strong>Use Saved Per-Key Paint</strong>.
+            </div>
+          )}
+
+        {/* Controls Grid */}
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          {/* Target Key Mode */}
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5">
+            <div className="mb-2.5 text-xs font-semibold text-zinc-300">Indicator Key</div>
+            <div
+              ref={targetModePill.containerRef}
+              className="relative inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
+            >
+              <SlidingPill
+                above
+                rect={targetModePill.rect}
+                className="rounded-md border border-amber-400/70 bg-amber-500/15"
+              />
+              {(
+                [
+                  { id: 'profileKeys', label: 'Active Profile Key' },
+                  { id: 'singleKey', label: 'Specific Key' },
+                ] as { id: ProfileIndicatorTargetMode; label: string }[]
+              ).map((opt) => {
+                const active = profileIndicator.targetMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-sliding-active={active ? 'true' : undefined}
+                    disabled={busy}
+                    onClick={() => void onUpdateProfileIndicator({ targetMode: opt.id })}
+                    className={`relative z-10 rounded-md px-3 py-1.5 text-xs font-medium transition active:scale-95 ${
+                      active ? 'text-amber-200' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {profileIndicator.targetMode === 'profileKeys' ? (
+              <div className="animate-panel-in mt-3">
+                <div className="mb-1.5 text-[11px] text-zinc-400">
+                  Auto-detected profile switch keys (lights up the active profile only):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[0, 1, 2, 3].map((slot) => {
+                    const isCurrent = slot === activeProfile;
+                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary);
+                    const hex = rgbToHex(resolved.color.r, resolved.color.g, resolved.color.b);
+                    return (
+                      <div
+                        key={slot}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          isCurrent && profileIndicator.enabled
+                            ? 'border-amber-400/70 bg-zinc-900 text-zinc-100'
+                            : 'border-zinc-800 bg-zinc-950/80 text-zinc-400'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full border border-white/20"
+                          style={{ backgroundColor: hex }}
+                        />
+                        <span className="font-mono text-[10px] text-zinc-500">P{slot + 1}</span>
+                        <span>{formatKeyIdxLabel(detectedProfileKeys[slot])}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="animate-panel-in mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-zinc-300">
+                  <span className="text-zinc-500">Selected key:</span>
+                  <span className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-xs font-semibold text-amber-200">
+                    {formatKeyIdxLabel(profileIndicator.singleKeyIdx)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onTogglePickingIndicatorKey}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                    pickingIndicatorKey
+                      ? 'bg-amber-500 text-zinc-950 shadow-[0_0_12px_rgba(245,158,11,0.4)]'
+                      : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-400'
+                  }`}
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  {pickingIndicatorKey ? 'Click a Key Above…' : 'Pick on Keyboard'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Color Source */}
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5">
+            <div className="mb-2.5 text-xs font-semibold text-zinc-300">Indicator Color Source</div>
+            <div
+              ref={colorSourcePill.containerRef}
+              className="relative inline-flex flex-wrap rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
+            >
+              <SlidingPill
+                above
+                rect={colorSourcePill.rect}
+                className="rounded-md border border-amber-400/70 bg-amber-500/15"
+              />
+              {(
+                [
+                  { id: 'savedProfiles', label: 'Saved Profile Colors' },
+                  { id: 'perProfile', label: 'Custom Per-Profile' },
+                  { id: 'static', label: 'Static Color' },
+                ] as { id: ProfileIndicatorColorSource; label: string }[]
+              ).map((opt) => {
+                const active = profileIndicator.colorSource === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-sliding-active={active ? 'true' : undefined}
+                    disabled={busy}
+                    onClick={() => void onUpdateProfileIndicator({ colorSource: opt.id })}
+                    className={`relative z-10 rounded-md px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
+                      active ? 'text-amber-200' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {profileIndicator.colorSource === 'savedProfiles' && (
+              <div className="animate-panel-in mt-3 space-y-2">
+                <div className="text-[11px] text-zinc-400">
+                  Uses each linked saved profile&apos;s accent or custom hex color (unlinked slots use fallback):
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {[0, 1, 2, 3].map((slot) => {
+                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary);
+                    const hex = rgbToHex(resolved.color.r, resolved.color.g, resolved.color.b);
+                    return (
+                      <div
+                        key={slot}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                          slot === activeProfile && profileIndicator.enabled
+                            ? 'border-amber-400/60 bg-zinc-900'
+                            : 'border-zinc-800 bg-zinc-950/80'
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-white/20"
+                          style={{ backgroundColor: hex }}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-mono text-[10px] font-semibold text-zinc-300">
+                            P{slot + 1}
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">
+                            {resolved.fromSavedProfile
+                              ? resolved.profileName
+                              : profileNames[slot]?.trim() || 'Fallback'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {profileIndicator.colorSource === 'perProfile' && (
+              <div className="animate-panel-in mt-3 space-y-2">
+                <div className="text-[11px] text-zinc-400">
+                  Choose a dedicated LED color for each onboard profile:
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[0, 1, 2, 3].map((slot) => {
+                    const col = profileIndicator.perProfileColors[slot];
+                    const nick = profileNames[slot]?.trim();
+                    return (
+                      <div
+                        key={slot}
+                        className="flex flex-col gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/80 p-2"
+                      >
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="font-mono font-bold text-zinc-200">P{slot + 1}</span>
+                          {nick && <span className="truncate text-zinc-500">{nick}</span>}
+                        </div>
+                        <StudioColorPicker
+                          value={col}
+                          disabled={busy}
+                          className="w-full justify-between px-2"
+                          ariaLabel={`Profile ${slot + 1} indicator color`}
+                          onCommit={(c) => {
+                            const nextColors = [...profileIndicator.perProfileColors] as [
+                              RgbColor,
+                              RgbColor,
+                              RgbColor,
+                              RgbColor,
+                            ];
+                            nextColors[slot] = c;
+                            void onUpdateProfileIndicator({ perProfileColors: nextColors });
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {profileIndicator.colorSource === 'static' && (
+              <div className="animate-panel-in mt-3 space-y-2">
+                <div className="text-[11px] text-zinc-400">
+                  Single static LED color shown on whichever profile key is currently active:
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {BRUSH_SWATCHES.filter((s) => s.name !== 'Dim' && s.name !== 'Off').map((s) => {
+                    const hex = rgbToHex(s.color.r, s.color.g, s.color.b);
+                    const active =
+                      profileIndicator.staticColor.r === s.color.r &&
+                      profileIndicator.staticColor.g === s.color.g &&
+                      profileIndicator.staticColor.b === s.color.b;
+                    return (
+                      <button
+                        key={s.name}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void onUpdateProfileIndicator({ staticColor: { ...s.color } })}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition active:scale-95 ${
+                          active
+                            ? 'border-amber-400 bg-zinc-800 text-zinc-100'
+                            : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full border border-white/20"
+                          style={{ backgroundColor: hex }}
+                        />
+                        {s.name}
+                      </button>
+                    );
+                  })}
+                  <StudioColorPicker
+                    value={profileIndicator.staticColor}
+                    disabled={busy}
+                    label="Custom"
+                    ariaLabel="Static profile indicator color"
+                    onCommit={(c) => void onUpdateProfileIndicator({ staticColor: c })}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
@@ -756,6 +1173,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
 
       <div ref={groupPill.containerRef} className="relative mb-3 flex flex-wrap gap-1.5">
         <SlidingPill
+          above
           rect={groupPill.rect}
           className="rounded-md border border-amber-400/70 bg-amber-500/15"
         />

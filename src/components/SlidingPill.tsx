@@ -4,17 +4,23 @@ import type { SlidingIndicatorRect } from '../hooks/useSlidingIndicator';
 interface SlidingPillProps {
   rect: SlidingIndicatorRect;
   className?: string;
+  /** Render above (`z-20`) rather than behind (`z-0`) buttons; use for translucent border/tint pills over opaque buttons. */
+  above?: boolean;
 }
 
 /**
- * Renders the GPU-composited sliding highlight pill behind the active option
+ * Renders the GPU-composited sliding highlight pill for the active option
  * in a `position: relative` container managed by `useSlidingIndicator`.
  */
-export const SlidingPill: React.FC<SlidingPillProps> = ({ rect, className = '' }) => {
+export const SlidingPill: React.FC<SlidingPillProps> = ({
+  rect,
+  className = '',
+  above = false,
+}) => {
   return (
     <span
       aria-hidden="true"
-      className={`pointer-events-none absolute left-0 top-0 z-0 ${
+      className={`pointer-events-none absolute left-0 top-0 ${above ? 'z-20' : 'z-0'} ${
         rect.ready ? 'sliding-pill' : ''
       } ${className}`}
       style={{

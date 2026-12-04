@@ -234,6 +234,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
       {/* Sub-mode switcher */}
       <div ref={subTabPill.containerRef} className="relative flex flex-wrap gap-2">
         <SlidingPill
+          above
           rect={subTabPill.rect}
           className="rounded-xl border border-amber-400/70 bg-amber-500/15"
         />
@@ -653,6 +654,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
               <div ref={pickerGroupPill.containerRef} className="relative mb-3 flex flex-wrap gap-1.5">
                 <SlidingPill
+                  above
                   rect={pickerGroupPill.rect}
                   className="rounded-md border border-amber-400/70 bg-amber-500/15"
                 />

@@ -41,10 +41,8 @@ import {
   subscribeHelperStatus,
   tryLaunchHelper,
   type AppUpdateSnapshot,
-  type AutoProfileConfig,
   type HelperPhase,
 } from '../protocol/desktopHid';
-import { AutoProfilePanel } from './AutoProfilePanel';
 import {
   refreshToUpdateWebApp,
   type AllUpdatesStatus,
@@ -82,8 +80,6 @@ interface AppSettingsPanelProps {
   onCheckUpdates: (force?: boolean) => Promise<void>;
   binaryUpdateProgress: AppUpdateSnapshot | null;
   onInstallDesktopUpdate: () => Promise<void>;
-  autoProfileConfig: AutoProfileConfig;
-  onChangeAutoProfileConfig: (next: AutoProfileConfig) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -110,8 +106,6 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   onCheckUpdates,
   binaryUpdateProgress,
   onInstallDesktopUpdate,
-  autoProfileConfig,
-  onChangeAutoProfileConfig,
   onNotify,
 }) => {
   const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.0.7';
@@ -1061,15 +1055,6 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
           </div>
         </div>
       )}
-
-      {/* Automatic Profile Switching per Game (Desktop + Gauss Helper) */}
-      <AutoProfilePanel
-        config={autoProfileConfig}
-        hasNative={hasNative}
-        isDesktop={isDesktop}
-        onChangeConfig={onChangeAutoProfileConfig}
-        onNotify={onNotify}
-      />
 
       {/* Interface & Display Preferences (Desktop + Web) */}
       <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">

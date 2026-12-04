@@ -340,6 +340,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
               </div>
               <div ref={fallbackPill.containerRef} className="relative grid grid-cols-3 gap-1">
                 <SlidingPill
+                  above
                   rect={fallbackPill.rect}
                   className="rounded-lg border border-amber-500/60 bg-amber-500/15"
                 />
@@ -378,6 +379,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                     <span>Always revert to:</span>
                     <div ref={fixedProfilePill.containerRef} className="relative flex gap-1">
                       <SlidingPill
+                        above
                         rect={fixedProfilePill.rect}
                         className="rounded-md border border-amber-400 bg-amber-500/20"
                       />
@@ -420,6 +422,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                 </div>
                 <div ref={debouncePill.containerRef} className="relative grid grid-cols-3 gap-1">
                   <SlidingPill
+                    above
                     rect={debouncePill.rect}
                     className="rounded-lg border border-sky-500/60 bg-sky-500/15"
                   />
@@ -511,6 +514,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div ref={addModePill.containerRef} className="relative flex flex-wrap gap-1">
                     <SlidingPill
+                      above
                       rect={addModePill.rect}
                       className="rounded-lg border border-amber-500/60 bg-amber-500/15"
                     />
@@ -547,6 +551,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                     <span>Assign to:</span>
                     <div ref={assignProfilePill.containerRef} className="relative flex gap-1">
                       <SlidingPill
+                        above
                         rect={assignProfilePill.rect}
                         className="rounded-md border border-amber-400 bg-amber-500/20"
                       />
@@ -755,6 +760,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                         <span>Match by:</span>
                         <div ref={manualMatchPill.containerRef} className="relative flex gap-1">
                           <SlidingPill
+                            above
                             rect={manualMatchPill.rect}
                             className="rounded-md border border-sky-500/60 bg-sky-500/15"
                           />

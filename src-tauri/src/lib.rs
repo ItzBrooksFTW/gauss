@@ -1111,6 +1111,76 @@ async fn save_json_file_dialog(
     }
 }
 
+fn profile_library_path() -> std::path::PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("profile-library.json")
+}
+
+fn profile_indicator_path() -> std::path::PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("profile-indicator.json")
+}
+
+#[tauri::command]
+fn profile_indicator_load() -> Result<Option<String>, String> {
+    let path = profile_indicator_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read profile indicator config: {e}")),
+    }
+}
+
+#[tauri::command]
+fn profile_indicator_save(json: String) -> Result<(), String> {
+    let path = profile_indicator_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create profile indicator directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary profile indicator config: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save profile indicator config: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn profile_library_load() -> Result<Option<String>, String> {
+    let path = profile_library_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read profile library: {e}")),
+    }
+}
+
+#[tauri::command]
+fn profile_library_save(json: String) -> Result<(), String> {
+    let path = profile_library_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create profile library directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary profile library: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save profile library: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 struct SingleInstanceGuard {
     desktop_mutex: usize,
@@ -1370,6 +1440,10 @@ pub fn run() {
             get_app_update_state,
             install_app_update,
             save_json_file_dialog,
+            profile_library_load,
+            profile_library_save,
+            profile_indicator_load,
+            profile_indicator_save,
             web_presence::get_web_app_active,
             auto_profile_set_config,
             auto_profile_get_status,

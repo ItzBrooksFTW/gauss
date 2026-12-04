@@ -3,6 +3,7 @@ import {
   AlertOctagon,
   Cpu,
   Download,
+  FolderKanban,
   Gauge,
   RefreshCw,
   ShieldAlert,
@@ -33,6 +34,7 @@ interface SettingsPanelProps {
   onOptimizeV509: () => Promise<void>;
   onExportJson: () => void;
   onImportJson: (file: File) => void;
+  onOpenProfileLibrary?: () => void;
   onFactoryReset: () => Promise<void>;
   onRebootBootloader: () => Promise<void>;
 }
@@ -46,6 +48,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onOptimizeV509,
   onExportJson,
   onImportJson,
+  onOpenProfileLibrary,
   onFactoryReset,
   onRebootBootloader,
 }) => {
@@ -86,6 +89,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <div className="mb-2 text-xs font-medium text-zinc-400">USB Polling Rate</div>
           <div ref={pollingPill.containerRef} className="relative grid grid-cols-3 gap-1.5">
             <SlidingPill
+              above
               rect={pollingPill.rect}
               className="rounded-xl border border-sky-400 bg-sky-500/15"
             />
@@ -125,6 +129,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
           <div ref={stabPill.containerRef} className="relative grid grid-cols-5 gap-1.5">
             <SlidingPill
+              above
               rect={stabPill.rect}
               className={
                 stabLevel === 0
@@ -263,6 +268,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <ShieldAlert className="h-4 w-4 text-amber-400" />
           <h3 className="text-sm font-semibold text-zinc-100">Profiles &amp; Firmware Recovery</h3>
         </div>
+
+        {onOpenProfileLibrary && (
+          <Tooltip content="Save unlimited full-keyboard profiles locally and flash any of them to P1–P4 on demand">
+            <button
+              type="button"
+              onClick={onOpenProfileLibrary}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs font-semibold text-amber-200 transition hover:border-amber-400/70 hover:bg-amber-500/20 active:scale-[0.98]"
+            >
+              <FolderKanban className="h-3.5 w-3.5" /> Open Local Profile Library
+            </button>
+          </Tooltip>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <Tooltip content="Save all 4 onboard profiles, keymaps, macros & RGB settings to a JSON file">

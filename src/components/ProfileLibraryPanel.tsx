@@ -1,0 +1,1397 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  Copy,
+  Download,
+  Edit3,
+  FolderKanban,
+  Gamepad2,
+  HardDrive,
+  Layers,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Sparkles,
+  Tag,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import type { AutoProfileConfig } from '../protocol/desktopHid';
+import {
+  PRESET_PROFILE_TAGS,
+  PROFILE_ACCENT_COLORS,
+  getProfileHexColor,
+  getProfileRgbColor,
+  rgbColorToHex,
+  sanitizeProfileName,
+  sanitizeProfileTags,
+  summarizeLocalProfile,
+  type LocalProfile,
+  type LocalProfileLibrary,
+  type ProfileAccentColor,
+} from '../protocol/profileLibrary';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
+import { AutoProfilePanel } from './AutoProfilePanel';
+import { SlidingPill } from './SlidingPill';
+import { StudioColorPicker } from './StudioColorPicker';
+import { StudioSwitch } from './StudioSwitch';
+import { Tooltip } from './Tooltip';
+
+export interface SaveProfileMetaInput {
+  name: string;
+  notes: string;
+  tags: string[];
+  color: ProfileAccentColor;
+  customColor?: string;
+  includeGamepad: boolean;
+}
+
+export interface ApplyProfileOptions {
+  targetSlot: 0 | 1 | 2 | 3;
+  syncNickname: boolean;
+  syncGamepad: boolean;
+  includeFnLayers: boolean;
+}
+
+interface ProfileLibraryPanelProps {
+  library: LocalProfileLibrary;
+  activeProfile: 0 | 1 | 2 | 3;
+  autoProfileConfig: AutoProfileConfig;
+  hasNative: boolean;
+  isDesktop: boolean;
+  busy: boolean;
+  busyTask: string | null;
+  onSwitchOnboardProfile: (slot: 0 | 1 | 2 | 3) => Promise<void>;
+  onSaveCurrentProfile: (meta: SaveProfileMetaInput) => void;
+  onOverwriteProfileFromCurrent: (id: string) => void;
+  onUpdateProfileMeta: (
+    id: string,
+    patch: Pick<LocalProfile, 'name' | 'notes' | 'tags' | 'color' | 'customColor'>
+  ) => void;
+  onDuplicateProfile: (id: string) => void;
+  onDeleteProfile: (id: string) => void;
+  onExportProfile: (id: string) => Promise<void>;
+  onImportProfileFile: (file: File) => Promise<void>;
+  onApplyProfileToSlot: (profile: LocalProfile, opts: ApplyProfileOptions) => Promise<void>;
+  onChangeAutoProfileConfig: (next: AutoProfileConfig) => void;
+  onNotify: (msg: string) => void;
+}
+
+type SortMode = 'recent' | 'name';
+
+const ACCENT_STYLES: Record<
+  ProfileAccentColor,
+  {
+    dot: string;
+    bar: string;
+    pill: string;
+    ring: string;
+  }
+> = {
+  amber: {
+    dot: 'bg-amber-400',
+    bar: 'from-amber-400/90 to-amber-600/40',
+    pill: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+    ring: 'ring-amber-400',
+  },
+  sky: {
+    dot: 'bg-sky-400',
+    bar: 'from-sky-400/90 to-sky-600/40',
+    pill: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
+    ring: 'ring-sky-400',
+  },
+  emerald: {
+    dot: 'bg-emerald-400',
+    bar: 'from-emerald-400/90 to-emerald-600/40',
+    pill: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+    ring: 'ring-emerald-400',
+  },
+  rose: {
+    dot: 'bg-rose-400',
+    bar: 'from-rose-400/90 to-rose-600/40',
+    pill: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+    ring: 'ring-rose-400',
+  },
+  violet: {
+    dot: 'bg-violet-400',
+    bar: 'from-violet-400/90 to-violet-600/40',
+    pill: 'border-violet-500/40 bg-violet-500/15 text-violet-300',
+    ring: 'ring-violet-400',
+  },
+  teal: {
+    dot: 'bg-teal-400',
+    bar: 'from-teal-400/90 to-teal-600/40',
+    pill: 'border-teal-500/40 bg-teal-500/15 text-teal-300',
+    ring: 'ring-teal-400',
+  },
+};
+
+function formatRelativeTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
+  library,
+  activeProfile,
+  autoProfileConfig,
+  hasNative,
+  isDesktop,
+  busy,
+  busyTask,
+  onSwitchOnboardProfile,
+  onSaveCurrentProfile,
+  onOverwriteProfileFromCurrent,
+  onUpdateProfileMeta,
+  onDuplicateProfile,
+  onDeleteProfile,
+  onExportProfile,
+  onImportProfileFile,
+  onApplyProfileToSlot,
+  onChangeAutoProfileConfig,
+  onNotify,
+}) => {
+  const [search, setSearch] = useState('');
+  const [selectedTag, setSelectedTag] = useState<string>('ALL');
+  const [sortMode, setSortMode] = useState<SortMode>('recent');
+
+  // Inline card confirmations
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmOverwriteId, setConfirmOverwriteId] = useState<string | null>(null);
+
+  // Save / Edit Modal state
+  const [metaModalMode, setMetaModalMode] = useState<'save' | 'edit' | null>(null);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+  const [draftNotes, setDraftNotes] = useState('');
+  const [draftTags, setDraftTags] = useState<string[]>([]);
+  const [customTagInput, setCustomTagInput] = useState('');
+  const [draftColor, setDraftColor] = useState<ProfileAccentColor>('amber');
+  const [draftCustomColor, setDraftCustomColor] = useState<string | undefined>(undefined);
+  const [draftIncludeGamepad, setDraftIncludeGamepad] = useState(true);
+  const metaModalPresence = useAnimatedPresence(metaModalMode !== null, 150);
+  const backdropPointerDownRef = useRef(false);
+
+  // Apply to Slot Modal state
+  const [applyTargetProfile, setApplyTargetProfile] = useState<LocalProfile | null>(null);
+  const lastApplyProfileRef = useRef<LocalProfile | null>(null);
+  if (applyTargetProfile) lastApplyProfileRef.current = applyTargetProfile;
+  const displayedApplyProfile = applyTargetProfile ?? lastApplyProfileRef.current;
+
+  const [applySlot, setApplySlot] = useState<0 | 1 | 2 | 3>(activeProfile);
+  const [syncNickname, setSyncNickname] = useState(true);
+  const [syncGamepad, setSyncGamepad] = useState(true);
+  const [includeFnLayers, setIncludeFnLayers] = useState(false);
+  const applyModalPresence = useAnimatedPresence(applyTargetProfile !== null, 150);
+
+  // Sliding indicators
+  const allTags = useMemo(() => {
+    const tagSet = new Map<string, string>();
+    for (const p of library.profiles) {
+      for (const t of p.tags) {
+        const key = t.toLowerCase();
+        if (!tagSet.has(key)) tagSet.set(key, t);
+      }
+    }
+    return Array.from(tagSet.values()).sort((a, b) => a.localeCompare(b));
+  }, [library.profiles]);
+
+  useEffect(() => {
+    if (selectedTag !== 'ALL' && !allTags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())) {
+      setSelectedTag('ALL');
+    }
+  }, [allTags, selectedTag]);
+
+  const tagPill = useSlidingIndicator(selectedTag);
+  const sortPill = useSlidingIndicator(sortMode);
+  const applySlotPill = useSlidingIndicator(applyTargetProfile ? applySlot : null);
+
+  // Map profileId -> onboard slots it was last flashed to
+  const boundSlotsByProfile = useMemo(() => {
+    const map = new Map<string, number[]>();
+    library.slotBindings.forEach((id, slot) => {
+      if (!id) return;
+      const arr = map.get(id) ?? [];
+      arr.push(slot);
+      map.set(id, arr);
+    });
+    return map;
+  }, [library.slotBindings]);
+
+  const profileById = useMemo(() => {
+    const map = new Map<string, LocalProfile>();
+    for (const p of library.profiles) map.set(p.id, p);
+    return map;
+  }, [library.profiles]);
+
+  const autoRulesPerSlot = useMemo(() => {
+    const counts = [0, 0, 0, 0];
+    for (const r of autoProfileConfig.rules) {
+      if (r.enabled) counts[r.profile & 3] += 1;
+    }
+    return counts;
+  }, [autoProfileConfig.rules]);
+
+  const filteredProfiles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = library.profiles.filter((p) => {
+      if (selectedTag !== 'ALL') {
+        const hasTag = p.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase());
+        if (!hasTag) return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.notes.toLowerCase().includes(q) ||
+        p.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (sortMode === 'name') return a.name.localeCompare(b.name);
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [library.profiles, search, selectedTag, sortMode]);
+
+  const openSaveModal = () => {
+    const activeNick = autoProfileConfig.profileNames[activeProfile]?.trim();
+    setEditingProfileId(null);
+    setDraftName(activeNick || `Profile P${activeProfile + 1}`);
+    setDraftNotes('');
+    setDraftTags([]);
+    setCustomTagInput('');
+    setDraftColor('amber');
+    setDraftCustomColor(undefined);
+    setDraftIncludeGamepad(true);
+    setMetaModalMode('save');
+  };
+
+  const openEditModal = (prof: LocalProfile) => {
+    setEditingProfileId(prof.id);
+    setDraftName(prof.name);
+    setDraftNotes(prof.notes);
+    setDraftTags([...prof.tags]);
+    setCustomTagInput('');
+    setDraftColor(prof.color);
+    setDraftCustomColor(prof.customColor);
+    setDraftIncludeGamepad(Boolean(prof.gamepadProfile));
+    setMetaModalMode('edit');
+  };
+
+  const closeMetaModal = () => {
+    setMetaModalMode(null);
+  };
+
+  const toggleDraftTag = (tag: string) => {
+    const key = tag.toLowerCase();
+    if (draftTags.some((t) => t.toLowerCase() === key)) {
+      setDraftTags((prev) => prev.filter((t) => t.toLowerCase() !== key));
+    } else if (draftTags.length < 6) {
+      setDraftTags((prev) => sanitizeProfileTags([...prev, tag]));
+    }
+  };
+
+  const addCustomTag = () => {
+    const clean = customTagInput.trim();
+    if (!clean) return;
+    setDraftTags((prev) => sanitizeProfileTags([...prev, clean]));
+    setCustomTagInput('');
+  };
+
+  const handleSubmitMetaModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalName = sanitizeProfileName(draftName, `Profile P${activeProfile + 1}`);
+    const finalTags = customTagInput.trim()
+      ? sanitizeProfileTags([...draftTags, customTagInput.trim()])
+      : sanitizeProfileTags(draftTags);
+    const finalNotes = draftNotes.trim().slice(0, 240);
+
+    if (metaModalMode === 'save') {
+      onSaveCurrentProfile({
+        name: finalName,
+        notes: finalNotes,
+        tags: finalTags,
+        color: draftColor,
+        customColor: draftCustomColor,
+        includeGamepad: draftIncludeGamepad,
+      });
+    } else if (metaModalMode === 'edit' && editingProfileId) {
+      onUpdateProfileMeta(editingProfileId, {
+        name: finalName,
+        notes: finalNotes,
+        tags: finalTags,
+        color: draftColor,
+        customColor: draftCustomColor,
+      });
+    }
+    setMetaModalMode(null);
+  };
+
+  const openApplyModal = (prof: LocalProfile) => {
+    // Default target slot: if this profile is already bound to a slot, select it; else current active slot
+    const bound = boundSlotsByProfile.get(prof.id);
+    const initialSlot = (bound && bound.length > 0 ? bound[0] : activeProfile) as 0 | 1 | 2 | 3;
+    setApplySlot(initialSlot);
+    setSyncNickname(true);
+    setSyncGamepad(Boolean(prof.gamepadProfile));
+    setIncludeFnLayers(false);
+    setApplyTargetProfile(prof);
+  };
+
+  const handleConfirmApply = async () => {
+    if (!applyTargetProfile || busy) return;
+    const prof = applyTargetProfile;
+    setApplyTargetProfile(null);
+    await onApplyProfileToSlot(prof, {
+      targetSlot: applySlot,
+      syncNickname,
+      syncGamepad: Boolean(prof.gamepadProfile) && syncGamepad,
+      includeFnLayers,
+    });
+  };
+
+  const activeNickname = autoProfileConfig.profileNames[activeProfile]?.trim();
+
+  return (
+    <div className="space-y-4">
+      {/* Section 1: Onboard Keyboard Slots (P1-P4) */}
+      <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/15">
+              <HardDrive className="h-4 w-4 text-amber-400" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">Onboard Hardware Slots (P1–P4)</h2>
+              <p className="text-[11px] text-zinc-400">
+                Stored directly in keyboard flash for instant ~70 ms switching &amp; Automatic Game Switching.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Tooltip content="Jump to Automatic Profile Switching per Game below">
+              <button
+                type="button"
+                onClick={() => {
+                  document
+                    .getElementById('auto-profile-section')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                  autoProfileConfig.enabled
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-amber-500/50 hover:text-amber-200'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                {autoProfileConfig.enabled ? 'Auto-Switch ON' : 'Auto-Switch'}
+              </button>
+            </Tooltip>
+            <Tooltip
+              content={`Snapshot active slot P${activeProfile + 1}${activeNickname ? ` (${activeNickname})` : ''} into your local PC library`}
+            >
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openSaveModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save P{activeProfile + 1} to Library
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          {([0, 1, 2, 3] as const).map((slot) => {
+            const isActive = activeProfile === slot;
+            const nickname = autoProfileConfig.profileNames[slot]?.trim();
+            const boundId = library.slotBindings[slot];
+            const boundProfile = boundId ? profileById.get(boundId) ?? null : null;
+            const ruleCount = autoRulesPerSlot[slot];
+
+            return (
+              <button
+                key={slot}
+                type="button"
+                disabled={busy || isActive}
+                onClick={() => void onSwitchOnboardProfile(slot)}
+                className={`group relative flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
+                  isActive
+                    ? 'cursor-default border-amber-500/55 bg-amber-500/[0.08] shadow-[inset_0_1px_0_0_rgba(245,158,11,0.2)]'
+                    : 'border-zinc-800/90 bg-zinc-950/75 hover:border-amber-500/45 hover:bg-zinc-900/70 active:scale-[0.98] disabled:opacity-50'
+                }`}
+              >
+                <div className="flex w-full items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span
+                      className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold transition ${
+                        isActive
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'bg-zinc-900 text-zinc-300 group-hover:bg-zinc-800'
+                      }`}
+                    >
+                      P{slot + 1}
+                    </span>
+                    <span className="truncate text-xs font-semibold text-zinc-100">
+                      {nickname || `Onboard Slot ${slot + 1}`}
+                    </span>
+                  </div>
+
+                  {isActive && (
+                    <span className="animate-badge-in shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
+                      Active
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-2.5 flex w-full flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+                  {boundProfile ? (
+                    <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-zinc-400">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${boundProfile.customColor ? '' : ACCENT_STYLES[boundProfile.color].dot}`}
+                        style={boundProfile.customColor ? { backgroundColor: boundProfile.customColor } : undefined}
+                      />
+                      <span className="truncate" title={`Last flashed from "${boundProfile.name}"`}>
+                        {boundProfile.name}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-zinc-600">Not linked to library</span>
+                  )}
+
+                  {ruleCount > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-300">
+                      <Zap className="h-2.5 w-2.5" />
+                      {ruleCount} {ruleCount === 1 ? 'game' : 'games'}
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Section 2: Local Profile Library */}
+      <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-sky-500/35 bg-sky-500/15">
+              <FolderKanban className="h-4 w-4 text-sky-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-zinc-100">Local Profile Library</h2>
+                <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-400">
+                  {library.profiles.length} saved
+                </span>
+                <span className="hidden rounded-full border border-zinc-800/80 bg-zinc-950/70 px-2 py-0.5 font-mono text-[9.5px] text-zinc-500 sm:inline-block">
+                  {hasNative ? '%APPDATA%\\Gauss' : 'Browser Storage'}
+                </span>
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                Save unlimited full-keyboard snapshots (Hall actuation, RT, DKS/SOCD, keymaps, RGB &amp; Gamepad) and flash any profile to P1–P4 on demand.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Tooltip content="Import a Gauss profile .json file into your local library (does not flash immediately)">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:bg-zinc-800 hover:text-sky-200 active:scale-95">
+                <Upload className="h-3.5 w-3.5" />
+                Import .json
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void onImportProfileFile(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </Tooltip>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={openSaveModal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 active:scale-95 disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New from Current
+            </button>
+          </div>
+        </div>
+
+        {/* Search, Tag Filter & Sort Toolbar */}
+        {library.profiles.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative min-w-[210px] flex-1 max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search profiles, tags, or notes…"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-8 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 transition hover:text-zinc-200"
+                  aria-label="Clear search"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {allTags.length > 0 && (
+                <div
+                  ref={tagPill.containerRef}
+                  className="relative flex flex-wrap items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+                >
+                  <SlidingPill
+                    above
+                    rect={tagPill.rect}
+                    className="rounded-lg bg-amber-500/20 ring-1 ring-inset ring-amber-500/45"
+                  />
+                  <button
+                    type="button"
+                    data-sliding-active={selectedTag === 'ALL' ? 'true' : undefined}
+                    onClick={() => setSelectedTag('ALL')}
+                    className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                      selectedTag === 'ALL' ? 'text-amber-200' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {allTags.map((tag) => {
+                    const active = selectedTag.toLowerCase() === tag.toLowerCase();
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        data-sliding-active={active ? 'true' : undefined}
+                        onClick={() => setSelectedTag(tag)}
+                        className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                          active ? 'text-amber-200' : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div
+                ref={sortPill.containerRef}
+                className="relative flex items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+              >
+                <SlidingPill
+                  rect={sortPill.rect}
+                  className="rounded-lg bg-zinc-800/90"
+                />
+                {(
+                  [
+                    { id: 'recent', label: 'Recent' },
+                    { id: 'name', label: 'A–Z' },
+                  ] as const
+                ).map((s) => {
+                  const active = sortMode === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      data-sliding-active={active ? 'true' : undefined}
+                      onClick={() => setSortMode(s.id)}
+                      className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                        active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Empty State */}
+        {library.profiles.length === 0 ? (
+          <div className="animate-panel-in flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-950/60 px-6 py-12 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/35 bg-amber-500/10">
+              <Sparkles className="h-6 w-6 text-amber-400" />
+            </div>
+            <h3 className="text-sm font-semibold text-zinc-100">Your Local Profile Library is empty</h3>
+            <p className="mt-1.5 max-w-md text-xs text-zinc-400">
+              Save your current keyboard setup from <span className="font-mono text-zinc-200">P{activeProfile + 1}</span>{' '}
+              to keep unlimited game, typing, and lighting profiles on your PC—then flash any of them into{' '}
+              <span className="font-mono text-zinc-200">P1–P4</span> whenever you want.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openSaveModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save Current Profile (P{activeProfile + 1})
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:text-sky-200 active:scale-95">
+                <Upload className="h-3.5 w-3.5" />
+                Import .json Backup
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void onImportProfileFile(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        ) : filteredProfiles.length === 0 ? (
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-4 py-8 text-center text-xs text-zinc-400">
+            No profiles match your current filter.{' '}
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setSelectedTag('ALL');
+              }}
+              className="font-semibold text-amber-300 underline-offset-2 hover:underline"
+            >
+              Reset filters
+            </button>
+          </div>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {filteredProfiles.map((prof) => {
+              const summary = summarizeLocalProfile(prof);
+              const accent = ACCENT_STYLES[prof.color] ?? ACCENT_STYLES.amber;
+              const boundSlots = boundSlotsByProfile.get(prof.id) ?? [];
+              const isDeleting = confirmDeleteId === prof.id;
+              const isOverwriting = confirmOverwriteId === prof.id;
+
+              return (
+                <div
+                  key={prof.id}
+                  className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950/85 transition hover:border-zinc-700"
+                >
+                  {/* Top Accent Strip */}
+                  <div
+                    className={`h-1 w-full ${prof.customColor ? '' : `bg-gradient-to-r ${accent.bar}`}`}
+                    style={
+                      prof.customColor
+                        ? { background: `linear-gradient(to right, ${prof.customColor}, ${prof.customColor}66)` }
+                        : undefined
+                    }
+                  />
+
+                  <div className="flex flex-1 flex-col p-4">
+                    {/* Card Header */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${prof.customColor ? '' : accent.dot}`}
+                            style={prof.customColor ? { backgroundColor: prof.customColor } : undefined}
+                          />
+                          <h3 className="truncate text-sm font-bold text-zinc-100" title={prof.name}>
+                            {prof.name}
+                          </h3>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                          Updated {formatRelativeTime(prof.updatedAt)}
+                        </div>
+                      </div>
+
+                      {boundSlots.length > 0 && (
+                        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                          {boundSlots.map((s) => (
+                            <span
+                              key={s}
+                              className="animate-badge-in rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-bold text-amber-300"
+                            >
+                              On P{s + 1}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Tags */}
+                    {prof.tags.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1">
+                        {prof.tags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setSelectedTag(tag)}
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition hover:brightness-110 ${accent.pill}`}
+                          >
+                            <Tag className="h-2.5 w-2.5" />
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Notes */}
+                    {prof.notes && (
+                      <p className="mt-2 line-clamp-2 text-[11.5px] leading-relaxed text-zinc-400">
+                        {prof.notes}
+                      </p>
+                    )}
+
+                    {/* Bottom-aligned Summary & Actions */}
+                    <div className="mt-auto pt-3">
+                      {/* Hardware Summary Pills */}
+                      <div className="flex flex-wrap gap-1.5 border-t border-zinc-800/80 pt-3 font-mono text-[10px]">
+                      <span className="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-zinc-300">
+                        Act {summary.actuationLabel}
+                      </span>
+                      <span className="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-sky-300">
+                        {summary.pollingShort}
+                      </span>
+                      {summary.rtCount > 0 && (
+                        <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                          RT {summary.rtCount === summary.totalKeys ? 'All' : `${summary.rtCount}k`}
+                        </span>
+                      )}
+                      {summary.socdCount > 0 && (
+                        <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+                          SOCD {summary.socdCount}
+                        </span>
+                      )}
+                      {summary.dksCount > 0 && (
+                        <span className="rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-violet-300">
+                          DKS {summary.dksCount}
+                        </span>
+                      )}
+                      {summary.modTapCount > 0 && (
+                        <span className="rounded-lg border border-teal-500/35 bg-teal-500/10 px-2 py-0.5 text-teal-300">
+                          MT {summary.modTapCount}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-zinc-400">
+                        {!summary.ledOff && (
+                          <span
+                            className="h-2 w-2 rounded-full border border-white/25"
+                            style={{ backgroundColor: summary.rgbHex }}
+                          />
+                        )}
+                        {summary.rgbLabel}
+                      </span>
+                      {summary.hasGamepad && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 ${
+                            summary.gamepadEnabled
+                              ? 'border-purple-500/40 bg-purple-500/15 text-purple-300'
+                              : 'border-zinc-800 bg-zinc-900/80 text-zinc-400'
+                          }`}
+                        >
+                          <Gamepad2 className="h-2.5 w-2.5" />
+                          Gamepad
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Inline Confirmations */}
+                    {isDeleting && (
+                      <div className="animate-menu-in mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+                        <span>Delete this profile?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              onDeleteProfile(prof.id);
+                            }}
+                            className="rounded-lg bg-red-500 px-2.5 py-1 font-semibold text-white transition hover:bg-red-400 active:scale-95"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-300 transition hover:text-white active:scale-95"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {isOverwriting && (
+                      <div className="animate-menu-in mt-3 flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                        <span>Update from active P{activeProfile + 1}?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmOverwriteId(null);
+                              onOverwriteProfileFromCurrent(prof.id);
+                            }}
+                            className="rounded-lg bg-amber-500 px-2.5 py-1 font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95"
+                          >
+                            Overwrite
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmOverwriteId(null)}
+                            className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-300 transition hover:text-white active:scale-95"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Action Footer */}
+                    <div className="mt-3.5 flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openApplyModal(prof)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/15 transition hover:bg-amber-400 active:scale-[0.98] disabled:opacity-40"
+                      >
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Layers className="h-3.5 w-3.5" />
+                        )}
+                        Apply to P1–P4
+                      </button>
+
+                      <div className="flex items-center gap-1">
+                        <Tooltip content={`Overwrite "${prof.name}" with current keyboard state (P${activeProfile + 1})`}>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              setConfirmOverwriteId(isOverwriting ? null : prof.id);
+                            }}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-amber-500/45 hover:text-amber-300 active:scale-95 disabled:opacity-40"
+                            aria-label="Overwrite from current"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="Edit name, notes, tags & color">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(prof)}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
+                            aria-label="Edit profile"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="Duplicate profile">
+                          <button
+                            type="button"
+                            onClick={() => onDuplicateProfile(prof.id)}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
+                            aria-label="Duplicate profile"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="Export profile as .json">
+                          <button
+                            type="button"
+                            onClick={() => void onExportProfile(prof.id)}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-sky-500/45 hover:text-sky-300 active:scale-95"
+                            aria-label="Export JSON"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                        </Tooltip>
+                          <Tooltip content="Delete from library">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmOverwriteId(null);
+                                setConfirmDeleteId(isDeleting ? null : prof.id);
+                              }}
+                              className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-red-500/45 hover:text-red-300 active:scale-95"
+                              aria-label="Delete profile"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </Tooltip>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section 3: Automatic Profile Switching per Game & Custom Nicknames */}
+      <AutoProfilePanel
+        config={autoProfileConfig}
+        hasNative={hasNative}
+        isDesktop={isDesktop}
+        onChangeConfig={onChangeAutoProfileConfig}
+        onNotify={onNotify}
+      />
+
+      {/* Save / Edit Profile Modal */}
+      {metaModalPresence.mounted &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm ${
+              metaModalPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            }`}
+          onPointerDown={(e) => {
+            backdropPointerDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (backdropPointerDownRef.current && e.target === e.currentTarget) {
+              closeMetaModal();
+            }
+            backdropPointerDownRef.current = false;
+          }}
+        >
+          <form
+            onSubmit={handleSubmitMetaModal}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+              metaModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Save className="h-4 w-4 text-amber-400" />
+                <h3 className="text-sm font-bold text-zinc-100">
+                  {metaModalMode === 'edit'
+                    ? 'Edit Profile Details'
+                    : `Save Active Profile (P${activeProfile + 1})`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeMetaModal}
+                className="rounded-lg p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              {/* Name */}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">Profile Name</label>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={40}
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  placeholder="e.g. Valorant Competitive"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+                />
+              </div>
+
+              {/* Notes */}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Notes <span className="text-zinc-500">(optional)</span>
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={240}
+                  value={draftNotes}
+                  onChange={(e) => setDraftNotes(e.target.value)}
+                  placeholder="0.20mm WASD + SOCD + 8K polling…"
+                  className="w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+                />
+              </div>
+
+              {/* Accent Color */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="text-xs font-medium text-zinc-300">Accent Color</label>
+                  <span className="font-mono text-[10px] text-zinc-500">
+                    {getProfileHexColor({ color: draftColor, customColor: draftCustomColor }).toUpperCase()}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {PROFILE_ACCENT_COLORS.map((col) => {
+                    const selected = !draftCustomColor && draftColor === col;
+                    return (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => {
+                          setDraftColor(col);
+                          setDraftCustomColor(undefined);
+                        }}
+                        aria-label={`Color ${col}`}
+                        className={`flex h-7 w-7 items-center justify-center rounded-full border border-zinc-800 bg-zinc-950 transition active:scale-90 ${
+                          selected ? `ring-2 ${ACCENT_STYLES[col].ring}` : 'hover:border-zinc-600'
+                        }`}
+                      >
+                        <span className={`h-4 w-4 rounded-full ${ACCENT_STYLES[col].dot}`} />
+                      </button>
+                    );
+                  })}
+
+                  <StudioColorPicker
+                    value={getProfileRgbColor({ color: draftColor, customColor: draftCustomColor })}
+                    active={Boolean(draftCustomColor)}
+                    label="Custom"
+                    ariaLabel="Custom profile accent hex color"
+                    onChange={(rgb) => setDraftCustomColor(rgbColorToHex(rgb))}
+                    onCommit={(rgb) => setDraftCustomColor(rgbColorToHex(rgb))}
+                  />
+                </div>
+              </div>
+
+              {/* Tags */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-xs">
+                  <span className="font-medium text-zinc-300">Tags</span>
+                  <span className="font-mono text-[10px] text-zinc-500">{draftTags.length}/6</span>
+                </div>
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {PRESET_PROFILE_TAGS.map((tag) => {
+                    const active = draftTags.some((t) => t.toLowerCase() === tag.toLowerCase());
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => toggleDraftTag(tag)}
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition active:scale-95 ${
+                          active
+                            ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {draftTags.filter(
+                  (t) => !PRESET_PROFILE_TAGS.some((p) => p.toLowerCase() === t.toLowerCase())
+                ).length > 0 && (
+                  <div className="mb-2 flex flex-wrap gap-1">
+                    {draftTags
+                      .filter(
+                        (t) => !PRESET_PROFILE_TAGS.some((p) => p.toLowerCase() === t.toLowerCase())
+                      )
+                      .map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] text-sky-200"
+                        >
+                          {tag}
+                          <button
+                            type="button"
+                            onClick={() => toggleDraftTag(tag)}
+                            className="text-sky-300/80 hover:text-white"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      ))}
+                  </div>
+                )}
+
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={18}
+                    value={customTagInput}
+                    onChange={(e) => setCustomTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCustomTag();
+                      }
+                    }}
+                    placeholder="Add custom tag (e.g. CS2, Apex)…"
+                    className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+                  />
+                  <button
+                    type="button"
+                    disabled={!customTagInput.trim() || draftTags.length >= 6}
+                    onClick={addCustomTag}
+                    className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-amber-400 hover:text-amber-200 active:scale-95 disabled:opacity-40"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+
+              {/* Include Gamepad toggle (save mode only) */}
+              {metaModalMode === 'save' && (
+                <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/75 px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">Include Gamepad Mode config</div>
+                    <div className="text-[10.5px] text-zinc-500">
+                      Stores P{activeProfile + 1}&apos;s analog stick, trigger &amp; button bindings
+                    </div>
+                  </div>
+                  <StudioSwitch
+                    checked={draftIncludeGamepad}
+                    accent="violet"
+                    label="Include Gamepad Mode config"
+                    onChange={() => setDraftIncludeGamepad((v) => !v)}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeMetaModal}
+                className="rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 active:scale-95"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {metaModalMode === 'edit' ? 'Save Changes' : 'Save to Library'}
+              </button>
+            </div>
+          </form>
+        </div>,
+          document.body
+        )}
+
+      {/* Apply to Onboard Slot Modal */}
+      {applyModalPresence.mounted &&
+        displayedApplyProfile &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm ${
+              applyModalPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            }`}
+          onPointerDown={(e) => {
+            backdropPointerDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (backdropPointerDownRef.current && e.target === e.currentTarget) {
+              setApplyTargetProfile(null);
+            }
+            backdropPointerDownRef.current = false;
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+              applyModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-amber-400" />
+                <h3 className="text-sm font-bold text-zinc-100">Flash Profile to Onboard Slot</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApplyTargetProfile(null)}
+                className="rounded-lg p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Selected Profile Preview */}
+            <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2.5">
+              <span
+                className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                  displayedApplyProfile.customColor
+                    ? ''
+                    : (ACCENT_STYLES[displayedApplyProfile.color] ?? ACCENT_STYLES.amber).dot
+                }`}
+                style={
+                  displayedApplyProfile.customColor
+                    ? { backgroundColor: displayedApplyProfile.customColor }
+                    : undefined
+                }
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-bold text-zinc-100">
+                  {displayedApplyProfile.name}
+                </div>
+                <div className="truncate font-mono text-[10px] text-zinc-500">
+                  {summarizeLocalProfile(displayedApplyProfile).actuationLabel} ·{' '}
+                  {summarizeLocalProfile(displayedApplyProfile).pollingShort} ·{' '}
+                  {summarizeLocalProfile(displayedApplyProfile).rgbLabel}
+                </div>
+              </div>
+            </div>
+
+            {/* Target Slot Picker */}
+            <div className="mb-4">
+              <div className="mb-1.5 text-xs font-medium text-zinc-300">Target Onboard Slot</div>
+              <div
+                ref={applySlotPill.containerRef}
+                className="relative grid grid-cols-4 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+              >
+                <SlidingPill
+                  rect={applySlotPill.rect}
+                  className="rounded-lg bg-amber-500 shadow shadow-amber-500/25"
+                />
+                {([0, 1, 2, 3] as const).map((slot) => {
+                  const selected = applySlot === slot;
+                  const nick = autoProfileConfig.profileNames[slot]?.trim();
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      data-sliding-active={selected ? 'true' : undefined}
+                      onClick={() => setApplySlot(slot)}
+                      className={`relative z-10 flex flex-col items-center rounded-lg px-1.5 py-2 transition active:scale-95 ${
+                        selected ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className="font-mono text-xs font-bold">P{slot + 1}</span>
+                      <span
+                        className={`mt-0.5 max-w-full truncate text-[9.5px] ${
+                          selected ? 'font-semibold text-zinc-900/80' : 'text-zinc-500'
+                        }`}
+                      >
+                        {nick || (activeProfile === slot ? 'Active' : `Slot ${slot + 1}`)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Options */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/75 px-3 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-zinc-200">
+                    Sync P{applySlot + 1} nickname
+                  </div>
+                  <div className="text-[10.5px] text-zinc-500">
+                    Sets label to &ldquo;{displayedApplyProfile.name.slice(0, 20)}&rdquo; in sidebar, tray &amp; Auto-Switch
+                  </div>
+                </div>
+                <StudioSwitch
+                  checked={syncNickname}
+                  accent="amber"
+                  label="Sync slot nickname"
+                  onChange={() => setSyncNickname((v) => !v)}
+                />
+              </div>
+
+              {displayedApplyProfile.gamepadProfile && (
+                <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/75 px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Sync Gamepad Mode slot
+                    </div>
+                    <div className="text-[10.5px] text-zinc-500">
+                      Restores &ldquo;{displayedApplyProfile.gamepadProfile.presetName}&rdquo; to P{applySlot + 1}
+                    </div>
+                  </div>
+                  <StudioSwitch
+                    checked={syncGamepad}
+                    accent="violet"
+                    label="Sync Gamepad Mode slot"
+                    onChange={() => setSyncGamepad((v) => !v)}
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/75 px-3 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-zinc-200">
+                    Overwrite global Fn1 / Fn2 layers
+                  </div>
+                  <div className="text-[10.5px] text-zinc-500">
+                    V509 shares Fn1/Fn2 across all 4 slots; off by default to protect shared bindings
+                  </div>
+                </div>
+                <StudioSwitch
+                  checked={includeFnLayers}
+                  accent="sky"
+                  label="Overwrite global Fn1 / Fn2 layers"
+                  onChange={() => setIncludeFnLayers((v) => !v)}
+                />
+              </div>
+            </div>
+
+            <p className="mt-3.5 text-[10.5px] leading-relaxed text-zinc-500">
+              Only changed Hall, keymap &amp; RGB fields are written to flash (~1–2 s). Automatic Game Switching stays on instant onboard P1–P4 switching.
+            </p>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setApplyTargetProfile(null)}
+                className="rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 active:scale-95"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmApply()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+              >
+                {busy ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {busyTask || 'Flashing…'}
+                  </>
+                ) : (
+                  <>
+                    <Layers className="h-3.5 w-3.5" />
+                    Flash to P{applySlot + 1}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>,
+          document.body
+        )}
+    </div>
+  );
+};

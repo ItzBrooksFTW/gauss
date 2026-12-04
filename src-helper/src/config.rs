@@ -131,6 +131,44 @@ fn default_store_version() -> u8 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProfileIndicatorSync {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_target_mode")]
+    pub target_mode: String,
+    #[serde(default = "default_single_key_idx")]
+    pub single_key_idx: u8,
+    #[serde(default = "default_profile_keys")]
+    pub profile_keys: [u8; 4],
+    #[serde(default = "default_slot_colors")]
+    pub slot_colors: [[u8; 3]; 4],
+    #[serde(default)]
+    pub base_colors: Vec<[u8; 3]>,
+}
+
+fn default_target_mode() -> String {
+    "profileKeys".to_string()
+}
+
+fn default_single_key_idx() -> u8 {
+    54
+}
+
+fn default_profile_keys() -> [u8; 4] {
+    [54, 60, 66, 72]
+}
+
+fn default_slot_colors() -> [[u8; 3]; 4] {
+    [
+        [245, 158, 11],
+        [239, 68, 68],
+        [56, 189, 248],
+        [16, 185, 129],
+    ]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PersistedConfig {
     #[serde(default)]
     pub knob: KnobConfig,
@@ -150,6 +188,8 @@ pub struct PersistedConfig {
     pub profile: u8,
     #[serde(default)]
     pub auto_profile: AutoProfileConfig,
+    #[serde(default)]
+    pub profile_indicator_sync: Option<ProfileIndicatorSync>,
 }
 
 impl PersistedConfig {
@@ -242,6 +282,7 @@ impl Default for PersistedConfig {
             preset_name: default_preset_name(),
             profile: 0,
             auto_profile: AutoProfileConfig::default(),
+            profile_indicator_sync: None,
         }
     }
 }
@@ -283,6 +324,74 @@ pub fn save_config(cfg: &PersistedConfig) {
     if let Ok(json) = serde_json::to_string_pretty(&to_save) {
         let _ = std::fs::write(&path, json);
     }
+}
+
+/// Shared Local Profile Library path (`%APPDATA%\Gauss\profile-library.json`),
+/// matching Gauss Desktop so both modes see the exact same saved profiles.
+pub fn profile_library_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("profile-library.json")
+}
+
+pub fn profile_indicator_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("profile-indicator.json")
+}
+
+pub fn load_profile_indicator() -> Result<Option<String>, String> {
+    let path = profile_indicator_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read profile indicator config: {e}")),
+    }
+}
+
+pub fn save_profile_indicator(json: &str) -> Result<(), String> {
+    let path = profile_indicator_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create profile indicator directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary profile indicator config: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save profile indicator config: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+pub fn load_profile_library() -> Result<Option<String>, String> {
+    let path = profile_library_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read profile library: {e}")),
+    }
+}
+
+pub fn save_profile_library(json: &str) -> Result<(), String> {
+    let path = profile_library_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create profile library directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary profile library: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save profile library: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 pub fn get_autostart() -> AutostartStatus {

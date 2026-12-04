@@ -449,4 +449,32 @@ impl HidManager {
         thread::sleep(Duration::from_millis(70));
         Ok(())
     }
+
+    /// Reads the active profile's RGB mode via CMD 0x87 (returns mode byte 0..24)
+    pub fn read_rgb_mode(&self) -> Result<u8, String> {
+        let pkt = build_akko_packet(0x87, &[]);
+        let res = self.transact(0, &pkt, 6, Some(0x87))?;
+        Ok(res.get(1).copied().unwrap_or(0))
+    }
+
+    /// Writes the 384-byte per-key RGB table to slot 0 via 7-chunk CMD 0x0C batch
+    pub fn write_per_key_rgb(&self, colors: &[[u8; 3]; 90]) -> Result<(), String> {
+        let mut raw = [0u8; 384];
+        for (idx, rgb) in colors.iter().enumerate() {
+            let off = idx * 3;
+            raw[off] = rgb[0];
+            raw[off + 1] = rgb[1];
+            raw[off + 2] = rgb[2];
+        }
+        let mut pkts: Vec<Vec<u8>> = Vec::with_capacity(7);
+        for chunk in 0u8..7 {
+            let start = (chunk as usize) * 56;
+            let len: u8 = if chunk == 6 { 48 } else { 56 };
+            let commit: u8 = if chunk == 6 { 1 } else { 0 };
+            let mut buf = build_akko_packet(0x0c, &[0, 0xff, chunk, len, commit]);
+            buf[8..8 + (len as usize)].copy_from_slice(&raw[start..start + (len as usize)]);
+            pkts.push(buf.to_vec());
+        }
+        self.send_feature_batch(0, &pkts, 3, 55)
+    }
 }

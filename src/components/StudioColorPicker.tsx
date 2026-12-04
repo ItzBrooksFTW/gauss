@@ -466,7 +466,7 @@ export const StudioColorPicker: React.FC<StudioColorPickerProps> = ({
                 onPointerMove={handleHuePointerMove}
                 onPointerUp={handleHuePointerUp}
                 onPointerCancel={handleHuePointerUp}
-                className="relative h-3 w-full cursor-ew-resize touch-none select-none rounded-full border border-white/10"
+                className="relative h-3 w-full cursor-pointer touch-none select-none rounded-full border border-white/10"
                 style={{
                   background:
                     'linear-gradient(to right, #ff0000 0%, #ffff00 18.18%, #00ff00 36.36%, #00ffff 54.55%, #0000ff 72.73%, #ff00ff 90.91%, #ff0080 100%)',

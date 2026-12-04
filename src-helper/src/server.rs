@@ -223,9 +223,46 @@ impl AppState {
         self.notify_tray_update();
     }
 
+    pub fn apply_profile_indicator_autonomous(&self, profile: u8) {
+        let p = (profile & 3) as usize;
+        let sync = match self.config.lock() {
+            Ok(g) => g.profile_indicator_sync.clone(),
+            Err(_) => return,
+        };
+        let Some(sync) = sync else {
+            return;
+        };
+        if !sync.enabled {
+            return;
+        }
+        // Only write CMD 0x0C if this profile is currently in Per-Key Custom mode (13)
+        let Ok(mode) = self.hid.read_rgb_mode() else {
+            return;
+        };
+        if mode != 13 {
+            return;
+        }
+        let mut colors = [[0u8; 3]; 90];
+        for (i, c) in sync.base_colors.iter().take(90).enumerate() {
+            colors[i] = *c;
+        }
+        let target_key = if sync.target_mode == "singleKey" {
+            sync.single_key_idx as usize
+        } else {
+            sync.profile_keys[p] as usize
+        };
+        if target_key < 90 {
+            colors[target_key] = sync.slot_colors[p];
+        }
+        let _ = self.hid.write_per_key_rgb(&colors);
+    }
+
     pub fn on_hardware_profile_switched(&self, profile: u8) {
         self.auto_profile.set_active_profile(profile, true);
         self.apply_gamepad_for_profile_autonomous(profile, true);
+        // Wait for the keyboard's ~70ms profile flash commit to settle before writing CMD 0x0C
+        std::thread::sleep(std::time::Duration::from_millis(85));
+        self.apply_profile_indicator_autonomous(profile);
     }
 
     pub fn toggle_knob_filter_autonomous(&self) {
@@ -270,6 +307,7 @@ impl AppState {
             }
             if self.hid.set_profile(p).is_ok() {
                 self.apply_gamepad_for_profile_autonomous(p, false);
+                self.apply_profile_indicator_autonomous(p);
             } else {
                 self.notify_tray_update();
             }
@@ -312,6 +350,7 @@ impl AppState {
             }
             if self.hid.set_profile(p).is_ok() {
                 self.apply_gamepad_for_profile_autonomous(p, true);
+                self.apply_profile_indicator_autonomous(p);
                 if osd_en {
                     let sub = if let Some(ref rname) = ev.rule_name {
                         format!("Auto · {rname}")
@@ -681,7 +720,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Option<S
             if k.eq_ignore_ascii_case("origin") {
                 origin = Some(v.trim().to_string());
             } else if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0).min(4 * 1024 * 1024);
+                content_len = v.trim().parse().unwrap_or(0).min(16 * 1024 * 1024);
             }
         }
     }
@@ -1148,6 +1187,63 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                     write_json(&mut stream, "200 OK", orig_ref, &out);
                 }
                 Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+            }
+        }
+
+        ("GET", "/api/profile-library") => match config::load_profile_library() {
+            Ok(json) => {
+                let out = serde_json::json!({ "json": json }).to_string();
+                write_json(&mut stream, "200 OK", orig_ref, &out);
+            }
+            Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+        },
+
+        ("POST", "/api/profile-library") => {
+            #[derive(Deserialize)]
+            struct SaveLibraryBody {
+                json: String,
+            }
+            match serde_json::from_slice::<SaveLibraryBody>(&body) {
+                Ok(req) => match config::save_profile_library(&req.json) {
+                    Ok(()) => write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#),
+                    Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+                },
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
+        ("GET", "/api/profile-indicator") => match config::load_profile_indicator() {
+            Ok(json) => {
+                let out = serde_json::json!({ "json": json }).to_string();
+                write_json(&mut stream, "200 OK", orig_ref, &out);
+            }
+            Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+        },
+
+        ("POST", "/api/profile-indicator") => {
+            #[derive(Deserialize)]
+            struct SaveIndicatorBody {
+                json: String,
+            }
+            match serde_json::from_slice::<SaveIndicatorBody>(&body) {
+                Ok(req) => match config::save_profile_indicator(&req.json) {
+                    Ok(()) => write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#),
+                    Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+                },
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
+        ("POST", "/api/profile-indicator-sync") => {
+            match serde_json::from_slice::<config::ProfileIndicatorSync>(&body) {
+                Ok(sync) => {
+                    if let Ok(mut g) = state.config.lock() {
+                        g.profile_indicator_sync = Some(sync);
+                        config::save_config(&g);
+                    }
+                    write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#);
+                }
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
             }
         }
 

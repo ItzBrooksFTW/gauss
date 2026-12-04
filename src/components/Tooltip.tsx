@@ -69,12 +69,6 @@ export const Tooltip: React.FC<TooltipProps> = ({
     }, delayMs);
   }, [clearTimer, content, delayMs, disabled]);
 
-  const showImmediate = useCallback(() => {
-    if (disabled || !content) return;
-    clearTimer();
-    setOpen(true);
-  }, [clearTimer, content, disabled]);
-
   useEffect(() => {
     return () => clearTimer();
   }, [clearTimer]);
@@ -188,14 +182,6 @@ export const Tooltip: React.FC<TooltipProps> = ({
           hide();
           (childProps.onPointerDown as ((ev: React.PointerEvent) => void) | undefined)?.(e);
         },
-        onFocus: (e: React.FocusEvent) => {
-          showImmediate();
-          (childProps.onFocus as ((ev: React.FocusEvent) => void) | undefined)?.(e);
-        },
-        onBlur: (e: React.FocusEvent) => {
-          hide();
-          (childProps.onBlur as ((ev: React.FocusEvent) => void) | undefined)?.(e);
-        },
       });
       return (
         <>
@@ -215,8 +201,6 @@ export const Tooltip: React.FC<TooltipProps> = ({
         onMouseEnter={scheduleShow}
         onMouseLeave={hide}
         onPointerDown={hide}
-        onFocus={showImmediate}
-        onBlur={hide}
         className={className ?? 'inline-flex'}
       >
         {children}

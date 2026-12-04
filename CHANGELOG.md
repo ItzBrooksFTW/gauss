@@ -5,6 +5,15 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 ## [Unreleased]
 
 ### Added
+- **Profile Indicator LED** (in **Lighting** tab, synced across Web, Gauss Desktop, and standalone Gauss Helper background switching):
+  - **Active Profile Key vs. Specific Key:** Automatically lights up the active profile-switching key (auto-detected from keymaps with `F9–F12` fallback) or a single user-picked key on the keyboard that changes color per profile (`P1–P4`)
+  - **3 Color Sources:** Pulls predefined accent or **custom hex colors** directly from linked saved profiles in the Local Profile Library, lets you pick custom per-profile colors (`P1–P4`), or highlights the active profile key in a single static color
+  - **Per-Key Custom Preservation:** Seamlessly converts `Static Color` / `Off` lighting into `Per-Key Custom` (`CMD 0x0C`) while backing up your existing painted `Per-Key Custom` layout so disabling the indicator or switching back to Per-Key Custom restores your original lighting intact
+- **Custom Hex Accent Colors for Saved Profiles:** Added a `StudioColorPicker` option alongside the 6 quick accent swatches in the Local Profile Library Save/Edit dialog (persisted & exported in `.json` backups and usable directly by the Profile Indicator LED)
+- **Local Profile Library (Wootility-Style)** (dedicated **Profiles** tab + sidebar `Lib` shortcut, shared `%APPDATA%\Gauss\profile-library.json` disk store across Gauss Desktop and Gauss Helper with automatic `localStorage` fallback & migration in Web-only mode):
+  - **Save Unlimited Full-Keyboard Profiles:** Snapshot active `P1–P4` Hall actuation, Rapid Trigger, DKS/SOCD/Mod-Tap, keymaps, RGB/per-key RGB, and optional per-profile Analog Gamepad settings with custom names (pre-filled from slot nicknames), notes, tags, and accent colors
+  - **Library Management:** Search, filter by tag, sort (`Recent` / `A–Z`), overwrite from current keyboard state, edit metadata, duplicate, delete, and export/import `.json` backups (backwards-compatible with legacy `gauss-profile-N.json` exports)
+  - **Diff-Based Flashing to `P1–P4`:** Flash any local profile into any chosen onboard slot (`P1–P4`) writing only changed Hall/keymap/RGB fields via verified `writeKeyHallBatch` (also upgrading legacy `Import JSON`), with optional auto-sync of the target slot's nickname and Gamepad Mode slot and opt-in global Fn1/Fn2 layer overwrite — while keeping Automatic Game Switching strictly on instant onboard `P1–P4` (`CMD 0x04`)
 - **Automatic Profile Switching per Game & Custom Profile Nicknames** (100% host-side, 0% idle CPU via Windows `SetWinEventHook`, works across Gauss Desktop and Web + Gauss Helper including when the browser tab is closed):
   - **Installed Game Scanner:** On-demand local discovery of installed Steam, Epic Games, Riot Games, GOG Galaxy, Ubisoft Connect, and Xbox / Game Pass titles with **folder matching** (catches multi-executable Unreal Shipping / DX11 / DX12 / Vulkan games automatically), plus **Running Apps** picker and native **Browse `.exe`** / manual entry
   - **3 Fallback Modes:** Revert to **Previous** profile (restores whichever profile was active before launching the game), revert to a **Fixed** profile (`P1–P4`), or **Stay** on the last matched profile — plus configurable Alt-Tab flash-protection debounce (`200–600 ms`), UWP/Game Pass unwrapping, shell/overlay/Gauss ignore list, manual-override respect, and optional OSD toasts
@@ -30,6 +39,8 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - Added **Reset to Default** button (with confirmation dialog) in the Analog Gamepad Mode header to restore default bindings, deadzone, travel, button threshold, curve, and stick behavior
 
 ### Changed
+- Changed the `StudioColorPicker` hue slider cursor from `cursor-ew-resize` to `cursor-pointer` to match standard slider interactions
+- Made the entire **Onboard Hardware Slots (`P1–P4`)** cards in the Profiles tab clickable to switch slots and removed the redundant `Switch` button
 - Redesigned the RGB color picker (`StudioColorPicker`) to match the app's dark anodized studio theme with a 2D saturation/brightness pad, hue slider, Hex and R/G/B inputs, and quick swatches across both Global RGB and Per-Key Painter
 - Redesigned the DKS (Dynamic Keystroke) editor to an industry-standard 4-stage node-and-span timeline (click nodes to Tap, drag across nodes to Hold & Release, live travel depth bar & real-time stage/output highlighting, plus Walk → Sprint, Double Tap, and Tap · Deep Hold presets)
 - Updated `README.md` with non-clickable Gauss logo and brand heading
@@ -38,6 +49,11 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 - Wired both **Switch Visualizer** and the main **Keyboard Visual** keycap highlights to drive live actuation directly from real OS `keydown`/`keyup` events sent by the keyboard (accounting for remaps, WASD↔Arrow swap, macOS swap, Mod-Tap, and DKS), and updated threshold markers and preview fallback to reflect **Falsetouch Guard** and **RT Stabilizer Filter** clamping
 
 ### Fixed
+- Rendered translucent `SlidingPill` highlights (`above` prop, `z-20`) over opaque bordered buttons (such as Auto Profile Switching, Performance presets, Keyboard Settings, Advanced Keys, Lighting, and Profile Library tags) so the sliding highlight glides above intermediate buttons instead of disappearing behind them
+- Portaled the Profiles tab Save/Edit and Apply-to-Slot modals to `document.body` so they center on the full viewport instead of inside the animated panel container
+- Restricted `Tooltip` popups to hover-only (`onMouseEnter` / `onMouseLeave`, dismissed on `onPointerDown`) so clicking a button or tab no longer triggers or leaves a tooltip open via focus
+- Aligned Local Profile Library card hardware summary pills and `Apply to P1–P4` action footer to the bottom of each card (and placed tags above notes) so cards in the same row stay visually even regardless of notes/tags length
+- Fixed the Performance tab (and other conditionally mounted `SlidingPill` indicators) not displaying its active border/background highlight on initial app boot until another tab was clicked (`useSlidingIndicator` now tracks container mount/unmount via callback ref)
 - Fixed Web App Gauss Helper update check advertising newer versions that are not yet uploaded to GitHub Releases: removed the Web App version override and offline fallback, and verified that `Gauss-Setup.exe` is actually attached to the published release before prompting to update
 - Fixed the Web App closing its browser tab when launching Gauss Helper via `gauss-helper://start` by probing silently on startup, triggering the URI in-page on user action, and waiting on the page until Helper connects (with a **Use Web-only** / **Cancel** option)
 - Fixed V509 DKS (Dynamic Keystroke) not working on hardware: corrected `CMD 0x65 sub 0x08` 2-bit stage encoding to use V509 continuous-hold spans (`val = 3`, also avoiding a stock V509 `0x0040` stuck-key quirk on fast release), corrected `CMD 0x65 sub 0x04` to configure Stage 1 Shallow Actuation (with Stage 2 reflecting hardware bottom-out), added on-demand DKS flash hydration, prevented `0x0A`/`0x65` write races, and cleanly cleared Rapid Trigger / SOCD conflicts when enabling DKS

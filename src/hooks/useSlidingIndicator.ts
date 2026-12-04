@@ -23,7 +23,8 @@ export function useSlidingIndicator(
   activeKey: string | number | boolean | null | undefined,
   deps: readonly unknown[] = []
 ) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerEl, setContainerEl] = useState<HTMLElement | null>(null);
+  const containerElRef = useRef<HTMLElement | null>(null);
   const hasMeasuredRef = useRef(false);
   const [rect, setRect] = useState<SlidingIndicatorRect>({
     x: 0,
@@ -34,8 +35,19 @@ export function useSlidingIndicator(
     ready: false,
   });
 
+  const containerRef = useCallback((node: HTMLElement | null) => {
+    containerElRef.current = node;
+    setContainerEl(node);
+    if (!node) {
+      hasMeasuredRef.current = false;
+      setRect((prev) =>
+        prev.visible || prev.ready ? { ...prev, visible: false, ready: false } : prev
+      );
+    }
+  }, []);
+
   const measure = useCallback(() => {
-    const container = containerRef.current;
+    const container = containerElRef.current;
     if (!container) return;
 
     const activeEl = container.querySelector<HTMLElement>('[data-sliding-active="true"]');
@@ -75,7 +87,9 @@ export function useSlidingIndicator(
 
     if (!wasReady) {
       requestAnimationFrame(() => {
-        setRect((prev) => (prev.ready ? prev : { ...prev, ready: true }));
+        setRect((prev) =>
+          !containerElRef.current || prev.ready ? prev : { ...prev, ready: true }
+        );
       });
     }
   }, []);
@@ -83,15 +97,14 @@ export function useSlidingIndicator(
   useLayoutEffect(() => {
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey, measure, ...deps]);
+  }, [containerEl, activeKey, measure, ...deps]);
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
+    if (!containerEl || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => measure());
-    ro.observe(container);
+    ro.observe(containerEl);
     return () => ro.disconnect();
-  }, [measure]);
+  }, [containerEl, measure]);
 
   return { containerRef, rect, measure };
 }
