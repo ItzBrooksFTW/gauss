@@ -19,6 +19,7 @@ import {
   Sliders,
   SlidersHorizontal,
   Terminal,
+  Zap,
 } from 'lucide-react';
 import { AboutPanel, GaussMark } from './components/AboutPanel';
 import {
@@ -80,6 +81,7 @@ import {
   gamepadSetHotkey,
   cancelLaunchHelper,
   getDesktopUpdateState,
+  getHelperAutoProfileConfig,
   getHelperPhase,
   getHelperUpdateStatus,
   getHelperVersion,
@@ -89,6 +91,7 @@ import {
   isDesktopAppDetected,
   isHelperConnected,
   isTauriDesktop,
+  listenAutoProfileSwitch,
   listenDesktopUpdateProgress,
   listenGamepadHotkeyPressed,
   listenHelperUpdateStatus,
@@ -100,6 +103,7 @@ import {
   probeHelper,
   quitDesktopApp,
   saveJsonFileDialog,
+  setAutoProfileConfig,
   setKnobFilter,
   setMinimizeToTray,
   showOsdToast,
@@ -107,14 +111,20 @@ import {
   subscribeDesktopDetected,
   subscribeHelperPhase,
   subscribeHelperStatus,
+  syncAutoProfileActiveProfile,
   syncHelperPrefs,
   syncTrayState,
   triggerHelperUpdateCheck,
   tryLaunchHelper,
   updateTrayTooltip,
   type AppUpdateSnapshot,
+  type AutoProfileConfig,
   type GamepadConfig,
   type GamepadHotkey,
+  type GamepadProfileSlot,
+  type GamepadSettingsConfig,
+  type GamepadSettingsScope,
+  type GamepadStore,
   type HelperPhase,
 } from './protocol/desktopHid';
 import { makeMacroKeycode } from './protocol/macroCodec';
@@ -142,6 +152,206 @@ import type {
   RgbSettings,
 } from './protocol/types';
 
+const GAMEPAD_STORE_STORAGE_KEY = 'gauss-gamepad-store-v2';
+const AUTO_PROFILE_STORAGE_KEY = 'gauss-auto-profile-v1';
+
+function makeDefaultAutoProfileConfig(): AutoProfileConfig {
+  return {
+    enabled: false,
+    fallback: { mode: 'previous' },
+    debounceMs: 350,
+    osdEnabled: true,
+    profileNames: ['', '', '', ''],
+    rules: [],
+  };
+}
+
+function normalizeAutoProfileConfig(raw: Partial<AutoProfileConfig> | null | undefined): AutoProfileConfig {
+  const def = makeDefaultAutoProfileConfig();
+  if (!raw || typeof raw !== 'object') return def;
+  const names: [string, string, string, string] = [0, 1, 2, 3].map((i) =>
+    typeof raw.profileNames?.[i] === 'string' ? raw.profileNames[i].slice(0, 20) : ''
+  ) as [string, string, string, string];
+  let fallback = def.fallback;
+  if (raw.fallback && typeof raw.fallback === 'object') {
+    if (raw.fallback.mode === 'stay') {
+      fallback = { mode: 'stay' };
+    } else if (raw.fallback.mode === 'fixed') {
+      fallback = { mode: 'fixed', profile: ((raw.fallback as { profile?: number }).profile ?? 0) & 3 };
+    } else {
+      fallback = { mode: 'previous' };
+    }
+  }
+  const rules = Array.isArray(raw.rules)
+    ? raw.rules
+        .filter((r) => r && typeof r === 'object' && typeof r.pattern === 'string')
+        .map((r) => ({
+          id: typeof r.id === 'string' && r.id ? r.id : `rule-${Math.random().toString(36).slice(2, 8)}`,
+          name: typeof r.name === 'string' && r.name ? r.name : r.pattern,
+          matchType:
+            r.matchType === 'folder' || r.matchType === 'fullPath' ? r.matchType : ('exeName' as const),
+          pattern: r.pattern,
+          profile: (typeof r.profile === 'number' ? r.profile : 0) & 3,
+          enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
+        }))
+    : [];
+  return {
+    enabled: Boolean(raw.enabled),
+    fallback,
+    debounceMs: typeof raw.debounceMs === 'number' ? Math.max(50, Math.min(3000, raw.debounceMs)) : 350,
+    osdEnabled: typeof raw.osdEnabled === 'boolean' ? raw.osdEnabled : true,
+    profileNames: names,
+    rules,
+  };
+}
+
+function loadInitialAutoProfileConfig(): AutoProfileConfig {
+  try {
+    const raw = localStorage.getItem(AUTO_PROFILE_STORAGE_KEY);
+    if (raw) return normalizeAutoProfileConfig(JSON.parse(raw) as Partial<AutoProfileConfig>);
+  } catch {
+    // ignore malformed config
+  }
+  return makeDefaultAutoProfileConfig();
+}
+
+function saveAutoProfileConfig(cfg: AutoProfileConfig): void {
+  try {
+    localStorage.setItem(AUTO_PROFILE_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function makeDefaultGamepadSettings(): { presetName: string; config: GamepadSettingsConfig } {
+  const def = buildGamepadPreset('movement');
+  return {
+    presetName: def.label,
+    config: {
+      suppressKeys: true,
+      deadzoneMm: 0.15,
+      maxTravelMm: 3.3,
+      buttonThresholdMm: 1.2,
+      curveGamma: def.curveGamma,
+      circularClamp: true,
+      stickSocdMode: 'classic',
+      bindings: def.bindings,
+    },
+  };
+}
+
+function normalizeGamepadSettings(
+  raw: Partial<GamepadSettingsConfig> | undefined,
+  fallback: GamepadSettingsConfig
+): GamepadSettingsConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...fallback, bindings: fallback.bindings.map((b) => ({ ...b })) };
+  }
+  return {
+    suppressKeys: typeof raw.suppressKeys === 'boolean' ? raw.suppressKeys : fallback.suppressKeys,
+    deadzoneMm: typeof raw.deadzoneMm === 'number' ? raw.deadzoneMm : fallback.deadzoneMm,
+    maxTravelMm: typeof raw.maxTravelMm === 'number' ? raw.maxTravelMm : fallback.maxTravelMm,
+    buttonThresholdMm:
+      typeof raw.buttonThresholdMm === 'number' ? raw.buttonThresholdMm : fallback.buttonThresholdMm,
+    curveGamma: typeof raw.curveGamma === 'number' ? raw.curveGamma : fallback.curveGamma,
+    circularClamp:
+      typeof raw.circularClamp === 'boolean' ? raw.circularClamp : fallback.circularClamp,
+    stickSocdMode:
+      raw.stickSocdMode === 'snappy' || raw.stickSocdMode === 'lastInput'
+        ? raw.stickSocdMode
+        : 'classic',
+    bindings: Array.isArray(raw.bindings)
+      ? raw.bindings.map((b) => ({ ...b }))
+      : fallback.bindings.map((b) => ({ ...b })),
+  };
+}
+
+function cloneGamepadSettings(cfg: GamepadSettingsConfig): GamepadSettingsConfig {
+  return { ...cfg, bindings: cfg.bindings.map((b) => ({ ...b })) };
+}
+
+function loadInitialGamepadStore(): GamepadStore {
+  const def = makeDefaultGamepadSettings();
+  try {
+    const rawV2 = localStorage.getItem(GAMEPAD_STORE_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<GamepadStore>;
+      if (parsed && Array.isArray(parsed.profiles) && parsed.profiles.length === 4) {
+        const sharedCfg = normalizeGamepadSettings(parsed.shared?.config, def.config);
+        const sharedPreset =
+          typeof parsed.shared?.presetName === 'string' && parsed.shared.presetName
+            ? parsed.shared.presetName
+            : def.presetName;
+        const slots = parsed.profiles.map((slot) => ({
+          presetName:
+            typeof slot?.presetName === 'string' && slot.presetName
+              ? slot.presetName
+              : sharedPreset,
+          enabled: Boolean(slot?.enabled),
+          config: normalizeGamepadSettings(slot?.config, sharedCfg),
+        })) as [GamepadProfileSlot, GamepadProfileSlot, GamepadProfileSlot, GamepadProfileSlot];
+        return {
+          version: 2,
+          scope: parsed.scope === 'shared' ? 'shared' : 'perProfile',
+          shared: { presetName: sharedPreset, config: sharedCfg },
+          profiles: slots,
+        };
+      }
+    }
+  } catch {
+    // ignore malformed v2 store and fall back to legacy migration
+  }
+
+  // Migrate legacy single-profile config if present
+  let legacyPreset = def.presetName;
+  let legacyCfg = def.config;
+  try {
+    const savedPreset = localStorage.getItem('gauss-gamepad-preset');
+    if (savedPreset) legacyPreset = savedPreset;
+    const rawLegacy = localStorage.getItem('gauss-gamepad-config');
+    if (rawLegacy) {
+      const parsed = JSON.parse(rawLegacy) as Partial<GamepadConfig>;
+      legacyCfg = normalizeGamepadSettings(parsed, def.config);
+    }
+  } catch {
+    // ignore malformed legacy config
+  }
+
+  const makeSlot = (): GamepadProfileSlot => ({
+    presetName: legacyPreset,
+    enabled: false,
+    config: cloneGamepadSettings(legacyCfg),
+  });
+
+  return {
+    version: 2,
+    scope: 'perProfile',
+    shared: { presetName: legacyPreset, config: cloneGamepadSettings(legacyCfg) },
+    profiles: [makeSlot(), makeSlot(), makeSlot(), makeSlot()],
+  };
+}
+
+function saveGamepadStore(store: GamepadStore): void {
+  try {
+    localStorage.setItem(GAMEPAD_STORE_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function resolveGamepadForProfile(
+  store: GamepadStore,
+  profileIdx: number
+): { config: GamepadConfig; presetName: string } {
+  const p = (profileIdx & 3) as 0 | 1 | 2 | 3;
+  const slot = store.profiles[p];
+  const src = store.scope === 'shared' ? store.shared : slot;
+  return {
+    config: { ...src.config, enabled: slot.enabled },
+    presetName: src.presetName,
+  };
+}
+
 export default function App() {
   if (!isTauriDesktop()) {
     const platformSupport = detectWebAppPlatformSupport();
@@ -166,6 +376,11 @@ function GaussApp() {
 
   const [snapshot, setSnapshot] = useState<KeyboardSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>('performance');
+  const [autoProfileConfig, setAutoProfileConfigState] = useState<AutoProfileConfig>(() =>
+    loadInitialAutoProfileConfig()
+  );
+  const autoProfileConfigRef = useRef<AutoProfileConfig>(autoProfileConfig);
+  autoProfileConfigRef.current = autoProfileConfig;
   const [advSubTab, setAdvSubTab] = useState<AdvSubTab>('socd');
   const [activeLayer, setActiveLayer] = useState<KeymapLayerId>('base');
   const [selectedKeys, setSelectedKeys] = useState<Set<number>>(new Set());
@@ -202,6 +417,8 @@ function GaussApp() {
   );
   const [liveAdc, setLiveAdc] = useState<Record<number, number>>({});
   const [streamEnabled, setStreamEnabled] = useState(true);
+  const streamEnabledRef = useRef(streamEnabled);
+  streamEnabledRef.current = streamEnabled;
   const [adcPolling, setAdcPolling] = useState(false);
   const [busyTask, setBusyTask] = useState<string | null>(null);
   const [keyWriteToast, setKeyWriteToast] = useState<string | null>(null);
@@ -294,52 +511,24 @@ function GaussApp() {
   });
   const legacyKnobRestoreRef = useRef(false);
 
-  const [gamepadPresetName, setGamepadPresetName] = useState<string>(() => {
-    try {
-      return localStorage.getItem('gauss-gamepad-preset') || 'Analog Movement';
-    } catch {
-      return 'Analog Movement';
-    }
-  });
-  const [gamepadConfig, setGamepadConfigState] = useState<GamepadConfig>(() => {
-    const def = buildGamepadPreset('movement');
-    try {
-      const raw = localStorage.getItem('gauss-gamepad-config');
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<GamepadConfig>;
-        return {
-          enabled: false, // Always start OFF on boot so typing Windows PIN/passwords is never suppressed
-          suppressKeys: parsed.suppressKeys ?? true,
-          deadzoneMm: typeof parsed.deadzoneMm === 'number' ? parsed.deadzoneMm : 0.15,
-          maxTravelMm: typeof parsed.maxTravelMm === 'number' ? parsed.maxTravelMm : 3.3,
-          buttonThresholdMm:
-            typeof parsed.buttonThresholdMm === 'number' ? parsed.buttonThresholdMm : 1.2,
-          curveGamma: typeof parsed.curveGamma === 'number' ? parsed.curveGamma : def.curveGamma,
-          circularClamp: parsed.circularClamp ?? true,
-          stickSocdMode:
-            parsed.stickSocdMode === 'snappy' || parsed.stickSocdMode === 'lastInput'
-              ? parsed.stickSocdMode
-              : 'classic',
-          bindings: Array.isArray(parsed.bindings) ? parsed.bindings : def.bindings,
-        };
-      }
-    } catch {
-      // ignore malformed saved config
-    }
-    return {
-      enabled: false,
-      suppressKeys: true,
-      deadzoneMm: 0.15,
-      maxTravelMm: 3.3,
-      buttonThresholdMm: 1.2,
-      curveGamma: def.curveGamma,
-      circularClamp: true,
-      stickSocdMode: 'classic',
-      bindings: def.bindings,
-    };
-  });
+  const [gamepadStore, setGamepadStoreState] = useState<GamepadStore>(loadInitialGamepadStore);
+  const gamepadStoreRef = useRef(gamepadStore);
+  gamepadStoreRef.current = gamepadStore;
+
+  const activeProfileIdx = ((snapshot?.settings.profile ?? 0) & 3) as 0 | 1 | 2 | 3;
+  const activeProfileRef = useRef<0 | 1 | 2 | 3>(activeProfileIdx);
+  activeProfileRef.current = activeProfileIdx;
+
+  const { config: gamepadConfig, presetName: gamepadPresetName } = useMemo(
+    () => resolveGamepadForProfile(gamepadStore, activeProfileIdx),
+    [gamepadStore, activeProfileIdx]
+  );
   const gamepadConfigRef = useRef(gamepadConfig);
   gamepadConfigRef.current = gamepadConfig;
+  const gamepadLiveEnabledRef = useRef(false);
+  const applyGamepadForProfileRef = useRef<
+    (profileIdx: number, opts?: { reason?: 'connect' | 'switch'; isSimulator?: boolean }) => void
+  >(() => {});
 
   const [gamepadHotkey, setGamepadHotkeyState] = useState<GamepadHotkey | null>(() => {
     try {
@@ -582,6 +771,7 @@ function GaussApp() {
           void (async () => {
             if (!transportRef.current?.isConnected) return;
             try {
+              const prevProfile = snapshotRef.current?.settings.profile;
               const refreshed = await transportRef.current.readFullSnapshot();
               hydratedDksKeysRef.current.clear();
               for (const cfg of Object.values(refreshed.keys)) {
@@ -590,6 +780,15 @@ function GaussApp() {
                 }
               }
               setSnapshot(refreshed);
+              if (ev.kind === 'profile' || refreshed.settings.profile !== prevProfile) {
+                void syncAutoProfileActiveProfile(
+                  refreshed.settings.profile,
+                  ev.kind === 'profile'
+                );
+                applyGamepadForProfileRef.current(refreshed.settings.profile, {
+                  reason: 'switch',
+                });
+              }
               if (ev.kind === 'profile') {
                 flashStatus(`Keyboard switched to Profile ${ev.profile + 1}`);
               }
@@ -631,6 +830,10 @@ function GaussApp() {
           ? 'Demo Mode active — all controls & live travel ready'
           : `Connected to ${snap.info.productName} (${snap.info.firmwareVersion})`
       );
+      applyGamepadForProfileRef.current(snap.settings.profile, {
+        reason: 'connect',
+        isSimulator: transport.isSimulator,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -642,9 +845,9 @@ function GaussApp() {
     setBusyTask('Disconnecting…');
     try {
       clearPendingKeyWrites();
-      if (gamepadConfigRef.current.enabled) {
+      if (gamepadLiveEnabledRef.current) {
+        gamepadLiveEnabledRef.current = false;
         const off = { ...gamepadConfigRef.current, enabled: false };
-        setGamepadConfigState(off);
         void gamepadConfigure(off).catch(() => { });
       }
       await stopLiveTimers();
@@ -926,13 +1129,19 @@ function GaussApp() {
     }
   };
 
-  const handleSwitchProfile = async (profile: number) => {
+  const handleSwitchProfile = async (
+    profile: number,
+    opts?: { fromAutoSwitch?: boolean }
+  ) => {
     if (!transportRef.current || !snapshot) return;
-    setBusyTask(`Switching to P${profile + 1}…`);
+    const p = profile & 3;
+    const customName = autoProfileConfigRef.current.profileNames[p]?.trim();
+    const label = customName ? `P${p + 1} · ${customName}` : `P${p + 1}`;
+    setBusyTask(`Switching to ${label}…`);
     setError(null);
     try {
       await flushPendingKeyWrites();
-      await transportRef.current.setProfile(profile);
+      await transportRef.current.setProfile(p);
       const refreshed = await transportRef.current.readFullSnapshot();
       setSnapshot(refreshed);
       setActiveLayer('base');
@@ -945,7 +1154,11 @@ function GaussApp() {
           hydratedDksKeysRef.current.add(`${refreshed.settings.profile}:${cfg.keyIdx}`);
         }
       }
-      flashStatus(`Switched to Profile ${profile + 1}`);
+      if (!opts?.fromAutoSwitch) {
+        void syncAutoProfileActiveProfile(refreshed.settings.profile, true);
+      }
+      applyGamepadForProfileRef.current(refreshed.settings.profile, { reason: 'switch' });
+      flashStatus(`Switched to ${label}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1166,6 +1379,7 @@ function GaussApp() {
           }
           setSnapshot(refreshed);
           setActiveLayer('base');
+          applyGamepadForProfileRef.current(refreshed.settings.profile, { reason: 'switch' });
           flashStatus(`Keyboard switched to Profile ${delta.profile + 1}`);
           return;
         }
@@ -1563,8 +1777,13 @@ function GaussApp() {
 
   const handleExportJson = async () => {
     if (!snapshot) return;
-    const defaultName = `gauss-profile-${snapshot.settings.profile + 1}.json`;
-    const jsonText = JSON.stringify(snapshot, null, 2);
+    const p = (snapshot.settings.profile & 3) as 0 | 1 | 2 | 3;
+    const defaultName = `gauss-profile-${p + 1}.json`;
+    const payload = {
+      ...snapshot,
+      gamepadProfile: gamepadStoreRef.current.profiles[p],
+    };
+    const jsonText = JSON.stringify(payload, null, 2);
     try {
       const result = await saveJsonFileDialog(defaultName, jsonText);
       if (result === 'cancelled') return;
@@ -1586,7 +1805,9 @@ function GaussApp() {
   const handleImportJson = async (file: File) => {
     if (!transportRef.current || !snapshot) return;
     try {
-      const parsed = JSON.parse(await file.text()) as KeyboardSnapshot;
+      const parsed = JSON.parse(await file.text()) as KeyboardSnapshot & {
+        gamepadProfile?: Partial<GamepadProfileSlot>;
+      };
       if (!parsed.keys || !parsed.settings) throw new Error('Invalid profile JSON format');
       setBusyTask('Importing profile…');
       await transportRef.current.setKeyboardSettings(parsed.settings);
@@ -1611,6 +1832,26 @@ function GaussApp() {
         rgb: importedRgb ?? snapshot.rgb,
         keys: normalizedKeys,
       });
+      if (parsed.gamepadProfile && typeof parsed.gamepadProfile === 'object') {
+        const p = (snapshot.settings.profile & 3) as 0 | 1 | 2 | 3;
+        const def = makeDefaultGamepadSettings();
+        const curStore = gamepadStoreRef.current;
+        const nextProfiles = [...curStore.profiles] as GamepadStore['profiles'];
+        nextProfiles[p] = {
+          presetName:
+            typeof parsed.gamepadProfile.presetName === 'string' && parsed.gamepadProfile.presetName
+              ? parsed.gamepadProfile.presetName
+              : curStore.profiles[p].presetName,
+          enabled: Boolean(parsed.gamepadProfile.enabled),
+          config: normalizeGamepadSettings(parsed.gamepadProfile.config, def.config),
+        };
+        const nextStore: GamepadStore = { ...curStore, profiles: nextProfiles };
+        gamepadStoreRef.current = nextStore;
+        setGamepadStoreState(nextStore);
+        saveGamepadStore(nextStore);
+        void syncHelperPrefs({ gamepadStore: nextStore });
+        applyGamepadForProfileRef.current(p, { reason: 'switch' });
+      }
       flashStatus('Imported profile to keyboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1964,46 +2205,228 @@ function GaussApp() {
     };
   }, [hasNative]);
 
-  const handleChangeGamepadConfig = useCallback(
-    (next: GamepadConfig, presetLabel?: string) => {
-      const prevEnabled = gamepadConfigRef.current.enabled;
-      const toggled = next.enabled !== prevEnabled;
+  const handleChangeAutoProfileConfig = useCallback(
+    (next: AutoProfileConfig) => {
+      const normalized = normalizeAutoProfileConfig(next);
+      autoProfileConfigRef.current = normalized;
+      setAutoProfileConfigState(normalized);
+      saveAutoProfileConfig(normalized);
+      if (hasNative) {
+        void setAutoProfileConfig(normalized);
+      }
+    },
+    [hasNative]
+  );
 
-      if (presetLabel) {
-        setGamepadPresetName(presetLabel);
-        try {
-          localStorage.setItem('gauss-gamepad-preset', presetLabel);
-        } catch {
-          // ignore
+  // Sync Automatic Profile Switching config with Desktop / Gauss Helper on native availability
+  useEffect(() => {
+    if (!hasNative) return;
+    let cancelled = false;
+    void (async () => {
+      if (!isTauriDesktop()) {
+        const helperCfg = await getHelperAutoProfileConfig();
+        if (cancelled) return;
+        const localCfg = autoProfileConfigRef.current;
+        const localEmpty =
+          !localCfg.enabled &&
+          localCfg.rules.length === 0 &&
+          localCfg.profileNames.every((n) => !n.trim());
+        if (helperCfg && localEmpty && (helperCfg.enabled || helperCfg.rules.length > 0)) {
+          const hydrated = normalizeAutoProfileConfig(helperCfg);
+          autoProfileConfigRef.current = hydrated;
+          setAutoProfileConfigState(hydrated);
+          saveAutoProfileConfig(hydrated);
+          return;
         }
       }
+      await setAutoProfileConfig(autoProfileConfigRef.current);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hasNative]);
 
-      // Persist everything except `enabled` so next PC boot never blocks typing
-      try {
-        localStorage.setItem(
-          'gauss-gamepad-config',
-          JSON.stringify({ ...next, enabled: false })
-        );
-      } catch {
-        // ignore
+  // Listen for Automatic Profile Switch events triggered by foreground game detection
+  useEffect(() => {
+    if (!hasNative) return;
+    let unlisten: (() => void) | null = null;
+    void listenAutoProfileSwitch((ev) => {
+      if (
+        !transportRef.current?.isConnected ||
+        transportRef.current.isSimulator ||
+        busyRef.current
+      ) {
+        return;
+      }
+      const target = ev.profile & 3;
+      if (snapshotRef.current?.settings.profile === target) {
+        return;
+      }
+      void switchProfileRef.current(target, { fromAutoSwitch: true }).then(() => {
+        const cfg = autoProfileConfigRef.current;
+        if (!cfg.osdEnabled) return;
+        const customName = cfg.profileNames[target]?.trim();
+        const title = customName ? `P${target + 1} · ${customName}` : `Profile P${target + 1}`;
+        const sub = ev.ruleName
+          ? `Auto · ${ev.ruleName}`
+          : ev.isFallback
+            ? 'Auto · Restored profile'
+            : `Auto · ${ev.exeName}`;
+        void showOsdToast(title, sub, true);
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [hasNative]);
+
+  const commitGamepadStore = useCallback(
+    (nextStore: GamepadStore, presetNameForHelper?: string) => {
+      gamepadStoreRef.current = nextStore;
+      setGamepadStoreState(nextStore);
+      saveGamepadStore(nextStore);
+      if (hasNative) {
+        const resolved = resolveGamepadForProfile(nextStore, activeProfileRef.current);
+        void syncHelperPrefs({
+          gamepadStore: nextStore,
+          presetName: presetNameForHelper ?? resolved.presetName,
+          profile: activeProfileRef.current,
+        });
+      }
+    },
+    [hasNative]
+  );
+
+  const applyGamepadForProfile = useCallback(
+    (
+      profileIdx: number,
+      opts?: { reason?: 'connect' | 'switch' | 'toggle'; isSimulator?: boolean }
+    ) => {
+      const p = (profileIdx & 3) as 0 | 1 | 2 | 3;
+      const isSim = opts?.isSimulator ?? (transportRef.current?.isSimulator ?? false);
+      if (!hasNative || isSim) return;
+
+      const { config: targetCfg, presetName } = resolveGamepadForProfile(
+        gamepadStoreRef.current,
+        p
+      );
+      const wasLive = gamepadLiveEnabledRef.current;
+      const wantLive = targetCfg.enabled;
+
+      void (async () => {
+        try {
+          await gamepadConfigure(targetCfg);
+          gamepadLiveEnabledRef.current = wantLive;
+          const tr = transportRef.current;
+
+          if (wantLive !== wasLive) {
+            if (wantLive) {
+              if (tr?.isConnected && !streamEnabledRef.current) {
+                await tr.setLiveTravelStream(true, (ev) => {
+                  setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
+                });
+              }
+              if (gamepadOsdRef.current) {
+                void showOsdToast('Gamepad Mode', `P${p + 1} · ${presetName} · Xbox 360`, true);
+              }
+              if (gamepadChimeRef.current) void gamepadPlayChime(true);
+              if (opts?.reason !== 'connect') {
+                flashStatus(`Gamepad Mode ON · P${p + 1} (${presetName})`);
+              }
+            } else {
+              if (tr?.isConnected && !streamEnabledRef.current) {
+                await tr.setLiveTravelStream(false);
+              }
+              if (gamepadOsdRef.current && opts?.reason !== 'connect') {
+                void showOsdToast(
+                  'Gamepad Mode',
+                  `P${p + 1} · Controller disconnected`,
+                  false
+                );
+              }
+              if (gamepadChimeRef.current && opts?.reason !== 'connect') {
+                void gamepadPlayChime(false);
+              }
+              if (opts?.reason !== 'connect') {
+                flashStatus(`Gamepad Mode OFF · P${p + 1}`);
+              }
+            }
+          } else if (wantLive && opts?.reason === 'switch') {
+            if (gamepadOsdRef.current) {
+              void showOsdToast('Gamepad Profile', `P${p + 1} · ${presetName}`, true);
+            }
+          }
+        } catch (err) {
+          gamepadLiveEnabledRef.current = false;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (opts?.reason !== 'connect') {
+            setError(msg);
+          }
+          if (wantLive) {
+            const cur = gamepadStoreRef.current;
+            const nextProfiles = [...cur.profiles] as GamepadStore['profiles'];
+            nextProfiles[p] = { ...nextProfiles[p], enabled: false };
+            commitGamepadStore({ ...cur, profiles: nextProfiles });
+          }
+        }
+      })();
+    },
+    [hasNative, flashStatus, commitGamepadStore]
+  );
+  applyGamepadForProfileRef.current = applyGamepadForProfile;
+
+  const handleChangeGamepadConfig = useCallback(
+    (next: GamepadConfig, presetLabel?: string) => {
+      const p = activeProfileRef.current;
+      const curStore = gamepadStoreRef.current;
+      const prevEnabled = curStore.profiles[p].enabled;
+      const toggled = next.enabled !== prevEnabled;
+
+      const { enabled, ...settingsOnly } = next;
+      const nextProfiles = [...curStore.profiles] as GamepadStore['profiles'];
+      const curSlot = nextProfiles[p];
+      let nextShared = curStore.shared;
+
+      if (curStore.scope === 'shared') {
+        nextShared = {
+          presetName: presetLabel ?? curStore.shared.presetName,
+          config: cloneGamepadSettings(settingsOnly),
+        };
+        nextProfiles[p] = { ...curSlot, enabled };
+      } else {
+        nextProfiles[p] = {
+          presetName: presetLabel ?? curSlot.presetName,
+          enabled,
+          config: cloneGamepadSettings(settingsOnly),
+        };
       }
 
-      if (!hasNative) {
-        setGamepadConfigState(next);
+      const nextStore: GamepadStore = {
+        ...curStore,
+        shared: nextShared,
+        profiles: nextProfiles,
+      };
+      const effectivePreset =
+        nextStore.scope === 'shared'
+          ? nextStore.shared.presetName
+          : nextStore.profiles[p].presetName;
+
+      commitGamepadStore(nextStore, effectivePreset);
+
+      if (!hasNative || transportRef.current?.isSimulator) {
         return;
       }
 
-      setGamepadConfigState(next);
       void (async () => {
         try {
           await gamepadConfigure(next);
-          if (presetLabel) {
-            void syncHelperPrefs({ presetName: presetLabel });
-          }
+          gamepadLiveEnabledRef.current = next.enabled;
           if (toggled) {
             const tr = transportRef.current;
             if (next.enabled) {
-              if (tr?.isConnected && !streamEnabled) {
+              if (tr?.isConnected && !streamEnabledRef.current) {
                 await tr.setLiveTravelStream(true, (ev) => {
                   setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
                 });
@@ -2011,33 +2434,144 @@ function GaussApp() {
               if (gamepadOsdRef.current) {
                 void showOsdToast(
                   'Gamepad Mode',
-                  `${presetLabel ?? gamepadPresetRef.current} · Xbox 360`,
+                  `P${p + 1} · ${effectivePreset} · Xbox 360`,
                   true
                 );
               }
               if (gamepadChimeRef.current) void gamepadPlayChime(true);
-              flashStatus('Analog Gamepad Mode enabled (Virtual Xbox 360 active)');
+              flashStatus(`Gamepad Mode enabled for P${p + 1} (Virtual Xbox 360 active)`);
             } else {
-              if (tr?.isConnected && !streamEnabled) {
+              if (tr?.isConnected && !streamEnabledRef.current) {
                 await tr.setLiveTravelStream(false);
               }
               if (gamepadOsdRef.current) {
-                void showOsdToast('Gamepad Mode', 'Controller disconnected', false);
+                void showOsdToast('Gamepad Mode', `P${p + 1} · Controller disconnected`, false);
               }
               if (gamepadChimeRef.current) void gamepadPlayChime(false);
-              flashStatus('Analog Gamepad Mode disabled');
+              flashStatus(`Gamepad Mode disabled for P${p + 1}`);
             }
           }
         } catch (err) {
+          gamepadLiveEnabledRef.current = false;
           const msg = err instanceof Error ? err.message : String(err);
           setError(msg);
           if (next.enabled) {
-            setGamepadConfigState((prev) => ({ ...prev, enabled: false }));
+            const latest = gamepadStoreRef.current;
+            const reverted = [...latest.profiles] as GamepadStore['profiles'];
+            reverted[p] = { ...reverted[p], enabled: false };
+            commitGamepadStore({ ...latest, profiles: reverted });
           }
         }
       })();
     },
-    [hasNative, streamEnabled, flashStatus]
+    [hasNative, flashStatus, commitGamepadStore]
+  );
+
+  const handleChangeGamepadScope = useCallback(
+    (nextScope: GamepadSettingsScope) => {
+      const curStore = gamepadStoreRef.current;
+      if (curStore.scope === nextScope) return;
+      const p = activeProfileRef.current;
+      let nextShared = curStore.shared;
+      if (nextScope === 'shared') {
+        // Seed shared settings from the active profile so switching to Shared feels seamless
+        nextShared = {
+          presetName: curStore.profiles[p].presetName,
+          config: cloneGamepadSettings(curStore.profiles[p].config),
+        };
+      }
+      const nextStore: GamepadStore = {
+        ...curStore,
+        scope: nextScope,
+        shared: nextShared,
+      };
+      commitGamepadStore(nextStore);
+      if (hasNative && !transportRef.current?.isSimulator) {
+        const resolved = resolveGamepadForProfile(nextStore, p);
+        void gamepadConfigure(resolved.config).catch(() => {});
+      }
+      flashStatus(
+        nextScope === 'shared'
+          ? 'Gamepad settings shared across all profiles'
+          : `Per-profile Gamepad settings active (editing P${p + 1})`
+      );
+    },
+    [hasNative, commitGamepadStore, flashStatus]
+  );
+
+  const handleSetProfileGamepadEnabled = useCallback(
+    (target: 0 | 1 | 2 | 3 | 'all' | 'none') => {
+      const curStore = gamepadStoreRef.current;
+      const activeP = activeProfileRef.current;
+      const prevActiveEnabled = curStore.profiles[activeP].enabled;
+      const nextProfiles = [...curStore.profiles] as GamepadStore['profiles'];
+
+      if (target === 'all') {
+        for (let i = 0; i < 4; i++) {
+          nextProfiles[i] = { ...nextProfiles[i], enabled: true };
+        }
+      } else if (target === 'none') {
+        for (let i = 0; i < 4; i++) {
+          nextProfiles[i] = { ...nextProfiles[i], enabled: false };
+        }
+      } else {
+        nextProfiles[target] = {
+          ...nextProfiles[target],
+          enabled: !nextProfiles[target].enabled,
+        };
+      }
+
+      const nextStore: GamepadStore = { ...curStore, profiles: nextProfiles };
+      commitGamepadStore(nextStore);
+
+      const nextActiveEnabled = nextProfiles[activeP].enabled;
+      if (nextActiveEnabled !== prevActiveEnabled) {
+        applyGamepadForProfile(activeP, { reason: 'toggle' });
+      } else if (target === 'all') {
+        flashStatus('Gamepad Mode saved ON for all profiles (P1–P4)');
+      } else if (target === 'none') {
+        flashStatus('Gamepad Mode saved OFF for all profiles (P1–P4)');
+      } else {
+        flashStatus(
+          `Gamepad Mode saved ${nextProfiles[target].enabled ? 'ON' : 'OFF'} for Profile P${target + 1}`
+        );
+      }
+    },
+    [commitGamepadStore, applyGamepadForProfile, flashStatus]
+  );
+
+  const handleCopyGamepadSettingsTo = useCallback(
+    (target: 0 | 1 | 2 | 3 | 'all') => {
+      const curStore = gamepadStoreRef.current;
+      const srcP = activeProfileRef.current;
+      const srcSlot = curStore.profiles[srcP];
+      const nextProfiles = [...curStore.profiles] as GamepadStore['profiles'];
+
+      if (target === 'all') {
+        for (let i = 0; i < 4; i++) {
+          if (i === srcP) continue;
+          nextProfiles[i] = {
+            ...nextProfiles[i],
+            presetName: srcSlot.presetName,
+            config: cloneGamepadSettings(srcSlot.config),
+          };
+        }
+      } else if (target !== srcP) {
+        nextProfiles[target] = {
+          ...nextProfiles[target],
+          presetName: srcSlot.presetName,
+          config: cloneGamepadSettings(srcSlot.config),
+        };
+      }
+
+      commitGamepadStore({ ...curStore, profiles: nextProfiles });
+      flashStatus(
+        target === 'all'
+          ? `Copied P${srcP + 1} gamepad settings to all profiles`
+          : `Copied P${srcP + 1} gamepad settings to P${target + 1}`
+      );
+    },
+    [commitGamepadStore, flashStatus]
   );
 
   // Sync global Gamepad toggle hotkey & saved Gamepad config to native hook / Gauss Helper
@@ -2050,15 +2584,24 @@ function GaussApp() {
     );
   }, [hasNative, gamepadHotkey]);
 
-  // When Gauss Helper connects from the Web App, push persisted gamepad prefs/bindings so standalone hotkey & tray work identically
+  // When Gauss Helper connects from the Web App, push persisted per-profile gamepad store so standalone hotkey, tray & Fn+F9..F12 work identically
   useEffect(() => {
     if (!helperConnected) return;
+    const resolved = resolveGamepadForProfile(gamepadStoreRef.current, activeProfileRef.current);
     void syncHelperPrefs({
       osdEnabled: gamepadOsdEnabled,
       chimeEnabled: gamepadChimeEnabled,
-      presetName: gamepadPresetName,
+      presetName: resolved.presetName,
+      profile: activeProfileRef.current,
+      gamepadStore: gamepadStoreRef.current,
     });
-    void gamepadConfigure(gamepadConfigRef.current).catch(() => { });
+    const isConnectedReal = Boolean(
+      transportRef.current?.isConnected && !transportRef.current.isSimulator
+    );
+    void gamepadConfigure({
+      ...resolved.config,
+      enabled: isConnectedReal ? resolved.config.enabled : false,
+    }).catch(() => { });
   }, [helperConnected]);
 
   // Listen for global Gamepad toggle hotkey presses (Desktop Tauri mode; Helper handles autonomously via tray-gamepad-toggle)
@@ -2129,11 +2672,21 @@ function GaussApp() {
     let unlisten: (() => void) | null = null;
     void listenTrayGamepadToggle((wantEnabled, alreadyApplied) => {
       if (alreadyApplied) {
-        setGamepadConfigState((prev) => ({ ...prev, enabled: wantEnabled }));
+        gamepadLiveEnabledRef.current = wantEnabled;
+        const p = activeProfileRef.current;
+        const cur = gamepadStoreRef.current;
+        if (cur.profiles[p].enabled !== wantEnabled) {
+          const nextProfiles = [...cur.profiles] as GamepadStore['profiles'];
+          nextProfiles[p] = { ...nextProfiles[p], enabled: wantEnabled };
+          const nextStore: GamepadStore = { ...cur, profiles: nextProfiles };
+          gamepadStoreRef.current = nextStore;
+          setGamepadStoreState(nextStore);
+          saveGamepadStore(nextStore);
+        }
         flashStatus(
           wantEnabled
-            ? 'Analog Gamepad Mode enabled (Virtual Xbox 360 active)'
-            : 'Analog Gamepad Mode disabled'
+            ? `Gamepad Mode enabled for P${p + 1} (Virtual Xbox 360 active)`
+            : `Gamepad Mode disabled for P${p + 1}`
         );
         return;
       }
@@ -2175,6 +2728,7 @@ function GaussApp() {
         gamepadEnabled: false,
         gamepadPresetLabel: gamepadPresetName,
         updateAvailableVersion: desktopUpdateVer,
+        profileNames: autoProfileConfig.profileNames,
       });
       return;
     }
@@ -2199,10 +2753,12 @@ function GaussApp() {
       gamepadEnabled: gamepadConfig.enabled,
       gamepadPresetLabel: gamepadPresetName,
       updateAvailableVersion: desktopUpdateVer,
+      profileNames: autoProfileConfig.profileNames,
     });
   }, [
     hasNative,
     isDesktop,
+    autoProfileConfig.profileNames,
     snapshot?.settings.profile,
     snapshot?.settings.pollingRateCode,
     snapshot?.info.firmwareVersion,
@@ -2773,8 +3329,37 @@ function GaussApp() {
 
             {/* Profile Switcher */}
             <div className="mb-5">
-              <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Onboard Profile
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Onboard Profile
+                </span>
+                <Tooltip
+                  content={
+                    autoProfileConfig.enabled
+                      ? `Auto Profile Switching ON (${autoProfileConfig.rules.filter((r) => r.enabled).length} rules) — click to manage in App Settings`
+                      : 'Automatic per-game profile switching can be configured in App Settings'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('appSettings');
+                      window.setTimeout(() => {
+                        document
+                          .getElementById('auto-profile-section')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 80);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition active:scale-95 ${
+                      autoProfileConfig.enabled
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-amber-500/50 hover:text-amber-300'
+                    }`}
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    Auto
+                  </button>
+                </Tooltip>
               </div>
               <div
                 ref={profilePill.containerRef}
@@ -2786,10 +3371,15 @@ function GaussApp() {
                 />
                 {[0, 1, 2, 3].map((p) => {
                   const active = snapshot.settings.profile === p;
+                  const nickname = autoProfileConfig.profileNames[p]?.trim();
                   return (
                     <Tooltip
                       key={p}
-                      content={`Switch to Onboard Profile ${p + 1} (stores independent actuation, keymap, macros & RGB)`}
+                      content={
+                        nickname
+                          ? `Switch to P${p + 1} · ${nickname} (stores independent actuation, keymap, macros & RGB)`
+                          : `Switch to Onboard Profile ${p + 1} (stores independent actuation, keymap, macros & RGB)`
+                      }
                     >
                       <button
                         disabled={busy}
@@ -2807,6 +3397,14 @@ function GaussApp() {
                   );
                 })}
               </div>
+              {autoProfileConfig.profileNames[snapshot.settings.profile]?.trim() && (
+                <div
+                  key={snapshot.settings.profile}
+                  className="animate-badge-in mt-1 truncate px-1 text-[10.5px] font-medium text-amber-300/90"
+                >
+                  {autoProfileConfig.profileNames[snapshot.settings.profile].trim()}
+                </div>
+              )}
             </div>
 
             {/* Nav Links */}
@@ -3223,6 +3821,8 @@ function GaussApp() {
                 <GamepadPanel
                   config={gamepadConfig}
                   presetName={gamepadPresetName}
+                  activeProfile={activeProfileIdx}
+                  gamepadStore={gamepadStore}
                   hotkey={gamepadHotkey}
                   osdEnabled={gamepadOsdEnabled}
                   chimeEnabled={gamepadChimeEnabled}
@@ -3233,6 +3833,9 @@ function GaussApp() {
                   liveTravel={liveTravel}
                   isSimulator={transportRef.current?.isSimulator ?? false}
                   onChangeConfig={handleChangeGamepadConfig}
+                  onChangeScope={handleChangeGamepadScope}
+                  onSetProfileEnabled={handleSetProfileGamepadEnabled}
+                  onCopyToProfile={handleCopyGamepadSettingsTo}
                   onChangeHotkey={handleChangeGamepadHotkey}
                   onChangeOsdEnabled={handleChangeGamepadOsd}
                   onChangeChimeEnabled={handleChangeGamepadChime}
@@ -3346,6 +3949,8 @@ function GaussApp() {
                   onCheckUpdates={handleCheckUpdates}
                   binaryUpdateProgress={binaryUpdateProgress}
                   onInstallDesktopUpdate={handleInstallDesktopUpdate}
+                  autoProfileConfig={autoProfileConfig}
+                  onChangeAutoProfileConfig={handleChangeAutoProfileConfig}
                   onNotify={flashStatus}
                 />
               )}

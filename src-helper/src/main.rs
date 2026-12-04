@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../../src-tauri/src/auto_profile.rs"]
+mod auto_profile;
 mod config;
 #[path = "../../src-tauri/src/gamepad.rs"]
 mod gamepad;
@@ -12,6 +14,7 @@ mod tray_popup;
 #[path = "../../src-tauri/src/updater.rs"]
 mod updater;
 
+use auto_profile::AutoProfileState;
 use config::{get_autostart, load_config, set_autostart, WEB_APP_URL};
 use gamepad::GamepadState;
 use hid::{EventHub, HidManager};
@@ -568,8 +571,13 @@ fn main() {
     let persisted = load_config();
     let knob = Arc::new(KnobFilterState::default());
     let gamepad = Arc::new(GamepadState::default());
+    let auto_profile = Arc::new(AutoProfileState::default());
     let hid = Arc::new(HidManager::default());
     let events = Arc::new(EventHub::default());
+
+    // Restore persisted Auto Profile Switching state immediately on boot
+    auto_profile.set_active_profile(persisted.profile, false);
+    auto_profile.configure(persisted.auto_profile.clone());
 
     // Restore persisted Knob 2:1 Filter & Global Gamepad Hotkey immediately on boot
     let knob_vks = if persisted.knob.vks.is_empty() {
@@ -591,6 +599,7 @@ fn main() {
         hid,
         knob,
         gamepad,
+        auto_profile,
         events,
         config: Mutex::new(persisted),
         web_live_stream: AtomicBool::new(false),
@@ -601,6 +610,18 @@ fn main() {
     });
 
     let _ = GLOBAL_STATE.set(Arc::clone(&state));
+    {
+        let st_hw = Arc::clone(&state);
+        state.hid.set_on_hardware_profile(Arc::new(move |p| {
+            st_hw.on_hardware_profile_switched(p);
+        }));
+    }
+    {
+        let st_ap = Arc::clone(&state);
+        state.auto_profile.set_callback(move |ev| {
+            st_ap.handle_auto_profile_switch(ev);
+        });
+    }
     start_http_server(Arc::clone(&state));
 
     // Quietly check for Helper updates 5s after launch and every 6 hours (zero idle CPU while sleeping)

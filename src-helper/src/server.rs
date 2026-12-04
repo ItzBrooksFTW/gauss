@@ -1,4 +1,9 @@
-use crate::config::{self, AutostartStatus, HotkeyConfig, PersistedConfig, HELPER_PORT};
+use crate::auto_profile::{
+    self, AutoProfileConfig, AutoProfileState, AutoProfileSwitchEvent,
+};
+use crate::config::{
+    self, AutostartStatus, GamepadStore, HotkeyConfig, PersistedConfig, HELPER_PORT,
+};
 use crate::gamepad::{GamepadConfig, GamepadState};
 use crate::hid::{EventHub, HidManager, HidTransactReq};
 use crate::knob_filter::{self, KnobFilterState};
@@ -22,6 +27,7 @@ pub struct AppState {
     pub hid: Arc<HidManager>,
     pub knob: Arc<KnobFilterState>,
     pub gamepad: Arc<GamepadState>,
+    pub auto_profile: Arc<AutoProfileState>,
     pub events: Arc<EventHub>,
     pub config: Mutex<PersistedConfig>,
     pub web_live_stream: AtomicBool,
@@ -54,13 +60,12 @@ impl AppState {
     }
 
     pub fn toggle_gamepad_autonomous(&self) {
-        let (mut gp_cfg, osd_en, chime_en, preset_name) = match self.config.lock() {
-            Ok(g) => (
-                g.gamepad.clone(),
-                g.osd_enabled,
-                g.chime_enabled,
-                g.preset_name.clone(),
-            ),
+        let (profile, mut gp_cfg, osd_en, chime_en, preset_name) = match self.config.lock() {
+            Ok(g) => {
+                let p = g.profile & 3;
+                let (cfg, preset) = g.resolve_gamepad_for_profile(p);
+                (p, cfg, g.osd_enabled, g.chime_enabled, preset)
+            }
             Err(_) => return,
         };
         let next = !self.gamepad.is_enabled();
@@ -84,7 +89,8 @@ impl AppState {
         match self.gamepad.configure(gp_cfg.clone()) {
             Ok(preview) => {
                 if let Ok(mut g) = self.config.lock() {
-                    g.gamepad = gp_cfg;
+                    g.set_profile_gamepad_enabled(profile, next);
+                    config::save_config(&g);
                 }
                 if !next && !self.web_live_stream.load(Ordering::Relaxed) {
                     let _ = self.hid.set_travel_stream(false);
@@ -99,9 +105,9 @@ impl AppState {
                         "Gamepad Mode OFF"
                     };
                     let sub = if next {
-                        format!("{preset_name} · Xbox 360")
+                        format!("P{} · {preset_name} · Xbox 360", profile + 1)
                     } else {
-                        "Controller disconnected".to_string()
+                        format!("P{} · Controller disconnected", profile + 1)
                     };
                     osd::show(title.to_string(), sub, next);
                 }
@@ -120,6 +126,106 @@ impl AppState {
                 }
             }
         }
+    }
+
+    pub fn apply_gamepad_for_profile_autonomous(&self, profile: u8, from_hardware: bool) {
+        let p = profile & 3;
+        let (gp_cfg, preset_name, osd_en, chime_en) = match self.config.lock() {
+            Ok(mut g) => {
+                g.profile = p;
+                let (cfg, preset) = g.resolve_gamepad_for_profile(p);
+                g.gamepad = cfg.clone();
+                g.preset_name = preset.clone();
+                let osd = g.osd_enabled;
+                let chime = g.chime_enabled;
+                config::save_config(&g);
+                (cfg, preset, osd, chime)
+            }
+            Err(_) => return,
+        };
+
+        let was_enabled = self.gamepad.is_enabled();
+        let want_enabled = gp_cfg.enabled;
+
+        if want_enabled {
+            if !self.hid.is_open() {
+                if let Err(err) = self
+                    .hid
+                    .connect(Arc::clone(&self.events), Arc::clone(&self.gamepad), false)
+                {
+                    if osd_en {
+                        osd::show("Gamepad Mode Unavailable".to_string(), err, false);
+                    }
+                    self.notify_tray_update();
+                    return;
+                }
+            }
+            let _ = self.hid.set_travel_stream(true);
+        }
+
+        match self.gamepad.configure(gp_cfg) {
+            Ok(preview) => {
+                if !want_enabled && was_enabled && !self.web_live_stream.load(Ordering::Relaxed) {
+                    let _ = self.hid.set_travel_stream(false);
+                }
+                if want_enabled != was_enabled {
+                    if chime_en {
+                        crate::gamepad::play_toggle_chime(want_enabled);
+                    }
+                    if osd_en {
+                        let title = if want_enabled {
+                            "Gamepad Mode ON"
+                        } else {
+                            "Gamepad Mode OFF"
+                        };
+                        let sub = if want_enabled {
+                            format!("P{} · {preset_name} · Xbox 360", p + 1)
+                        } else {
+                            format!("P{} · Controller disconnected", p + 1)
+                        };
+                        osd::show(title.to_string(), sub, want_enabled);
+                    }
+                } else if want_enabled {
+                    if osd_en {
+                        osd::show(
+                            "Gamepad Profile".to_string(),
+                            format!("P{} · {preset_name}", p + 1),
+                            true,
+                        );
+                    }
+                } else if !from_hardware && osd_en {
+                    osd::show(
+                        format!("Profile P{}", p + 1),
+                        "Switched onboard keyboard profile".to_string(),
+                        true,
+                    );
+                }
+                self.events.broadcast(
+                    "tray-gamepad-toggle",
+                    &serde_json::json!({ "enabled": want_enabled, "preview": preview }),
+                );
+            }
+            Err(err) => {
+                if want_enabled && !self.web_live_stream.load(Ordering::Relaxed) {
+                    let _ = self.hid.set_travel_stream(false);
+                }
+                if want_enabled {
+                    if let Ok(mut g) = self.config.lock() {
+                        g.set_profile_gamepad_enabled(p, false);
+                        config::save_config(&g);
+                    }
+                }
+                if osd_en {
+                    osd::show("Gamepad Mode Error".to_string(), err, false);
+                }
+            }
+        }
+        self.notify_tray_update();
+    }
+
+    pub fn on_hardware_profile_switched(&self, profile: u8) {
+        self.auto_profile.set_active_profile(profile, true);
+        self.apply_gamepad_for_profile_autonomous(profile, true);
     }
 
     pub fn toggle_knob_filter_autonomous(&self) {
@@ -146,6 +252,7 @@ impl AppState {
 
     pub fn switch_profile_autonomous(&self, profile: u8) {
         let p = profile & 3;
+        self.auto_profile.set_active_profile(p, true);
         if let Ok(mut g) = self.config.lock() {
             g.profile = p;
             config::save_config(&g);
@@ -154,6 +261,7 @@ impl AppState {
         if self.events.has_clients() {
             self.events
                 .broadcast("tray-switch-profile", &serde_json::json!(p));
+            self.notify_tray_update();
         } else {
             if !self.hid.is_open() {
                 let _ = self
@@ -161,21 +269,63 @@ impl AppState {
                     .connect(Arc::clone(&self.events), Arc::clone(&self.gamepad), false);
             }
             if self.hid.set_profile(p).is_ok() {
-                let osd_en = self
-                    .config
-                    .lock()
-                    .map(|g| g.osd_enabled)
-                    .unwrap_or(true);
-                if osd_en {
-                    osd::show(
-                        format!("Profile P{}", p + 1),
-                        "Switched onboard keyboard profile".to_string(),
-                        true,
-                    );
-                }
+                self.apply_gamepad_for_profile_autonomous(p, false);
+            } else {
+                self.notify_tray_update();
             }
         }
-        self.notify_tray_update();
+    }
+
+    pub fn handle_auto_profile_switch(&self, ev: AutoProfileSwitchEvent) {
+        let p = ev.profile & 3;
+        let (osd_en, profile_label) = match self.config.lock() {
+            Ok(mut g) => {
+                g.profile = p;
+                let custom_name = g
+                    .auto_profile
+                    .profile_names
+                    .get(p as usize)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let label = if custom_name.is_empty() {
+                    format!("Profile P{}", p + 1)
+                } else {
+                    format!("P{} · {custom_name}", p + 1)
+                };
+                let osd = g.osd_enabled && g.auto_profile.osd_enabled;
+                config::save_config(&g);
+                (osd, label)
+            }
+            Err(_) => (false, format!("Profile P{}", p + 1)),
+        };
+
+        if self.events.has_clients() {
+            if let Ok(val) = serde_json::to_value(&ev) {
+                self.events.broadcast("auto-profile-switch", &val);
+            }
+            self.notify_tray_update();
+        } else {
+            if !self.hid.is_open() {
+                let _ = self
+                    .hid
+                    .connect(Arc::clone(&self.events), Arc::clone(&self.gamepad), false);
+            }
+            if self.hid.set_profile(p).is_ok() {
+                self.apply_gamepad_for_profile_autonomous(p, true);
+                if osd_en {
+                    let sub = if let Some(ref rname) = ev.rule_name {
+                        format!("Auto · {rname}")
+                    } else if ev.is_fallback {
+                        "Auto · Restored profile".to_string()
+                    } else {
+                        format!("Auto · {}", ev.exe_name)
+                    };
+                    osd::show(profile_label, sub, true);
+                }
+            } else {
+                self.notify_tray_update();
+            }
+        }
     }
 
     pub fn update_snapshot(&self) -> UpdateSnapshot {
@@ -494,6 +644,7 @@ struct PrefsBody {
     preset_name: Option<String>,
     profile: Option<u8>,
     web_live_stream: Option<bool>,
+    gamepad_store: Option<GamepadStore>,
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Option<String>, Vec<u8>)> {
@@ -610,6 +761,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             let body = serde_json::json!({
                 "knob": state.knob.stats(),
                 "gamepadConfig": cfg.gamepad,
+                "gamepadStore": cfg.gamepad_store,
                 "gamepadPreview": state.gamepad.preview(),
                 "hotkey": cfg.hotkey,
                 "osdEnabled": cfg.osd_enabled,
@@ -781,7 +933,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                     match state.gamepad.configure(cfg.clone()) {
                         Ok(preview) => {
                             if let Ok(mut g) = state.config.lock() {
-                                g.gamepad = cfg;
+                                g.update_active_profile_from_config(&cfg);
                                 config::save_config(&g);
                             }
                             state.notify_tray_update();
@@ -882,6 +1034,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                     }
                     if let Some(v) = req.profile {
                         g.profile = v & 3;
+                        state.auto_profile.set_active_profile(v & 3, false);
+                    }
+                    if let Some(store) = req.gamepad_store {
+                        g.gamepad_store = Some(store);
+                        let (resolved_cfg, resolved_preset) =
+                            g.resolve_gamepad_for_profile(g.profile);
+                        g.gamepad = resolved_cfg;
+                        g.preset_name = resolved_preset;
                     }
                     config::save_config(&g);
                 }
@@ -916,6 +1076,79 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             let snap = state.update_snapshot();
             let out = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
             write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
+
+        ("GET", "/api/auto-profile/config") => {
+            let cfg = state
+                .config
+                .lock()
+                .map(|g| g.auto_profile.clone())
+                .unwrap_or_default();
+            let out = serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
+            write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
+
+        ("POST", "/api/auto-profile/config") => {
+            match serde_json::from_slice::<AutoProfileConfig>(&body) {
+                Ok(cfg) => {
+                    state.auto_profile.configure(cfg.clone());
+                    if let Ok(mut g) = state.config.lock() {
+                        g.auto_profile = cfg;
+                        config::save_config(&g);
+                    }
+                    let st = state.auto_profile.get_status();
+                    let out = serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string());
+                    write_json(&mut stream, "200 OK", orig_ref, &out);
+                }
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
+        ("GET", "/api/auto-profile/status") => {
+            let st = state.auto_profile.get_status();
+            let out = serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string());
+            write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
+
+        ("POST", "/api/auto-profile/sync-profile") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct SyncProfileBody {
+                profile: u8,
+                #[serde(default)]
+                is_manual: bool,
+            }
+            match serde_json::from_slice::<SyncProfileBody>(&body) {
+                Ok(req) => {
+                    state
+                        .auto_profile
+                        .set_active_profile(req.profile, req.is_manual);
+                    write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#);
+                }
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
+        ("GET", "/api/auto-profile/running-apps") => {
+            let apps = auto_profile::list_running_apps();
+            let out = serde_json::to_string(&apps).unwrap_or_else(|_| "[]".to_string());
+            write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
+
+        ("GET", "/api/auto-profile/installed-games") => {
+            let games = auto_profile::scan_installed_games();
+            let out = serde_json::to_string(&games).unwrap_or_else(|_| "[]".to_string());
+            write_json(&mut stream, "200 OK", orig_ref, &out);
+        }
+
+        ("POST", "/api/auto-profile/browse-exe") => {
+            match auto_profile::browse_exe_dialog(0) {
+                Ok(res) => {
+                    let out = serde_json::to_string(&res).unwrap_or_else(|_| "null".to_string());
+                    write_json(&mut stream, "200 OK", orig_ref, &out);
+                }
+                Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+            }
         }
 
         _ => write_error(&mut stream, "404 Not Found", orig_ref, "Unknown endpoint"),

@@ -142,6 +142,7 @@ export async function syncHelperPrefs(prefs: {
   presetName?: string;
   profile?: number;
   webLiveStream?: boolean;
+  gamepadStore?: GamepadStore;
 }): Promise<void> {
   if (!isHelperConnected()) return;
   try {
@@ -172,6 +173,7 @@ export interface TraySnapshot {
   gamepadEnabled: boolean;
   gamepadPresetLabel: string;
   updateAvailableVersion?: string | null;
+  profileNames?: [string, string, string, string];
 }
 
 export type AppUpdatePhase =
@@ -302,6 +304,31 @@ export interface GamepadConfig {
   circularClamp: boolean;
   stickSocdMode: StickSocdMode;
   bindings: GamepadBinding[];
+}
+
+export type GamepadSettingsConfig = Omit<GamepadConfig, 'enabled'>;
+
+export interface GamepadProfileSlot {
+  presetName: string;
+  enabled: boolean;
+  config: GamepadSettingsConfig;
+}
+
+export type GamepadSettingsScope = 'perProfile' | 'shared';
+
+export interface GamepadStore {
+  version: 2;
+  scope: GamepadSettingsScope;
+  shared: {
+    presetName: string;
+    config: GamepadSettingsConfig;
+  };
+  profiles: [
+    GamepadProfileSlot,
+    GamepadProfileSlot,
+    GamepadProfileSlot,
+    GamepadProfileSlot,
+  ];
 }
 
 export interface GamepadLivePreview {
@@ -867,6 +894,215 @@ export async function listenTrayKnobFilterToggle(
   if (isHelperConnected()) {
     return onHelperEvent<boolean>('tray-knob-filter-changed', (enabled) => {
       if (typeof enabled === 'boolean') cb(enabled);
+    });
+  }
+  return () => {};
+}
+
+// ============================================================================
+// Automatic Profile Switching per Game (Desktop & Gauss Helper)
+// ============================================================================
+
+export type AutoProfileMatchType = 'exeName' | 'fullPath' | 'folder';
+
+export type AutoProfileFallback =
+  | { mode: 'previous' }
+  | { mode: 'fixed'; profile: number }
+  | { mode: 'stay' };
+
+export interface AutoProfileRule {
+  id: string;
+  name: string;
+  matchType: AutoProfileMatchType;
+  pattern: string;
+  profile: number;
+  enabled: boolean;
+}
+
+export interface AutoProfileConfig {
+  enabled: boolean;
+  fallback: AutoProfileFallback;
+  debounceMs: number;
+  osdEnabled: boolean;
+  profileNames: [string, string, string, string];
+  rules: AutoProfileRule[];
+}
+
+export interface AutoProfileStatus {
+  enabled: boolean;
+  hookInstalled: boolean;
+  lastExe: string | null;
+  lastFullPath: string | null;
+  lastTitle: string | null;
+  matchedRuleId: string | null;
+  matchedRuleName: string | null;
+  activeProfile: number;
+  savedPreviousProfile: number | null;
+}
+
+export interface RunningAppInfo {
+  exeName: string;
+  fullPath: string;
+  windowTitle: string;
+}
+
+export interface InstalledGameInfo {
+  name: string;
+  launcher: string;
+  installDir: string;
+  primaryExe: string | null;
+}
+
+export interface AutoProfileSwitchEvent {
+  profile: number;
+  ruleId: string | null;
+  ruleName: string | null;
+  exeName: string;
+  isFallback: boolean;
+}
+
+export async function getHelperAutoProfileConfig(): Promise<AutoProfileConfig | null> {
+  if (!isTauriDesktop() && isHelperConnected()) {
+    try {
+      return await helperGet<AutoProfileConfig>('/api/auto-profile/config');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function setAutoProfileConfig(
+  config: AutoProfileConfig
+): Promise<AutoProfileStatus | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<AutoProfileStatus>('auto_profile_set_config', { config });
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperPost<AutoProfileStatus>('/api/auto-profile/config', config);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function getAutoProfileStatus(): Promise<AutoProfileStatus | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<AutoProfileStatus>('auto_profile_get_status');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<AutoProfileStatus>('/api/auto-profile/status');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function syncAutoProfileActiveProfile(
+  profile: number,
+  isManual: boolean
+): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('auto_profile_sync_active_profile', { profile, isManual });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/auto-profile/sync-profile', { profile, isManual });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function listRunningApps(): Promise<RunningAppInfo[]> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<RunningAppInfo[]>('auto_profile_list_running_apps');
+    } catch {
+      return [];
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<RunningAppInfo[]>('/api/auto-profile/running-apps');
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export async function scanInstalledGames(): Promise<InstalledGameInfo[]> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<InstalledGameInfo[]>('auto_profile_scan_installed_games');
+    } catch {
+      return [];
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      return await helperGet<InstalledGameInfo[]>('/api/auto-profile/installed-games');
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export async function browseExecutableDialog(): Promise<RunningAppInfo | null> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<RunningAppInfo | null>('auto_profile_browse_exe');
+  }
+  if (isHelperConnected()) {
+    return await helperPost<RunningAppInfo | null>('/api/auto-profile/browse-exe');
+  }
+  return null;
+}
+
+export async function listenAutoProfileSwitch(
+  cb: (ev: AutoProfileSwitchEvent) => void
+): Promise<() => void> {
+  if (isTauriDesktop()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      return await listen<AutoProfileSwitchEvent>('auto-profile-switch', (ev) => {
+        if (ev.payload && typeof ev.payload.profile === 'number') {
+          cb(ev.payload);
+        }
+      });
+    } catch {
+      return () => {};
+    }
+  }
+  if (isHelperConnected()) {
+    return onHelperEvent<AutoProfileSwitchEvent>('auto-profile-switch', (payload) => {
+      if (payload && typeof payload.profile === 'number') {
+        cb(payload);
+      }
     });
   }
   return () => {};

@@ -31,6 +31,7 @@ const DEFAULT_SNAP: TraySnapshot = {
   gamepadEnabled: false,
   gamepadPresetLabel: 'Analog Movement',
   updateAvailableVersion: null,
+  profileNames: ['', '', '', ''],
 };
 
 export const TrayMenu: React.FC = () => {
@@ -155,9 +156,15 @@ export const TrayMenu: React.FC = () => {
 
         {/* Onboard Profile Switcher */}
         <div className="py-2.5">
-          <div className="mb-1.5 flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
             <span>Onboard Profile</span>
-            {!snap.connected && <span className="normal-case text-zinc-600">Offline</span>}
+            {!snap.connected ? (
+              <span className="normal-case text-zinc-600">Offline</span>
+            ) : snap.profileNames?.[snap.profile]?.trim() ? (
+              <span className="truncate font-medium normal-case tracking-normal text-amber-300/90">
+                {snap.profileNames[snap.profile].trim()}
+              </span>
+            ) : null}
           </div>
           <div
             ref={profilePill.containerRef}
@@ -171,21 +178,26 @@ export const TrayMenu: React.FC = () => {
             />
             {[0, 1, 2, 3].map((p) => {
               const active = snap.connected && snap.profile === p;
+              const nick = snap.profileNames?.[p]?.trim();
               return (
-                <button
+                <Tooltip
                   key={p}
-                  type="button"
-                  data-sliding-active={active ? 'true' : undefined}
-                  disabled={!snap.connected}
-                  onClick={() => void traySelectProfile(p)}
-                  className={`relative z-10 rounded-lg py-1.5 font-mono text-[11px] font-bold transition-colors duration-150 active:scale-95 ${
-                    active
-                      ? 'text-zinc-950'
-                      : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
-                  }`}
+                  content={nick ? `P${p + 1} · ${nick}` : `Onboard Profile ${p + 1}`}
                 >
-                  P{p + 1}
-                </button>
+                  <button
+                    type="button"
+                    data-sliding-active={active ? 'true' : undefined}
+                    disabled={!snap.connected}
+                    onClick={() => void traySelectProfile(p)}
+                    className={`relative z-10 w-full rounded-lg py-1.5 font-mono text-[11px] font-bold transition-colors duration-150 active:scale-95 ${
+                      active
+                        ? 'text-zinc-950'
+                        : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
+                    }`}
+                  >
+                    P{p + 1}
+                  </button>
+                </Tooltip>
               );
             })}
           </div>

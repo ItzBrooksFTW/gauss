@@ -1,4 +1,5 @@
-use crate::gamepad::GamepadConfig;
+use crate::auto_profile::AutoProfileConfig;
+use crate::gamepad::{GamepadBinding, GamepadConfig, StickSocdMode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -41,11 +42,102 @@ impl Default for KnobConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GamepadSettingsConfig {
+    pub suppress_keys: bool,
+    pub deadzone_mm: f32,
+    pub max_travel_mm: f32,
+    pub button_threshold_mm: f32,
+    pub curve_gamma: f32,
+    pub circular_clamp: bool,
+    #[serde(default)]
+    pub stick_socd_mode: StickSocdMode,
+    pub bindings: Vec<GamepadBinding>,
+}
+
+impl GamepadSettingsConfig {
+    pub fn from_gamepad_config(cfg: &GamepadConfig) -> Self {
+        Self {
+            suppress_keys: cfg.suppress_keys,
+            deadzone_mm: cfg.deadzone_mm,
+            max_travel_mm: cfg.max_travel_mm,
+            button_threshold_mm: cfg.button_threshold_mm,
+            curve_gamma: cfg.curve_gamma,
+            circular_clamp: cfg.circular_clamp,
+            stick_socd_mode: cfg.stick_socd_mode,
+            bindings: cfg.bindings.clone(),
+        }
+    }
+
+    pub fn to_gamepad_config(&self, enabled: bool) -> GamepadConfig {
+        GamepadConfig {
+            enabled,
+            suppress_keys: self.suppress_keys,
+            deadzone_mm: self.deadzone_mm,
+            max_travel_mm: self.max_travel_mm,
+            button_threshold_mm: self.button_threshold_mm,
+            curve_gamma: self.curve_gamma,
+            circular_clamp: self.circular_clamp,
+            stick_socd_mode: self.stick_socd_mode,
+            bindings: self.bindings.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadSharedSlot {
+    #[serde(default = "default_preset_name")]
+    pub preset_name: String,
+    pub config: GamepadSettingsConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadProfileSlot {
+    #[serde(default = "default_preset_name")]
+    pub preset_name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    pub config: GamepadSettingsConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GamepadSettingsScope {
+    PerProfile,
+    Shared,
+}
+
+impl Default for GamepadSettingsScope {
+    fn default() -> Self {
+        Self::PerProfile
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadStore {
+    #[serde(default = "default_store_version")]
+    pub version: u8,
+    #[serde(default)]
+    pub scope: GamepadSettingsScope,
+    pub shared: GamepadSharedSlot,
+    pub profiles: [GamepadProfileSlot; 4],
+}
+
+fn default_store_version() -> u8 {
+    2
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PersistedConfig {
     #[serde(default)]
     pub knob: KnobConfig,
     #[serde(default)]
     pub gamepad: GamepadConfig,
+    #[serde(default)]
+    pub gamepad_store: Option<GamepadStore>,
     #[serde(default)]
     pub hotkey: Option<HotkeyConfig>,
     #[serde(default = "default_true")]
@@ -56,6 +148,78 @@ pub struct PersistedConfig {
     pub preset_name: String,
     #[serde(default)]
     pub profile: u8,
+    #[serde(default)]
+    pub auto_profile: AutoProfileConfig,
+}
+
+impl PersistedConfig {
+    pub fn resolve_gamepad_for_profile(&self, profile: u8) -> (GamepadConfig, String) {
+        let p = (profile & 3) as usize;
+        if let Some(ref store) = self.gamepad_store {
+            let slot = &store.profiles[p];
+            match store.scope {
+                GamepadSettingsScope::Shared => (
+                    store.shared.config.to_gamepad_config(slot.enabled),
+                    store.shared.preset_name.clone(),
+                ),
+                GamepadSettingsScope::PerProfile => (
+                    slot.config.to_gamepad_config(slot.enabled),
+                    slot.preset_name.clone(),
+                ),
+            }
+        } else {
+            (self.gamepad.clone(), self.preset_name.clone())
+        }
+    }
+
+    pub fn ensure_gamepad_store(&mut self) -> &mut GamepadStore {
+        if self.gamepad_store.is_none() {
+            let base = GamepadSettingsConfig::from_gamepad_config(&self.gamepad);
+            let preset = self.preset_name.clone();
+            let make_slot = || GamepadProfileSlot {
+                preset_name: preset.clone(),
+                enabled: false,
+                config: base.clone(),
+            };
+            let profiles = [make_slot(), make_slot(), make_slot(), make_slot()];
+            self.gamepad_store = Some(GamepadStore {
+                version: 2,
+                scope: GamepadSettingsScope::PerProfile,
+                shared: GamepadSharedSlot {
+                    preset_name: preset,
+                    config: base,
+                },
+                profiles,
+            });
+        }
+        self.gamepad_store.as_mut().unwrap()
+    }
+
+    pub fn set_profile_gamepad_enabled(&mut self, profile: u8, enabled: bool) {
+        let p = (profile & 3) as usize;
+        let store = self.ensure_gamepad_store();
+        store.profiles[p].enabled = enabled;
+        let (cfg, preset) = self.resolve_gamepad_for_profile(profile);
+        self.gamepad = cfg;
+        self.preset_name = preset;
+    }
+
+    pub fn update_active_profile_from_config(&mut self, cfg: &GamepadConfig) {
+        self.gamepad = cfg.clone();
+        let p = (self.profile & 3) as usize;
+        let settings = GamepadSettingsConfig::from_gamepad_config(cfg);
+        if let Some(ref mut store) = self.gamepad_store {
+            store.profiles[p].enabled = cfg.enabled;
+            match store.scope {
+                GamepadSettingsScope::Shared => {
+                    store.shared.config = settings;
+                }
+                GamepadSettingsScope::PerProfile => {
+                    store.profiles[p].config = settings;
+                }
+            }
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -71,11 +235,13 @@ impl Default for PersistedConfig {
         Self {
             knob: KnobConfig::default(),
             gamepad: GamepadConfig::default(),
+            gamepad_store: None,
             hotkey: None,
             osd_enabled: true,
             chime_enabled: true,
             preset_name: default_preset_name(),
             profile: 0,
+            auto_profile: AutoProfileConfig::default(),
         }
     }
 }

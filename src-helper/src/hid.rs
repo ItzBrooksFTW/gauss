@@ -64,6 +64,7 @@ pub struct HidManager {
     telemetry_thread: Mutex<Option<JoinHandle<()>>>,
     product_name: Mutex<String>,
     has_telemetry: AtomicBool,
+    on_hardware_profile: Mutex<Option<Arc<dyn Fn(u8) + Send + Sync>>>,
 }
 
 fn build_akko_packet(cmd: u8, args: &[u8]) -> [u8; 64] {
@@ -167,6 +168,12 @@ fn transact_one(
 }
 
 impl HidManager {
+    pub fn set_on_hardware_profile(&self, cb: Arc<dyn Fn(u8) + Send + Sync>) {
+        if let Ok(mut g) = self.on_hardware_profile.lock() {
+            *g = Some(cb);
+        }
+    }
+
     pub fn probe_connected() -> bool {
         let Ok(api) = HidApi::new() else {
             return false;
@@ -271,6 +278,11 @@ impl HidManager {
                 has_telemetry = true;
                 let stop_flag = Arc::new(AtomicBool::new(false));
                 let stop_clone = Arc::clone(&stop_flag);
+                let hw_profile_cb = self
+                    .on_hardware_profile
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
 
                 let handle = thread::spawn(move || {
                     let mut buf = [0u8; 65];
@@ -284,6 +296,12 @@ impl HidManager {
                                         let travel_units = u16::from_le_bytes([buf[2], buf[3]]);
                                         let key_idx = buf[4];
                                         gamepad.on_travel_sample(key_idx, travel_units);
+                                    } else if n >= 3 && buf[1] == 0x01 && !events.has_clients() {
+                                        let new_profile = buf[2] & 3;
+                                        if let Some(ref cb) = hw_profile_cb {
+                                            let cb = Arc::clone(cb);
+                                            thread::spawn(move || cb(new_profile));
+                                        }
                                     }
                                     // Forward telemetry & hardware notifications only when a web tab is attached
                                     if events.has_clients() {

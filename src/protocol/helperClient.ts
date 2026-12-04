@@ -234,6 +234,7 @@ const SSE_EVENTS = [
   'tray-switch-profile',
   'gamepad-hotkey-pressed',
   'helper-update-status',
+  'auto-profile-switch',
 ];
 
 function ensureEventSource() {

@@ -1,9 +1,13 @@
+mod auto_profile;
 mod gamepad;
 mod hid;
 mod knob_filter;
 mod updater;
 mod web_presence;
 
+use auto_profile::{
+    AutoProfileConfig, AutoProfileState, AutoProfileStatus, InstalledGameInfo, RunningAppInfo,
+};
 use gamepad::{GamepadConfig, GamepadLivePreview, GamepadState};
 use hid::HidState;
 use knob_filter::{KnobFilterState, KnobFilterStats};
@@ -29,6 +33,8 @@ pub struct TraySnapshot {
     pub gamepad_preset_label: String,
     #[serde(default)]
     pub update_available_version: Option<String>,
+    #[serde(default)]
+    pub profile_names: [String; 4],
 }
 
 impl Default for TraySnapshot {
@@ -44,6 +50,7 @@ impl Default for TraySnapshot {
             gamepad_enabled: false,
             gamepad_preset_label: "Xbox 360 Analog".to_string(),
             update_available_version: None,
+            profile_names: [String::new(), String::new(), String::new(), String::new()],
         }
     }
 }
@@ -509,8 +516,10 @@ fn update_tray_tooltip(app: AppHandle, tooltip: String) {
 fn sync_tray_state(
     app: AppHandle,
     tray_state: State<'_, TrayState>,
+    auto_profile_state: State<'_, AutoProfileState>,
     snapshot: TraySnapshot,
 ) {
+    auto_profile_state.set_active_profile(snapshot.profile, false);
     if let Ok(mut guard) = tray_state.snapshot.lock() {
         *guard = snapshot.clone();
     }
@@ -539,8 +548,14 @@ fn tray_hide_menu(app: AppHandle) {
 }
 
 #[tauri::command]
-fn tray_select_profile(app: AppHandle, tray_state: State<'_, TrayState>, profile: u8) {
+fn tray_select_profile(
+    app: AppHandle,
+    tray_state: State<'_, TrayState>,
+    auto_profile_state: State<'_, AutoProfileState>,
+    profile: u8,
+) {
     let clamped = profile.min(3);
+    auto_profile_state.set_active_profile(clamped, true);
     if let Ok(mut guard) = tray_state.snapshot.lock() {
         guard.profile = clamped;
         if let Some(tray_win) = app.get_webview_window("tray-menu") {
@@ -774,11 +789,69 @@ fn show_osd_toast(
 
 fn quit_app(app: &AppHandle) {
     hide_tray_popup(app);
+    app.state::<AutoProfileState>().stop_hook();
     app.state::<GamepadState>().stop();
     app.state::<KnobFilterState>().stop();
     app.state::<HidState>().close_all();
     let _ = app.remove_tray_by_id("gauss-tray");
     app.exit(0);
+}
+
+#[tauri::command]
+fn auto_profile_set_config(
+    auto_profile_state: State<'_, AutoProfileState>,
+    config: AutoProfileConfig,
+) -> AutoProfileStatus {
+    auto_profile_state.configure(config);
+    auto_profile_state.get_status()
+}
+
+#[tauri::command]
+fn auto_profile_get_status(
+    auto_profile_state: State<'_, AutoProfileState>,
+) -> AutoProfileStatus {
+    auto_profile_state.get_status()
+}
+
+#[tauri::command]
+fn auto_profile_sync_active_profile(
+    auto_profile_state: State<'_, AutoProfileState>,
+    profile: u8,
+    is_manual: bool,
+) {
+    auto_profile_state.set_active_profile(profile, is_manual);
+}
+
+#[tauri::command]
+async fn auto_profile_list_running_apps() -> Result<Vec<RunningAppInfo>, String> {
+    tauri::async_runtime::spawn_blocking(auto_profile::list_running_apps)
+        .await
+        .map_err(|e| format!("Failed to list running apps: {e}"))
+}
+
+#[tauri::command]
+async fn auto_profile_scan_installed_games() -> Result<Vec<InstalledGameInfo>, String> {
+    tauri::async_runtime::spawn_blocking(auto_profile::scan_installed_games)
+        .await
+        .map_err(|e| format!("Failed to scan installed games: {e}"))
+}
+
+#[tauri::command]
+async fn auto_profile_browse_exe(app: AppHandle) -> Result<Option<RunningAppInfo>, String> {
+    #[cfg(windows)]
+    let owner_hwnd = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as usize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner_hwnd = {
+        let _ = app;
+        0usize
+    };
+    tauri::async_runtime::spawn_blocking(move || auto_profile::browse_exe_dialog(owner_hwnd))
+        .await
+        .map_err(|e| format!("Executable picker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1188,11 +1261,18 @@ pub fn run() {
         .manage(TrayState::default())
         .manage(KnobFilterState::default())
         .manage(GamepadState::default())
+        .manage(AutoProfileState::default())
         .manage(OsdState::default())
         .manage(WebPresenceState::default())
         .manage(AppUpdaterState::default())
         .setup(move |app| {
             web_presence::start(app.handle().clone());
+            {
+                let emit_handle = app.handle().clone();
+                app.state::<AutoProfileState>().set_callback(move |ev| {
+                    let _ = emit_handle.emit("auto-profile-switch", ev);
+                });
+            }
             // Install WH_KEYBOARD_LL + focused hotkey subclass directly on Tauri's main Win32 UI thread
             #[cfg(windows)]
             let main_hwnd = app
@@ -1291,6 +1371,12 @@ pub fn run() {
             install_app_update,
             save_json_file_dialog,
             web_presence::get_web_app_active,
+            auto_profile_set_config,
+            auto_profile_get_status,
+            auto_profile_sync_active_profile,
+            auto_profile_list_running_apps,
+            auto_profile_scan_installed_games,
+            auto_profile_browse_exe,
         ])
         .on_window_event(|window, event| {
             if window.label() == "osd-toast" {

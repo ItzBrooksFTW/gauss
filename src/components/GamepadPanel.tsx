@@ -6,10 +6,12 @@ import {
   Car,
   CheckCircle2,
   Compass,
+  Copy,
   Download,
   ExternalLink,
   Gamepad2,
   Keyboard,
+  Layers,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -43,6 +45,8 @@ import {
   type GamepadConfig,
   type GamepadHotkey,
   type GamepadLivePreview,
+  type GamepadSettingsScope,
+  type GamepadStore,
   type GamepadTarget,
   type HelperPhase,
   type StickSocdMode,
@@ -178,6 +182,8 @@ const CURVE_OPTIONS = [
 interface GamepadPanelProps {
   config: GamepadConfig;
   presetName: string;
+  activeProfile: 0 | 1 | 2 | 3;
+  gamepadStore: GamepadStore;
   hotkey: GamepadHotkey | null;
   osdEnabled: boolean;
   chimeEnabled: boolean;
@@ -188,6 +194,9 @@ interface GamepadPanelProps {
   liveTravel: Record<number, number>;
   isSimulator: boolean;
   onChangeConfig: (next: GamepadConfig, presetLabel?: string) => void;
+  onChangeScope: (scope: GamepadSettingsScope) => void;
+  onSetProfileEnabled: (target: 0 | 1 | 2 | 3 | 'all' | 'none') => void;
+  onCopyToProfile: (target: 0 | 1 | 2 | 3 | 'all') => void;
   onChangeHotkey: (next: GamepadHotkey | null) => void;
   onChangeOsdEnabled: (next: boolean) => void;
   onChangeChimeEnabled: (next: boolean) => void;
@@ -315,6 +324,8 @@ const StickScope: React.FC<{
 export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   config,
   presetName,
+  activeProfile,
+  gamepadStore,
   hotkey,
   osdEnabled,
   chimeEnabled,
@@ -325,6 +336,9 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   liveTravel,
   isSimulator,
   onChangeConfig,
+  onChangeScope,
+  onSetProfileEnabled,
+  onCopyToProfile,
   onChangeHotkey,
   onChangeOsdEnabled,
   onChangeChimeEnabled,
@@ -332,6 +346,9 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   onNotify,
 }) => {
   const stickSocdPill = useSlidingIndicator(config.stickSocdMode);
+  const scopePill = useSlidingIndicator(gamepadStore.scope);
+  const allProfilesEnabled = gamepadStore.profiles.every((p) => p.enabled);
+  const noProfilesEnabled = gamepadStore.profiles.every((p) => !p.enabled);
   const isDesktop = isTauriDesktop();
   const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
@@ -700,7 +717,8 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                 Analog Gamepad Mode
               </h2>
               <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
-                Xbox 360 (XInput) · {presetName}
+                {gamepadStore.scope === 'shared' ? 'Shared' : `P${activeProfile + 1}`} · Xbox 360
+                (XInput) · {presetName}
               </span>
               {config.enabled && effectivePreview.active && (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
@@ -911,6 +929,158 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
           {preview.error}
         </div>
       )}
+
+      {/* Profile State & Settings Scope Bar */}
+      <div className="grid grid-cols-1 gap-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-4 lg:grid-cols-2">
+        {/* Left: Saved ON/OFF State per Profile */}
+        <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+              <span className="text-xs font-semibold text-zinc-100">Active on Profiles</span>
+            </div>
+            <div className="flex items-center gap-1">
+              {([0, 1, 2, 3] as const).map((idx) => {
+                const isOn = gamepadStore.profiles[idx].enabled;
+                const isCurrent = activeProfile === idx;
+                return (
+                  <Tooltip
+                    key={idx}
+                    content={`Profile P${idx + 1}${isCurrent ? ' (Active)' : ''}: Gamepad Mode ${isOn ? 'ON' : 'OFF'} — click to toggle`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSetProfileEnabled(idx)}
+                      className={`relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition active:scale-95 ${
+                        isOn
+                          ? 'border-teal-400/60 bg-teal-400/15 text-teal-200 hover:bg-teal-400/25'
+                          : 'border-zinc-800 bg-zinc-900/80 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
+                      } ${isCurrent ? 'ring-1 ring-amber-400/60 ring-offset-1 ring-offset-[#090b10]' : ''}`}
+                    >
+                      {isCurrent && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                      )}
+                      P{idx + 1}
+                    </button>
+                  </Tooltip>
+                );
+              })}
+              <span className="mx-0.5 h-4 w-px bg-zinc-800" />
+              <Tooltip content="Save Gamepad Mode ON for all 4 profiles">
+                <button
+                  type="button"
+                  onClick={() => onSetProfileEnabled('all')}
+                  className={`rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition active:scale-95 ${
+                    allProfilesEnabled
+                      ? 'border-teal-400/50 bg-teal-400/15 text-teal-200'
+                      : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  }`}
+                >
+                  All
+                </button>
+              </Tooltip>
+              <Tooltip content="Save Gamepad Mode OFF for all 4 profiles">
+                <button
+                  type="button"
+                  onClick={() => onSetProfileEnabled('none')}
+                  className={`rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition active:scale-95 ${
+                    noProfilesEnabled
+                      ? 'border-zinc-700 bg-zinc-800 text-zinc-200'
+                      : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  }`}
+                >
+                  None
+                </button>
+              </Tooltip>
+            </div>
+          </div>
+          <p className="text-[10.5px] leading-snug text-zinc-400">
+            Remembers your last ON/OFF choice for each profile — switching via app, tray, or
+            keyboard profile keys automatically restores it.
+          </p>
+        </div>
+
+        {/* Right: Settings Scope (Per-Profile vs Shared) & Copy */}
+        <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sliders className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="text-xs font-semibold text-zinc-100">Settings per Profile</span>
+            </div>
+            <div
+              ref={scopePill.containerRef}
+              className="relative inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-[#090b10] p-0.5"
+            >
+              <SlidingPill
+                rect={scopePill.rect}
+                className={
+                  gamepadStore.scope === 'perProfile'
+                    ? 'rounded-md bg-amber-400 shadow-sm'
+                    : 'rounded-md bg-teal-400 shadow-sm'
+                }
+              />
+              {(
+                [
+                  { id: 'perProfile', label: 'Per-Profile' },
+                  { id: 'shared', label: 'Shared (All)' },
+                ] as const
+              ).map((opt) => {
+                const active = gamepadStore.scope === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-sliding-active={active ? 'true' : undefined}
+                    onClick={() => onChangeScope(opt.id)}
+                    className={`relative z-10 rounded-md px-2.5 py-1 text-[10.5px] font-bold transition-colors active:scale-95 ${
+                      active ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {gamepadStore.scope === 'perProfile' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] text-zinc-400">
+                Editing <span className="font-mono font-semibold text-amber-300">P{activeProfile + 1}</span>{' '}
+                bindings &amp; curve independently.
+              </span>
+              <div className="flex items-center gap-1">
+                <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500">
+                  <Copy className="h-3 w-3" /> Copy to:
+                </span>
+                {([0, 1, 2, 3] as const)
+                  .filter((idx) => idx !== activeProfile)
+                  .map((idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => onCopyToProfile(idx)}
+                      className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-200 active:scale-95"
+                    >
+                      P{idx + 1}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  onClick={() => onCopyToProfile('all')}
+                  className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-200 active:scale-95"
+                >
+                  All
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[10.5px] leading-snug text-zinc-400">
+              All 4 profiles share the same bindings, curve, deadzone, and SOCD settings.
+            </p>
+          )}
+        </div>
+      </div>
 
       <div
         className={`grid grid-cols-1 gap-4 xl:grid-cols-12 ${
@@ -1498,11 +1668,16 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                     id="gamepad-reset-confirm-title"
                     className="text-sm font-semibold text-zinc-100"
                   >
-                    Reset Gamepad Settings to Default?
+                    Reset {gamepadStore.scope === 'shared' ? 'Shared' : `Profile P${activeProfile + 1}`}{' '}
+                    Gamepad Settings?
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-                    This will replace your current gamepad bindings and tuning values with the
-                    default <span className="font-semibold text-zinc-200">Analog Movement</span>{' '}
+                    This will replace{' '}
+                    {gamepadStore.scope === 'shared'
+                      ? 'your shared gamepad'
+                      : `Profile P${activeProfile + 1}'s`}{' '}
+                    bindings and tuning values with the default{' '}
+                    <span className="font-semibold text-zinc-200">Analog Movement</span>{' '}
                     configuration.
                   </p>
                 </div>
