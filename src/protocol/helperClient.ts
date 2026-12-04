@@ -64,7 +64,7 @@ async function getLocalNetworkAccessState(): Promise<LnaPermissionState> {
     return 'unknown';
   }
   lnaProbePromise = navigator.permissions
-    .query({ name: 'local-network-access' as PermissionName })
+    .query({ name: 'loopback-network' as PermissionName })
     .then((status) => {
       lnaPermissionStatus = status;
       lnaPermissionState = status.state as LnaPermissionState;
@@ -349,8 +349,13 @@ export function tryLaunchHelper(): Promise<boolean> {
 
     setPhase('launching');
     triggerHelperUri();
-    while (seq === launchSeq && !helperConnected && !desktopDetected) {
-      await waitForNextPoll(500);
+    const deadline = Date.now() + 12_000;
+    const pollDelaysMs = [750, 1000, 1250, 1500, 2000];
+    let attempt = 0;
+    while (seq === launchSeq && !helperConnected && !desktopDetected && Date.now() < deadline) {
+      const waitMs = pollDelaysMs[Math.min(attempt, pollDelaysMs.length - 1)];
+      attempt++;
+      await waitForNextPoll(waitMs);
       if (seq !== launchSeq || desktopDetected) break;
       if (document.visibilityState === 'hidden') continue;
       if (await probeHelper(450)) {
