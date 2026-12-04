@@ -44,7 +44,24 @@ struct HidInputReportPayload {
     data: Vec<u8>,
 }
 
+fn build_akko_packet(cmd: u8, args: &[u8]) -> [u8; 64] {
+    let mut buf = [0u8; 64];
+    buf[0] = cmd;
+    let n = args.len().min(6);
+    buf[1..1 + n].copy_from_slice(&args[..n]);
+    let sum: u32 = buf[0..7].iter().map(|&b| b as u32).sum();
+    buf[7] = (255u32.wrapping_sub(sum & 0xff)) as u8;
+    buf
+}
+
 impl HidState {
+    pub fn is_open(&self) -> bool {
+        self.config_dev
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
     pub fn close_all(&self) {
         if let Ok(mut stop_guard) = self.telemetry_stop.lock() {
             if let Some(flag) = stop_guard.take() {
@@ -59,6 +76,146 @@ impl HidState {
         if let Ok(mut dev_guard) = self.config_dev.lock() {
             dev_guard.take();
         }
+    }
+
+    pub fn connect_internal(&self, app: &AppHandle) -> Result<HidConnectResult, String> {
+        self.close_all();
+
+        let api = HidApi::new().map_err(|e| format!("Failed to initialize HID API: {e}"))?;
+
+        let mut config_path = None;
+        let mut telemetry_path = None;
+        let mut product_name = String::new();
+
+        for info in api.device_list() {
+            if info.vendor_id() != AKKO_VID || info.product_id() != AKKO_PID {
+                continue;
+            }
+            if info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == CONFIG_USAGE {
+                config_path = Some(info.path().to_owned());
+                if let Some(p) = info.product_string() {
+                    if !p.trim().is_empty() {
+                        product_name = p.trim().to_string();
+                    }
+                }
+            } else if info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == TELEMETRY_USAGE {
+                telemetry_path = Some(info.path().to_owned());
+            }
+        }
+
+        let cfg_path = config_path.ok_or_else(|| {
+            "Could not find Akko MOD007S V3 HE (VID 3151 / PID 5029). Make sure the keyboard is plugged in and the official Akko Cloud Driver is closed.".to_string()
+        })?;
+
+        let cfg_dev = api.open_path(&cfg_path).map_err(|e| {
+            format!("Could not open keyboard config interface ({e}). Close the Akko Cloud Driver and try again.")
+        })?;
+
+        {
+            let mut guard = self
+                .config_dev
+                .lock()
+                .map_err(|_| "HID lock poisoned".to_string())?;
+            *guard = Some(cfg_dev);
+        }
+
+        let mut has_telemetry = false;
+        if let Some(tel_path) = telemetry_path {
+            if let Ok(tel_dev) = api.open_path(&tel_path) {
+                has_telemetry = true;
+                let stop_flag = Arc::new(AtomicBool::new(false));
+                let stop_clone = Arc::clone(&stop_flag);
+                let app_clone = app.clone();
+
+                let handle = thread::spawn(move || {
+                    let mut buf = [0u8; 65];
+                    while !stop_clone.load(Ordering::Relaxed) {
+                        match tel_dev.read_timeout(&mut buf, 12) {
+                            Ok(n) if n >= 2 => {
+                                let report_id = buf[0];
+                                if report_id == TELEMETRY_REPORT_ID {
+                                    let is_travel = n >= 5 && buf[1] == 0x1b;
+                                    if is_travel {
+                                        let travel_units = u16::from_le_bytes([buf[2], buf[3]]);
+                                        let key_idx = buf[4];
+                                        app_clone
+                                            .state::<crate::gamepad::GamepadState>()
+                                            .on_travel_sample(key_idx, travel_units);
+                                    }
+                                    // Only emit to frontend when main WebView exists and is visible (never wake/queue into destroyed/suspended WebView)
+                                    let main_active = app_clone
+                                        .get_webview_window("main")
+                                        .and_then(|w| w.is_visible().ok())
+                                        .unwrap_or(false);
+                                    if main_active {
+                                        let payload = HidInputReportPayload {
+                                            report_id,
+                                            data: buf[1..n].to_vec(),
+                                        };
+                                        let _ = app_clone.emit("hid-input-report", payload);
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => {
+                                thread::sleep(std::time::Duration::from_millis(60));
+                            }
+                        }
+                    }
+                });
+
+                if let Ok(mut g) = self.telemetry_stop.lock() {
+                    *g = Some(stop_flag);
+                }
+                if let Ok(mut g) = self.telemetry_thread.lock() {
+                    *g = Some(handle);
+                }
+            }
+        }
+
+        Ok(HidConnectResult {
+            product_name,
+            has_telemetry,
+        })
+    }
+
+    pub fn ensure_connected_background(&self, app: &AppHandle) -> Result<(), String> {
+        if self.is_open() {
+            return Ok(());
+        }
+        self.connect_internal(app).map(|_| ())
+    }
+
+    pub fn set_profile(&self, profile: u8) -> Result<(), String> {
+        let pkt = build_akko_packet(0x04, &[profile & 3]);
+        {
+            let guard = self
+                .config_dev
+                .lock()
+                .map_err(|_| "HID lock poisoned".to_string())?;
+            let dev = guard
+                .as_ref()
+                .ok_or_else(|| "Keyboard not connected".to_string())?;
+            send_feature_pkt(dev, 0, &pkt)?;
+        }
+        thread::sleep(Duration::from_millis(70));
+        Ok(())
+    }
+
+    pub fn set_travel_stream(&self, enabled: bool) -> Result<(), String> {
+        let pkt = build_akko_packet(0x1b, &[if enabled { 1 } else { 0 }]);
+        {
+            let guard = self
+                .config_dev
+                .lock()
+                .map_err(|_| "HID lock poisoned".to_string())?;
+            let dev = guard
+                .as_ref()
+                .ok_or_else(|| "Keyboard not connected".to_string())?;
+            send_feature_pkt(dev, 0, &pkt)?;
+        }
+        thread::sleep(Duration::from_millis(6));
+        Ok(())
     }
 }
 
@@ -80,106 +237,7 @@ pub fn hid_connect(
     app: AppHandle,
     state: State<'_, HidState>,
 ) -> Result<HidConnectResult, String> {
-    state.close_all();
-
-    let api = HidApi::new().map_err(|e| format!("Failed to initialize HID API: {e}"))?;
-
-    let mut config_path = None;
-    let mut telemetry_path = None;
-    let mut product_name = String::new();
-
-    for info in api.device_list() {
-        if info.vendor_id() != AKKO_VID || info.product_id() != AKKO_PID {
-            continue;
-        }
-        if info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == CONFIG_USAGE {
-            config_path = Some(info.path().to_owned());
-            if let Some(p) = info.product_string() {
-                if !p.trim().is_empty() {
-                    product_name = p.trim().to_string();
-                }
-            }
-        } else if info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == TELEMETRY_USAGE {
-            telemetry_path = Some(info.path().to_owned());
-        }
-    }
-
-    let cfg_path = config_path.ok_or_else(|| {
-        "Could not find Akko MOD007S V3 HE (VID 3151 / PID 5029). Make sure the keyboard is plugged in and the official Akko Cloud Driver is closed.".to_string()
-    })?;
-
-    let cfg_dev = api.open_path(&cfg_path).map_err(|e| {
-        format!("Could not open keyboard config interface ({e}). Close the Akko Cloud Driver and try again.")
-    })?;
-
-    {
-        let mut guard = state
-            .config_dev
-            .lock()
-            .map_err(|_| "HID lock poisoned".to_string())?;
-        *guard = Some(cfg_dev);
-    }
-
-    let mut has_telemetry = false;
-    if let Some(tel_path) = telemetry_path {
-        if let Ok(tel_dev) = api.open_path(&tel_path) {
-            has_telemetry = true;
-            let stop_flag = Arc::new(AtomicBool::new(false));
-            let stop_clone = Arc::clone(&stop_flag);
-            let app_clone = app.clone();
-
-            let handle = thread::spawn(move || {
-                let mut buf = [0u8; 65];
-                while !stop_clone.load(Ordering::Relaxed) {
-                    match tel_dev.read_timeout(&mut buf, 12) {
-                        Ok(n) if n >= 2 => {
-                            let report_id = buf[0];
-                            if report_id == TELEMETRY_REPORT_ID {
-                                let is_travel = n >= 5 && buf[1] == 0x1b;
-                                if is_travel {
-                                    let travel_units = u16::from_le_bytes([buf[2], buf[3]]);
-                                    let key_idx = buf[4];
-                                    app_clone
-                                        .state::<crate::gamepad::GamepadState>()
-                                        .on_travel_sample(key_idx, travel_units);
-                                }
-                                // Always emit hardware notifications; emit travel packets when UI window is visible
-                                let should_emit = !is_travel
-                                    || app_clone
-                                        .get_webview_window("main")
-                                        .and_then(|w| w.is_visible().ok())
-                                        .unwrap_or(false);
-                                if should_emit {
-                                    let payload = HidInputReportPayload {
-                                        report_id,
-                                        data: buf[1..n].to_vec(),
-                                    };
-                                    let _ = app_clone.emit("hid-input-report", payload);
-                                }
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            // Device likely disconnected or busy; back off briefly
-                            thread::sleep(std::time::Duration::from_millis(60));
-                        }
-                    }
-                }
-            });
-
-            if let Ok(mut g) = state.telemetry_stop.lock() {
-                *g = Some(stop_flag);
-            }
-            if let Ok(mut g) = state.telemetry_thread.lock() {
-                *g = Some(handle);
-            }
-        }
-    }
-
-    Ok(HidConnectResult {
-        product_name,
-        has_telemetry,
-    })
+    state.connect_internal(&app)
 }
 
 #[tauri::command]

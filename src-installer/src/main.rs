@@ -4,7 +4,7 @@ mod install;
 
 use install::{
     compare_semver, install_dir, installed_version, is_already_installed, run_install,
-    run_uninstall, InstallOptions, APP_VERSION, ICON_BYTES,
+    run_uninstall, saved_tray_low_memory, InstallOptions, APP_VERSION, ICON_BYTES,
 };
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering}
 use std::sync::Mutex;
 
 const W: f32 = 520.0;
-const H: f32 = 486.0;
+const H: f32 = 544.0;
 
 const ID_CLOSE: i32 = 1;
 const ID_CARD_DESKTOP: i32 = 10;
@@ -21,6 +21,8 @@ const ID_OPT_STARTMENU: i32 = 20;
 const ID_OPT_DESKTOP: i32 = 21;
 const ID_OPT_AUTOSTART: i32 = 22;
 const ID_OPT_LAUNCH: i32 = 23;
+const ID_TRAY_LOW_MEM: i32 = 24;
+const ID_TRAY_FAST_OPEN: i32 = 25;
 const ID_INSTALL: i32 = 30;
 const ID_UNINSTALL: i32 = 31;
 const ID_CONFIRM_UNINSTALL: i32 = 32;
@@ -384,6 +386,14 @@ fn opt_rect(idx: usize) -> R {
     let cw = (W - 48.0 - 12.0) / 2.0;
     R::new(24.0 + col * (cw + 12.0), 300.0 + row * 34.0, cw, 28.0)
 }
+fn tray_low_mem_rect() -> R {
+    let bw = (W - 48.0 - 12.0) / 2.0;
+    R::new(28.0, 388.0, bw, 28.0)
+}
+fn tray_fast_open_rect() -> R {
+    let bw = (W - 48.0 - 12.0) / 2.0;
+    R::new(28.0 + bw + 4.0, 388.0, bw, 28.0)
+}
 fn primary_btn_rect() -> R {
     R::new(W - 24.0 - 172.0, H - 62.0, 172.0, 40.0)
 }
@@ -684,6 +694,14 @@ fn hit_test(lx: f32, ly: f32) -> i32 {
                     return ID_OPT_STARTMENU + i as i32;
                 }
             }
+            if st.opts.install_desktop {
+                if tray_low_mem_rect().contains(lx, ly) {
+                    return ID_TRAY_LOW_MEM;
+                }
+                if tray_fast_open_rect().contains(lx, ly) {
+                    return ID_TRAY_FAST_OPEN;
+                }
+            }
             if primary_btn_rect().contains(lx, ly) {
                 return ID_INSTALL;
             }
@@ -839,6 +857,22 @@ unsafe fn handle_click(hwnd: *mut c_void, id: i32) {
             if let Ok(mut g) = STATE.lock() {
                 if let Some(st) = g.as_mut() {
                     st.opts.launch_after = !st.opts.launch_after;
+                }
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        ID_TRAY_LOW_MEM => {
+            if let Ok(mut g) = STATE.lock() {
+                if let Some(st) = g.as_mut() {
+                    st.opts.tray_low_memory = true;
+                }
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        ID_TRAY_FAST_OPEN => {
+            if let Ok(mut g) = STATE.lock() {
+                if let Some(st) = g.as_mut() {
+                    st.opts.tray_low_memory = false;
                 }
             }
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -1072,8 +1106,33 @@ unsafe fn paint(hwnd: *mut c_void) {
                     }
                 }
 
+                // Desktop Tray Memory Mode selector (active when Desktop App is selected)
+                let seg_bg = R::new(24.0, 384.0, W - 48.0, 36.0);
+                p.fill_round(seg_bg, 9.0, 0xFF09_0B11);
+                p.stroke_round(
+                    seg_bg,
+                    9.0,
+                    if opts.install_desktop { 0xFF23_2834 } else { 0xFF18_1C25 },
+                    1.0,
+                );
+                let low_r = tray_low_mem_rect();
+                let fast_r = tray_fast_open_rect();
+                if opts.install_desktop {
+                    if opts.tray_low_memory {
+                        p.fill_round(low_r, 7.0, 0xFFF5_9E0B);
+                        if hover == ID_TRAY_FAST_OPEN {
+                            p.fill_round(fast_r, 7.0, 0xFF14_1924);
+                        }
+                    } else {
+                        if hover == ID_TRAY_LOW_MEM {
+                            p.fill_round(low_r, 7.0, 0xFF14_1924);
+                        }
+                        p.fill_round(fast_r, 7.0, 0xFFF5_9E0B);
+                    }
+                }
+
                 // Install path bar
-                let path_r = R::new(24.0, 372.0, W - 48.0, 28.0);
+                let path_r = R::new(24.0, 430.0, W - 48.0, 28.0);
                 p.fill_round(path_r, 8.0, 0xFF09_0B11);
                 p.stroke_round(path_r, 8.0, 0xFF1C_212B, 1.0);
 
@@ -1271,10 +1330,57 @@ unsafe fn paint(hwnd: *mut c_void) {
                 draw_text(mem, f_sub, cref(228, 228, 231), lbl, R::new(r.x + 32.0, r.y, r.w - 36.0, r.h), s, DT_LEFT);
             }
 
+            // Desktop Tray Memory Mode selector labels
+            draw_text(
+                mem,
+                f_label,
+                if opts.install_desktop { cref(113, 113, 122) } else { cref(72, 75, 84) },
+                "DESKTOP TRAY MEMORY",
+                R::new(26.0, 364.0, 180.0, 18.0),
+                s,
+                DT_LEFT,
+            );
+            let mode_hint = if !opts.install_desktop {
+                "Helper only (<5 MB)"
+            } else if opts.tray_low_memory {
+                "Unloads UI in tray (~400 ms reopen)"
+            } else {
+                "Keeps UI warm in tray (<50 ms reopen)"
+            };
+            draw_text(
+                mem,
+                f_sub,
+                if opts.install_desktop { cref(148, 152, 164) } else { cref(72, 75, 84) },
+                mode_hint,
+                R::new(206.0, 364.0, W - 232.0, 18.0),
+                s,
+                DT_RIGHT,
+            );
+            let low_tc = if !opts.install_desktop {
+                cref(82, 82, 91)
+            } else if opts.tray_low_memory {
+                cref(11, 14, 21)
+            } else if hover == ID_TRAY_LOW_MEM {
+                cref(244, 244, 245)
+            } else {
+                cref(161, 161, 170)
+            };
+            let fast_tc = if !opts.install_desktop {
+                cref(82, 82, 91)
+            } else if !opts.tray_low_memory {
+                cref(11, 14, 21)
+            } else if hover == ID_TRAY_FAST_OPEN {
+                cref(244, 244, 245)
+            } else {
+                cref(161, 161, 170)
+            };
+            draw_text(mem, f_body, low_tc, "Low Memory (~5 MB)", tray_low_mem_rect(), s, DT_CENTER);
+            draw_text(mem, f_body, fast_tc, "Instant Reopen (~80 MB)", tray_fast_open_rect(), s, DT_CENTER);
+
             // Install path display
             let dir_str = install_dir().to_string_lossy().to_string();
-            draw_text(mem, f_mono, cref(148, 152, 164), &dir_str, R::new(34.0, 372.0, W - 166.0, 28.0), s, DT_LEFT);
-            draw_text(mem, f_pill, cref(52, 211, 153), "No admin needed", R::new(W - 134.0, 372.0, 102.0, 28.0), s, DT_RIGHT);
+            draw_text(mem, f_mono, cref(148, 152, 164), &dir_str, R::new(34.0, 430.0, W - 166.0, 28.0), s, DT_LEFT);
+            draw_text(mem, f_pill, cref(52, 211, 153), "No admin needed", R::new(W - 134.0, 430.0, 102.0, 28.0), s, DT_RIGHT);
 
             if already_installed {
                 draw_btn_label(
@@ -1522,6 +1628,7 @@ fn main() {
         };
 
         let mut opts = InstallOptions::default();
+        opts.tray_low_memory = saved_tray_low_memory();
         if helper_only {
             opts.install_desktop = false;
             opts.install_helper = true;

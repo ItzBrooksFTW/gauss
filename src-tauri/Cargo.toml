@@ -22,6 +22,8 @@ hidapi = "2"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 vigem-client = "0.1"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [features]
 default = ["custom-protocol"]

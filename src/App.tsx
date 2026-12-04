@@ -125,6 +125,7 @@ import {
   isTauriDesktop,
   listenAutoProfileSwitch,
   listenDesktopUpdateProgress,
+  listenDesktopWindowResumed,
   listenGamepadHotkeyPressed,
   listenHelperUpdateStatus,
   listenTrayGamepadToggle,
@@ -3436,6 +3437,43 @@ function GaussApp() {
       unlisten?.();
     };
   }, [isDesktop, handleChangeGamepadConfig]);
+
+  // Sync UI state if background actions (profile switch, knob toggle, gamepad toggle) ran while Desktop window was suspended in tray
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlisten: (() => void) | null = null;
+    void listenDesktopWindowResumed((snap) => {
+      setKnobFilterEnabledState(snap.knobFilterEnabled);
+      try {
+        localStorage.setItem('gauss-knob-filter-enabled', String(snap.knobFilterEnabled));
+      } catch {
+        // ignore
+      }
+      const p = (snap.profile & 3) as 0 | 1 | 2 | 3;
+      const cur = gamepadStoreRef.current;
+      if (cur.profiles[p].enabled !== snap.gamepadEnabled) {
+        gamepadLiveEnabledRef.current = snap.gamepadEnabled;
+        const nextProfiles = [...cur.profiles] as GamepadStore['profiles'];
+        nextProfiles[p] = { ...nextProfiles[p], enabled: snap.gamepadEnabled };
+        const nextStore: GamepadStore = { ...cur, profiles: nextProfiles };
+        gamepadStoreRef.current = nextStore;
+        setGamepadStoreState(nextStore);
+        saveGamepadStore(nextStore);
+      }
+      if (
+        transportRef.current?.isConnected &&
+        !transportRef.current.isSimulator &&
+        snap.profile !== activeProfileRef.current
+      ) {
+        void handleSwitchProfile(snap.profile);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [isDesktop, handleSwitchProfile]);
 
   const handleChangeGamepadHotkey = useCallback(
     (next: GamepadHotkey | null) => {

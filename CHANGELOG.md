@@ -5,6 +5,10 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 ## [Unreleased]
 
 ### Added
+- **Desktop Tray Memory Mode (Low Memory vs. Instant Reopen)** & **Native Win32/GDI+ Tray Popup and OSD** (cuts Gauss Desktop idle RAM from ~250 MB down to **~5–10 MB** in Low Memory mode or **~60–100 MB** in Instant Reopen mode):
+  - Replaced the `tray-menu` and `osd-toast` WebView2 windows with pure Win32/GDI+ native rendering matching the dark studio Gauss design (eliminating 2 always-alive Chromium WebViews permanently)
+  - Made Gauss Desktop's Rust backend autonomous in the tray (`%APPDATA%\Gauss\desktop-runtime.json`), so Knob 2:1 Filter, Analog Gamepad Mode + global hotkey, tray profile switching, and Automatic Profile Switching continue working with zero WebView2 processes
+  - Added **Tray Memory Mode** selector in **App Settings → Desktop** and **Gauss Setup (`Gauss-Setup.exe`)**: choose **Low Memory (~5 MB)** (destroys the main WebView2 in tray and skips creating it on `--minimized` startup) or **Instant Reopen (~80 MB)** (hides and suspends WebView2 with `MemoryUsageTargetLevel(LOW)` + `TrySuspend()` for <50 ms reopen)
 - **Profile Indicator LED** (in **Lighting** tab, synced across Web, Gauss Desktop, and standalone Gauss Helper background switching):
   - **Active Profile Key vs. Specific Key:** Automatically lights up the active profile-switching key (auto-detected from keymaps with `F9–F12` fallback) or a single user-picked key on the keyboard that changes color per profile (`P1–P4`)
   - **3 Color Sources:** Pulls predefined accent or **custom hex colors** directly from linked saved profiles in the Local Profile Library, lets you pick custom per-profile colors (`P1–P4`), or highlights the active profile key in a single static color

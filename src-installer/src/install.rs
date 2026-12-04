@@ -21,6 +21,7 @@ pub struct InstallOptions {
     pub desktop_shortcut: bool,
     pub start_with_windows: bool,
     pub launch_after: bool,
+    pub tray_low_memory: bool,
 }
 
 impl Default for InstallOptions {
@@ -32,8 +33,59 @@ impl Default for InstallOptions {
             desktop_shortcut: false,
             start_with_windows: true,
             launch_after: true,
+            tray_low_memory: true,
         }
     }
+}
+
+pub fn desktop_runtime_config_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("desktop-runtime.json")
+}
+
+/// Reads the currently saved Desktop tray memory preference, defaulting to Low Memory (`true`).
+pub fn saved_tray_low_memory() -> bool {
+    if let Ok(text) = fs::read_to_string(desktop_runtime_config_path()) {
+        if text.contains("\"instant-reopen\"") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Persists the chosen Desktop tray memory mode into `%APPDATA%\Gauss\desktop-runtime.json`
+/// without clobbering any existing user settings on upgrade.
+fn write_tray_memory_preference(low_memory: bool) {
+    let path = desktop_runtime_config_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let val = if low_memory {
+        "low-memory"
+    } else {
+        "instant-reopen"
+    };
+    let next_json = match fs::read_to_string(&path) {
+        Ok(existing) if existing.trim().starts_with('{') => {
+            if existing.contains("\"trayMemoryMode\"") {
+                existing
+                    .replace("\"low-memory\"", &format!("\"{val}\""))
+                    .replace("\"instant-reopen\"", &format!("\"{val}\""))
+            } else if let Some(brace) = existing.find('{') {
+                let mut out = String::with_capacity(existing.len() + 48);
+                out.push_str(&existing[..=brace]);
+                out.push_str(&format!("\n  \"trayMemoryMode\": \"{val}\","));
+                out.push_str(&existing[brace + 1..]);
+                out
+            } else {
+                format!("{{\n  \"trayMemoryMode\": \"{val}\"\n}}\n")
+            }
+        }
+        _ => format!("{{\n  \"trayMemoryMode\": \"{val}\"\n}}\n"),
+    };
+    let _ = fs::write(&path, next_json.as_bytes());
 }
 
 pub fn install_dir() -> PathBuf {
@@ -462,6 +514,7 @@ pub fn run_install<F: Fn(u32, &str)>(opts: &InstallOptions, on_progress: F) -> R
         total_bytes += raw.len();
         fs::write(dir.join("gauss.exe"), &raw)
             .map_err(|e| format!("Failed to write gauss.exe (is it still open?): {e}"))?;
+        write_tray_memory_preference(opts.tray_low_memory);
     }
 
     if opts.install_helper {

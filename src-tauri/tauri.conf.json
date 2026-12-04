@@ -10,51 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Gauss",
-        "width": 1380,
-        "height": 840,
-        "minWidth": 1024,
-        "minHeight": 640,
-        "center": true,
-        "decorations": false,
-        "backgroundColor": "#07090d",
-        "additionalBrowserArgs": "--disable-features=HardwareMediaKeyHandling"
-      },
-      {
-        "label": "tray-menu",
-        "title": "Gauss Tray",
-        "url": "index.html?view=tray",
-        "width": 286,
-        "height": 356,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "additionalBrowserArgs": "--disable-features=HardwareMediaKeyHandling"
-      },
-      {
-        "label": "osd-toast",
-        "title": "Gauss Notification",
-        "url": "index.html?view=osd",
-        "width": 340,
-        "height": 78,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "visible": false,
-        "additionalBrowserArgs": "--disable-features=HardwareMediaKeyHandling"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

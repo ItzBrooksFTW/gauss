@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -408,7 +408,7 @@ mod win_hook {
         }
         if msg == WM_APP_GP_HOTKEY {
             if let Some(app) = APP_HANDLE.get() {
-                let _ = app.emit("gamepad-hotkey-pressed", ());
+                crate::on_gamepad_hotkey_pressed(app);
             }
             return 0;
         }

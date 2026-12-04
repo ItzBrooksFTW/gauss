@@ -29,6 +29,7 @@ import {
   gamepadProbeDriver,
   gamepadUninstallVigembus,
   getAutostart,
+  getTrayMemoryMode,
   cancelLaunchHelper,
   getHelperPhase,
   getHelperVersion,
@@ -37,11 +38,13 @@ import {
   isTauriDesktop,
   resetKnobFilterCounts,
   setAutostart,
+  setTrayMemoryMode,
   subscribeHelperPhase,
   subscribeHelperStatus,
   tryLaunchHelper,
   type AppUpdateSnapshot,
   type HelperPhase,
+  type TrayMemoryMode,
 } from '../protocol/desktopHid';
 import {
   refreshToUpdateWebApp,
@@ -115,6 +118,22 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
   const [helperChecking, setHelperChecking] = useState(false);
   const closeActionPill = useSlidingIndicator(minimizeToTray);
+  const [trayMemoryMode, setTrayMemoryModeState] = useState<TrayMemoryMode>('low-memory');
+  const trayMemoryPill = useSlidingIndicator(trayMemoryMode);
+  useEffect(() => {
+    if (!isDesktop) return;
+    void getTrayMemoryMode().then((mode) => setTrayMemoryModeState(mode));
+  }, [isDesktop]);
+
+  const handleChangeTrayMemoryMode = (next: TrayMemoryMode) => {
+    setTrayMemoryModeState(next);
+    void setTrayMemoryMode(next);
+    onNotify(
+      next === 'low-memory'
+        ? 'Tray Memory Mode: Low Memory (~5 MB idle in tray)'
+        : 'Tray Memory Mode: Instant Reopen (keeps window warm in tray)'
+    );
+  };
   useEffect(() => {
     if (isDesktop) return;
     const unsubStatus = subscribeHelperStatus(setHelperConnected);
@@ -793,6 +812,53 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   }`}
                 >
                   Quit App
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Tray Memory Mode (Desktop only, when Minimize to Tray is enabled) */}
+          {isDesktop && minimizeToTray && (
+            <div className="animate-panel-in flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-zinc-700/80">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-zinc-100">Tray Memory Mode</div>
+                <div className="text-[11px] text-zinc-400">
+                  {trayMemoryMode === 'low-memory'
+                    ? 'Unloads WebView2 in tray (~5–10 MB RAM, ~400 ms reopen)'
+                    : 'Suspends WebView2 in tray (~60–100 MB RAM, <50 ms reopen)'}
+                </div>
+              </div>
+              <div
+                ref={trayMemoryPill.containerRef}
+                className="relative flex shrink-0 rounded-xl border border-zinc-800 bg-zinc-900 p-1 text-[11px]"
+              >
+                <SlidingPill
+                  rect={trayMemoryPill.rect}
+                  className="rounded-lg bg-amber-500 shadow"
+                />
+                <button
+                  type="button"
+                  data-sliding-active={trayMemoryMode === 'low-memory' ? 'true' : undefined}
+                  onClick={() => handleChangeTrayMemoryMode('low-memory')}
+                  className={`relative z-10 rounded-lg px-3 py-1.5 font-semibold transition-colors active:scale-95 ${
+                    trayMemoryMode === 'low-memory'
+                      ? 'text-zinc-950'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Low Memory
+                </button>
+                <button
+                  type="button"
+                  data-sliding-active={trayMemoryMode === 'instant-reopen' ? 'true' : undefined}
+                  onClick={() => handleChangeTrayMemoryMode('instant-reopen')}
+                  className={`relative z-10 rounded-lg px-3 py-1.5 font-semibold transition-colors active:scale-95 ${
+                    trayMemoryMode === 'instant-reopen'
+                      ? 'text-zinc-950'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Instant Reopen
                 </button>
               </div>
             </div>

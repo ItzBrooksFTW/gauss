@@ -1,23 +1,29 @@
 mod auto_profile;
+mod desktop_config;
 mod gamepad;
 mod hid;
 mod knob_filter;
+#[path = "../../src-helper/src/osd.rs"]
+mod osd;
+mod tray_popup;
 mod updater;
 mod web_presence;
 
 use auto_profile::{
-    AutoProfileConfig, AutoProfileState, AutoProfileStatus, InstalledGameInfo, RunningAppInfo,
+    AutoProfileConfig, AutoProfileState, AutoProfileStatus, AutoProfileSwitchEvent,
+    InstalledGameInfo, RunningAppInfo,
 };
+use desktop_config::{DesktopRuntimeConfig, TrayMemoryMode};
 use gamepad::{GamepadConfig, GamepadLivePreview, GamepadState};
 use hid::HidState;
 use knob_filter::{KnobFilterState, KnobFilterStats};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
 use updater::{UpdatePhase, UpdateSnapshot, UpdateTarget};
 use web_presence::WebPresenceState;
-use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,34 +77,42 @@ impl Default for AppUpdaterState {
 
 pub struct TrayState {
     minimize_to_tray: AtomicBool,
-    popup_visible: AtomicBool,
-    popup_gen: AtomicU64,
+    tray_memory_mode: Mutex<TrayMemoryMode>,
+    runtime_config: Mutex<DesktopRuntimeConfig>,
     snapshot: Mutex<TraySnapshot>,
+    main_suspended: AtomicBool,
+    main_unloading: AtomicBool,
+    pending_resume_sync: AtomicBool,
+    quitting: AtomicBool,
 }
 
 impl Default for TrayState {
     fn default() -> Self {
+        let cfg = desktop_config::load_config();
+        let snap = TraySnapshot {
+            connected: false,
+            is_simulator: false,
+            firmware: cfg.firmware.clone(),
+            profile: cfg.profile & 3,
+            polling_label: cfg.polling_label.clone(),
+            knob_filter_enabled: cfg.knob_filter_enabled,
+            knob_actions_label: cfg.knob_actions_label.clone(),
+            gamepad_enabled: cfg.gamepad_enabled,
+            gamepad_preset_label: cfg.gamepad_preset_label.clone(),
+            update_available_version: None,
+            profile_names: cfg.profile_names.clone(),
+        };
         Self {
-            minimize_to_tray: AtomicBool::new(true),
-            popup_visible: AtomicBool::new(false),
-            popup_gen: AtomicU64::new(0),
-            snapshot: Mutex::new(TraySnapshot::default()),
+            minimize_to_tray: AtomicBool::new(cfg.minimize_to_tray),
+            tray_memory_mode: Mutex::new(cfg.tray_memory_mode),
+            runtime_config: Mutex::new(cfg),
+            snapshot: Mutex::new(snap),
+            main_suspended: AtomicBool::new(false),
+            main_unloading: AtomicBool::new(false),
+            pending_resume_sync: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
         }
     }
-}
-
-#[derive(Default)]
-pub struct OsdState {
-    gen: AtomicU64,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OsdToastPayload {
-    title: String,
-    subtitle: String,
-    active: bool,
-    seq: u64,
 }
 
 #[derive(Serialize)]
@@ -118,279 +132,535 @@ const STARTUP_APPROVED_PATH: &str =
 const RUN_VALUE_NAME: &str = "Gauss";
 #[cfg(windows)]
 const HELPER_RUN_VALUE_NAME: &str = "GaussHelper";
-
-fn hide_tray_popup(app: &AppHandle) {
-    let ts = app.state::<TrayState>();
-    ts.popup_visible.store(false, Ordering::SeqCst);
-    ts.popup_gen.fetch_add(1, Ordering::SeqCst);
-    if let Some(tray_win) = app.get_webview_window("tray-menu") {
-        #[cfg(windows)]
-        if let Ok(hwnd) = tray_win.hwnd() {
-            use std::ffi::c_void;
-            const SW_HIDE: i32 = 0;
-            #[link(name = "user32")]
-            extern "system" {
-                fn ShowWindowAsync(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
-            }
-            unsafe {
-                ShowWindowAsync(hwnd.0 as *mut c_void, SW_HIDE);
-            }
-        }
-        let _ = tray_win.hide();
-    }
-}
-
-fn show_main_window(app: &AppHandle) {
-    hide_tray_popup(app);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
+#[cfg(windows)]
+const HOST_WND_CLASS: &str = "GaussDesktopHostWindow";
+#[cfg(windows)]
+const WM_APP_SHOW_MAIN: u32 = 0x8025;
 
 #[cfg(windows)]
-fn apply_noactivate_style(hwnd_raw: usize) {
+mod host_window {
+    use super::*;
     use std::ffi::c_void;
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_EX_NOACTIVATE: isize = 0x0800_0000;
-    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    use std::mem::size_of;
+
+    const WM_COMMAND: u32 = 0x0111;
+
+    static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+    #[repr(C)]
+    struct WndClassExW {
+        cb_size: u32,
+        style: u32,
+        lpfn_wnd_proc: unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: *mut c_void,
+        h_icon: *mut c_void,
+        h_cursor: *mut c_void,
+        hbr_background: *mut c_void,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
 
     #[link(name = "user32")]
     extern "system" {
-        fn GetWindowLongPtrW(hwnd: *mut c_void, n_index: i32) -> isize;
-        fn SetWindowLongPtrW(hwnd: *mut c_void, n_index: i32, dw_new_long: isize) -> isize;
-    }
-
-    if hwnd_raw == 0 {
-        return;
-    }
-    unsafe {
-        let hwnd = hwnd_raw as *mut c_void;
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
-    }
-}
-
-#[cfg(windows)]
-fn show_window_noactivate(hwnd_raw: usize) {
-    use std::ffi::c_void;
-    const SW_SHOWNOACTIVATE: i32 = 4;
-    const HWND_TOPMOST: isize = -1;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_SHOWWINDOW: u32 = 0x0040;
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
-        fn SetWindowPos(
-            hwnd: *mut c_void,
-            hwnd_insert_after: *mut c_void,
+        fn RegisterClassExW(wc: *const WndClassExW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
             x: i32,
             y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
+            w: i32,
+            h: i32,
+            parent: *mut c_void,
+            menu: *mut c_void,
+            instance: *mut c_void,
+            param: *mut c_void,
+        ) -> *mut c_void;
+        fn DefWindowProcW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
     }
 
-    if hwnd_raw == 0 {
-        return;
+    unsafe extern "system" fn host_wnd_proc(
+        hwnd: *mut c_void,
+        msg: u32,
+        w: usize,
+        l: isize,
+    ) -> isize {
+        if msg == WM_APP_SHOW_MAIN {
+            if let Some(app) = APP_HANDLE.get() {
+                create_or_focus_main_window(app);
+            }
+            return 0;
+        }
+        if msg == WM_COMMAND {
+            if let Some(app) = APP_HANDLE.get() {
+                match w {
+                    tray_popup::ID_OPEN_MAIN => create_or_focus_main_window(app),
+                    tray_popup::ID_PROFILE_0..=tray_popup::ID_PROFILE_3 => {
+                        handle_tray_select_profile(app, (w - tray_popup::ID_PROFILE_0) as u8);
+                    }
+                    tray_popup::ID_TOGGLE_KNOB => handle_tray_toggle_knob(app),
+                    tray_popup::ID_TOGGLE_GAMEPAD => handle_tray_toggle_gamepad(app),
+                    tray_popup::ID_INSTALL_UPDATE => {
+                        let _ = install_app_update(app.clone());
+                    }
+                    tray_popup::ID_QUIT => quit_app(app),
+                    _ => {}
+                }
+            }
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, w, l)
     }
-    unsafe {
-        let hwnd = hwnd_raw as *mut c_void;
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST as *mut c_void,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+
+    pub fn init_on_main_thread(app: AppHandle) -> usize {
+        let _ = APP_HANDLE.set(app);
+        unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let class_w: Vec<u16> = HOST_WND_CLASS
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let title_w: Vec<u16> = "Gauss Desktop Host\0".encode_utf16().collect();
+            let wc = WndClassExW {
+                cb_size: size_of::<WndClassExW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: host_wnd_proc,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: std::ptr::null_mut(),
+                h_cursor: std::ptr::null_mut(),
+                hbr_background: std::ptr::null_mut(),
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: class_w.as_ptr(),
+                h_icon_sm: std::ptr::null_mut(),
+            };
+            RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                0,
+                class_w.as_ptr(),
+                title_w.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            hwnd as usize
+        }
     }
 }
 
+fn push_native_tray_state(app: &AppHandle) {
+    let snap = app
+        .state::<TrayState>()
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let upd = app
+        .state::<AppUpdaterState>()
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| UpdateSnapshot::idle(env!("CARGO_PKG_VERSION")));
+    tray_popup::update_state(snap, upd);
+}
+
+fn is_main_ui_active(app: &AppHandle) -> bool {
+    let ts = app.state::<TrayState>();
+    if ts.main_suspended.load(Ordering::SeqCst) || ts.main_unloading.load(Ordering::SeqCst) {
+        return false;
+    }
+    app.get_webview_window("main").is_some()
+}
+
 #[cfg(windows)]
-fn spawn_tray_dismiss_watcher(app: AppHandle, hwnd_raw: usize, seq: u64) {
-    use std::ffi::c_void;
+fn suspend_main_webview(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows_core::Interface;
 
-    #[repr(C)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-    #[repr(C)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    const VK_LBUTTON: i32 = 0x01;
-    const VK_RBUTTON: i32 = 0x02;
-    const VK_ESCAPE: i32 = 0x1B;
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetAsyncKeyState(v_key: i32) -> i16;
-        fn GetCursorPos(lp_point: *mut Point) -> i32;
-        fn GetWindowRect(hwnd: *mut c_void, lp_rect: *mut Rect) -> i32;
-        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
-    }
-
-    std::thread::spawn(move || {
-        // Wait past the opening right-click release
-        std::thread::sleep(std::time::Duration::from_millis(180));
-        let mut prev_mouse = false;
-
-        loop {
-            let ts = app.state::<TrayState>();
-            if ts.popup_gen.load(Ordering::SeqCst) != seq || !ts.popup_visible.load(Ordering::SeqCst)
-            {
-                return;
+    let _ = window.with_webview(|wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let _ = wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
             }
-            unsafe {
-                if IsWindowVisible(hwnd_raw as *mut c_void) == 0 {
-                    ts.popup_visible.store(false, Ordering::SeqCst);
-                    return;
-                }
-                if (GetAsyncKeyState(VK_ESCAPE) as u16 & 0x8000) != 0 {
-                    hide_tray_popup(&app);
-                    return;
-                }
-                let mouse_down = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON))
-                    as u16
-                    & 0x8000)
-                    != 0;
-                if mouse_down && !prev_mouse {
-                    let mut pt = Point { x: 0, y: 0 };
-                    let mut rc = Rect {
-                        left: 0,
-                        top: 0,
-                        right: 0,
-                        bottom: 0,
-                    };
-                    if GetCursorPos(&mut pt) != 0
-                        && GetWindowRect(hwnd_raw as *mut c_void, &mut rc) != 0
-                    {
-                        let inside =
-                            pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top && pt.y <= rc.bottom;
-                        if !inside {
-                            hide_tray_popup(&app);
-                            return;
-                        }
-                    }
-                }
-                prev_mouse = mouse_down;
+            if let Ok(wv3) = core.cast::<ICoreWebView2_3>() {
+                let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+                let _ = wv3.TrySuspend(&handler);
             }
-
-            std::thread::sleep(std::time::Duration::from_millis(25));
         }
     });
 }
 
-fn toggle_tray_popup(app: &AppHandle, click_pos: PhysicalPosition<f64>) {
-    let Some(tray_win) = app.get_webview_window("tray-menu") else {
-        return;
+#[cfg(windows)]
+fn resume_main_webview(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     };
+    use windows_core::Interface;
 
-    if app.state::<TrayState>().popup_visible.load(Ordering::SeqCst) {
-        hide_tray_popup(app);
+    let _ = window.with_webview(|wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(wv3) = core.cast::<ICoreWebView2_3>() {
+                let _ = wv3.Resume();
+            }
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let _ =
+                    wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+        }
+    });
+}
+
+fn build_main_window(app: &AppHandle, visible: bool) -> Option<tauri::WebviewWindow> {
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Gauss")
+    .inner_size(1380.0, 840.0)
+    .min_inner_size(1024.0, 640.0)
+    .center()
+    .decorations(false)
+    .background_color(tauri::window::Color(7, 9, 13, 255))
+    .visible(visible);
+
+    #[cfg(windows)]
+    {
+        builder = builder.additional_browser_args("--disable-features=HardwareMediaKeyHandling");
+    }
+
+    builder.build().ok()
+}
+
+fn hide_tray_popup(_app: &AppHandle) {
+    tray_popup::hide();
+}
+
+fn create_or_focus_main_window(app: &AppHandle) {
+    tray_popup::hide();
+    let ts = app.state::<TrayState>();
+    if let Some(window) = app.get_webview_window("main") {
+        let was_suspended = ts.main_suspended.swap(false, Ordering::SeqCst);
+        #[cfg(windows)]
+        if was_suspended {
+            resume_main_webview(&window);
+        }
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if ts.pending_resume_sync.swap(false, Ordering::SeqCst) {
+            if let Ok(snap) = ts.snapshot.lock() {
+                let _ = window.emit("desktop-window-resumed", snap.clone());
+            }
+        }
         return;
     }
 
-    let has_update_banner = app
+    ts.main_suspended.store(false, Ordering::SeqCst);
+    ts.main_unloading.store(false, Ordering::SeqCst);
+    ts.pending_resume_sync.store(false, Ordering::SeqCst);
+    if let Some(window) = build_main_window(app, true) {
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_or_unload_main_window(app: &AppHandle) {
+    app.state::<KnobFilterState>().set_focused(false);
+    let ts = app.state::<TrayState>();
+    let mode = ts
+        .tray_memory_mode
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(TrayMemoryMode::LowMemory);
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    match mode {
+        TrayMemoryMode::LowMemory => {
+            ts.main_unloading.store(true, Ordering::SeqCst);
+            ts.main_suspended.store(false, Ordering::SeqCst);
+            let _ = window.destroy();
+        }
+        TrayMemoryMode::InstantReopen => {
+            let _ = window.hide();
+            ts.main_suspended.store(true, Ordering::SeqCst);
+            #[cfg(windows)]
+            suspend_main_webview(&window);
+        }
+    }
+}
+
+fn toggle_tray_popup(app: &AppHandle, click_pos: PhysicalPosition<f64>) {
+    let snap = app
         .state::<TrayState>()
         .snapshot
         .lock()
-        .map(|s| s.update_available_version.is_some())
-        .unwrap_or(false)
-        || app
-            .state::<AppUpdaterState>()
-            .snapshot
-            .lock()
-            .map(|s| s.has_update())
-            .unwrap_or(false);
-    let desired_h = if has_update_banner { 424.0 } else { 356.0 };
-    let _ = tray_win.set_size(LogicalSize::new(286.0, desired_h));
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let upd = app
+        .state::<AppUpdaterState>()
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| UpdateSnapshot::idle(env!("CARGO_PKG_VERSION")));
+    tray_popup::toggle_at(
+        click_pos.x.round() as i32,
+        click_pos.y.round() as i32,
+        snap,
+        upd,
+    );
+}
 
-    let win_size = tray_win
-        .outer_size()
-        .unwrap_or(tauri::PhysicalSize::new(286, desired_h as u32));
-    let w = win_size.width as i32;
-    let h = win_size.height as i32;
-    let cx = click_pos.x.round() as i32;
-    let cy = click_pos.y.round() as i32;
-
-    // Locate the monitor containing the tray icon click so DPI & multi-monitor clamping stay crisp
-    let target_monitor = tray_win
-        .available_monitors()
-        .ok()
-        .and_then(|list| {
-            list.into_iter().find(|m| {
-                let p = m.position();
-                let s = m.size();
-                cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
-            })
-        })
-        .or_else(|| tray_win.primary_monitor().ok().flatten());
-
-    let (x, y) = if let Some(mon) = target_monitor {
-        let wa = mon.work_area();
-        let wa_left = wa.position.x;
-        let wa_top = wa.position.y;
-        let wa_right = wa.position.x + wa.size.width as i32;
-        let wa_bottom = wa.position.y + wa.size.height as i32;
-        let pad = 8;
-
-        let desired_x = cx - w / 2;
-        let clamped_x = desired_x.clamp(wa_left + pad, (wa_right - w - pad).max(wa_left + pad));
-
-        let mid_y = wa_top + (wa_bottom - wa_top) / 2;
-        let desired_y = if cy >= mid_y {
-            // Bottom taskbar (or overflow flyout above bottom taskbar)
-            (cy - h - 10).min(wa_bottom - h - pad)
-        } else {
-            // Top taskbar
-            (cy + 10).max(wa_top + pad)
-        };
-        let clamped_y = desired_y.clamp(wa_top + pad, (wa_bottom - h - pad).max(wa_top + pad));
-        (clamped_x, clamped_y)
-    } else {
-        (cx - w / 2, (cy - h - 10).max(8))
+fn apply_gamepad_for_profile_autonomous(app: &AppHandle, profile: u8) {
+    let ts = app.state::<TrayState>();
+    let (target_en, mut gp_cfg, preset_label) = match ts.runtime_config.lock() {
+        Ok(g) => {
+            let p = (profile & 3) as usize;
+            let en = g.gamepad_per_profile_enabled[p];
+            let (cfg, preset) = g.resolve_gamepad_for_profile(profile);
+            (en, cfg, preset)
+        }
+        Err(_) => return,
     };
 
-    let _ = tray_win.set_position(PhysicalPosition::new(x, y));
-    if let Ok(snap) = app.state::<TrayState>().snapshot.lock() {
-        let _ = tray_win.emit("tray-state-updated", snap.clone());
+    let gp = app.state::<GamepadState>();
+    if target_en {
+        if app
+            .state::<HidState>()
+            .ensure_connected_background(app)
+            .is_err()
+        {
+            return;
+        }
+        let _ = app.state::<HidState>().set_travel_stream(true);
+    }
+
+    gp_cfg.enabled = target_en;
+    if let Ok(preview) = gp.configure(gp_cfg) {
+        if let Ok(mut cfg) = ts.runtime_config.lock() {
+            cfg.set_profile_gamepad_enabled(profile, preview.active);
+            desktop_config::save_config(&cfg);
+        }
+        if let Ok(mut snap) = ts.snapshot.lock() {
+            snap.gamepad_enabled = preview.active;
+            snap.gamepad_preset_label = preset_label;
+        }
+        push_native_tray_state(app);
+    }
+}
+
+fn handle_tray_select_profile(app: &AppHandle, profile: u8) {
+    let clamped = profile & 3;
+    app.state::<AutoProfileState>()
+        .set_active_profile(clamped, true);
+
+    let ts = app.state::<TrayState>();
+    if let Ok(mut cfg) = ts.runtime_config.lock() {
+        cfg.profile = clamped;
+        desktop_config::save_config(&cfg);
+    }
+    if let Ok(mut snap) = ts.snapshot.lock() {
+        snap.profile = clamped;
+    }
+    push_native_tray_state(app);
+
+    if is_main_ui_active(app) {
+        let _ = app.emit("tray-switch-profile", clamped);
+    } else {
+        ts.pending_resume_sync.store(true, Ordering::SeqCst);
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            let hid = app_clone.state::<HidState>();
+            if hid.ensure_connected_background(&app_clone).is_ok() {
+                if let Ok(mut snap) = app_clone.state::<TrayState>().snapshot.lock() {
+                    snap.connected = true;
+                }
+                if hid.set_profile(clamped).is_ok() {
+                    apply_gamepad_for_profile_autonomous(&app_clone, clamped);
+                }
+            }
+            push_native_tray_state(&app_clone);
+        });
+    }
+}
+
+fn handle_auto_profile_switch(app: &AppHandle, ev: AutoProfileSwitchEvent) {
+    let clamped = ev.profile & 3;
+    let ts = app.state::<TrayState>();
+    let (osd_en, profile_label) = match ts.runtime_config.lock() {
+        Ok(mut cfg) => {
+            cfg.profile = clamped;
+            desktop_config::save_config(&cfg);
+            (cfg.auto_profile.osd_enabled && cfg.osd_enabled, cfg.profile_display_label(clamped))
+        }
+        Err(_) => (true, format!("Profile {}", clamped + 1)),
+    };
+    if let Ok(mut snap) = ts.snapshot.lock() {
+        snap.profile = clamped;
+    }
+    push_native_tray_state(app);
+
+    if is_main_ui_active(app) {
+        let _ = app.emit("auto-profile-switch", ev);
+    } else {
+        ts.pending_resume_sync.store(true, Ordering::SeqCst);
+        let app_clone = app.clone();
+        let subtitle = if ev.is_fallback {
+            "Returned to default profile".to_string()
+        } else if let Some(name) = ev.rule_name.as_deref().filter(|s| !s.trim().is_empty()) {
+            name.to_string()
+        } else {
+            ev.exe_name.clone()
+        };
+        std::thread::spawn(move || {
+            let hid = app_clone.state::<HidState>();
+            if hid.ensure_connected_background(&app_clone).is_ok() {
+                if let Ok(mut snap) = app_clone.state::<TrayState>().snapshot.lock() {
+                    snap.connected = true;
+                }
+                if hid.set_profile(clamped).is_ok() {
+                    apply_gamepad_for_profile_autonomous(&app_clone, clamped);
+                    if osd_en {
+                        osd::show(profile_label, subtitle, true);
+                    }
+                }
+            }
+            push_native_tray_state(&app_clone);
+        });
+    }
+}
+
+fn handle_tray_toggle_knob(app: &AppHandle) {
+    let knob_state = app.state::<KnobFilterState>();
+    let cur = knob_state.stats();
+    let next_enabled = !cur.enabled;
+    let vks = if cur.tracked_vks.is_empty() {
+        vec![0xAE, 0xAF]
+    } else {
+        cur.tracked_vks
+    };
+    if knob_state
+        .configure(next_enabled, vks.clone(), cur.reset_window_ms)
+        .is_err()
+    {
+        return;
     }
 
     let ts = app.state::<TrayState>();
-    let seq = ts.popup_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    ts.popup_visible.store(true, Ordering::SeqCst);
+    if let Ok(mut cfg) = ts.runtime_config.lock() {
+        cfg.knob_filter_enabled = next_enabled;
+        cfg.knob_vks = vks;
+        cfg.knob_reset_window_ms = cur.reset_window_ms;
+        desktop_config::save_config(&cfg);
+    }
+    if let Ok(mut snap) = ts.snapshot.lock() {
+        snap.knob_filter_enabled = next_enabled;
+    }
+    push_native_tray_state(app);
 
-    // Show WITHOUT stealing focus so the Windows 11 tray overflow menu (^) stays open!
-    #[cfg(windows)]
-    {
-        if let Ok(hwnd) = tray_win.hwnd() {
-            let raw = hwnd.0 as usize;
-            apply_noactivate_style(raw);
-            show_window_noactivate(raw);
-            spawn_tray_dismiss_watcher(app.clone(), raw, seq);
-        } else {
-            let _ = tray_win.show();
+    if is_main_ui_active(app) {
+        let _ = app.emit("tray-knob-filter-changed", next_enabled);
+    } else {
+        ts.pending_resume_sync.store(true, Ordering::SeqCst);
+    }
+}
+
+fn toggle_gamepad_autonomous(app: &AppHandle) {
+    let ts = app.state::<TrayState>();
+    let (profile, mut gp_cfg, osd_en, chime_en, preset_label) = match ts.runtime_config.lock() {
+        Ok(g) => {
+            let p = g.profile & 3;
+            let (cfg, preset) = g.resolve_gamepad_for_profile(p);
+            (p, cfg, g.osd_enabled, g.chime_enabled, preset)
+        }
+        Err(_) => return,
+    };
+
+    let gp = app.state::<GamepadState>();
+    let next = !gp.is_enabled();
+    gp_cfg.enabled = next;
+
+    if next {
+        let hid = app.state::<HidState>();
+        if let Err(err) = hid.ensure_connected_background(app) {
+            if osd_en {
+                osd::show("Gamepad Mode Unavailable".to_string(), err, false);
+            }
+            return;
+        }
+        let _ = hid.set_travel_stream(true);
+    }
+
+    match gp.configure(gp_cfg) {
+        Ok(preview) => {
+            if let Ok(mut cfg) = ts.runtime_config.lock() {
+                cfg.set_profile_gamepad_enabled(profile, preview.active);
+                desktop_config::save_config(&cfg);
+            }
+            if let Ok(mut snap) = ts.snapshot.lock() {
+                snap.connected = true;
+                snap.gamepad_enabled = preview.active;
+                snap.gamepad_preset_label = preset_label.clone();
+            }
+            ts.pending_resume_sync.store(true, Ordering::SeqCst);
+            push_native_tray_state(app);
+            if chime_en {
+                gamepad::play_toggle_chime(preview.active);
+            }
+            if osd_en {
+                let title = if preview.active {
+                    "Gamepad Mode Enabled"
+                } else {
+                    "Gamepad Mode Disabled"
+                };
+                osd::show(title.to_string(), preset_label, preview.active);
+            }
+        }
+        Err(err) => {
+            if osd_en {
+                osd::show("Gamepad Mode Error".to_string(), err, false);
+            }
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = seq;
-        let _ = tray_win.show();
-        let _ = tray_win.set_focus();
+}
+
+fn handle_tray_toggle_gamepad(app: &AppHandle) {
+    if is_main_ui_active(app) {
+        let next = !app.state::<GamepadState>().is_enabled();
+        let _ = app.emit("tray-gamepad-toggle", next);
+    } else {
+        let app_clone = app.clone();
+        std::thread::spawn(move || toggle_gamepad_autonomous(&app_clone));
+    }
+}
+
+pub fn on_gamepad_hotkey_pressed(app: &AppHandle) {
+    if is_main_ui_active(app) {
+        let _ = app.emit("gamepad-hotkey-pressed", ());
+    } else {
+        let app_clone = app.clone();
+        std::thread::spawn(move || toggle_gamepad_autonomous(&app_clone));
     }
 }
 
@@ -493,16 +763,37 @@ fn set_autostart(enabled: bool, start_minimized: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_tray_memory_mode(state: State<'_, TrayState>) -> TrayMemoryMode {
+    state
+        .tray_memory_mode
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(TrayMemoryMode::LowMemory)
+}
+
+#[tauri::command]
+fn set_tray_memory_mode(state: State<'_, TrayState>, mode: TrayMemoryMode) {
+    if let Ok(mut g) = state.tray_memory_mode.lock() {
+        *g = mode;
+    }
+    if let Ok(mut cfg) = state.runtime_config.lock() {
+        cfg.tray_memory_mode = mode;
+        desktop_config::save_config(&cfg);
+    }
+}
+
+#[tauri::command]
 fn set_minimize_to_tray(state: State<'_, TrayState>, enabled: bool) {
     state.minimize_to_tray.store(enabled, Ordering::SeqCst);
+    if let Ok(mut cfg) = state.runtime_config.lock() {
+        cfg.minimize_to_tray = enabled;
+        desktop_config::save_config(&cfg);
+    }
 }
 
 #[tauri::command]
 fn hide_to_tray(app: AppHandle) {
-    app.state::<KnobFilterState>().set_focused(false);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_or_unload_main_window(&app);
 }
 
 #[tauri::command]
@@ -520,12 +811,29 @@ fn sync_tray_state(
     snapshot: TraySnapshot,
 ) {
     auto_profile_state.set_active_profile(snapshot.profile, false);
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        cfg.profile = snapshot.profile & 3;
+        cfg.profile_names = snapshot.profile_names.clone();
+        if !snapshot.firmware.trim().is_empty() {
+            cfg.firmware = snapshot.firmware.clone();
+        }
+        if !snapshot.polling_label.trim().is_empty() {
+            cfg.polling_label = snapshot.polling_label.clone();
+        }
+        cfg.knob_filter_enabled = snapshot.knob_filter_enabled;
+        if !snapshot.knob_actions_label.trim().is_empty() {
+            cfg.knob_actions_label = snapshot.knob_actions_label.clone();
+        }
+        cfg.gamepad_enabled = snapshot.gamepad_enabled;
+        if !snapshot.gamepad_preset_label.trim().is_empty() {
+            cfg.gamepad_preset_label = snapshot.gamepad_preset_label.clone();
+        }
+        desktop_config::save_config(&cfg);
+    }
     if let Ok(mut guard) = tray_state.snapshot.lock() {
-        *guard = snapshot.clone();
+        *guard = snapshot;
     }
-    if let Some(tray_win) = app.get_webview_window("tray-menu") {
-        let _ = tray_win.emit("tray-state-updated", snapshot);
-    }
+    push_native_tray_state(&app);
 }
 
 #[tauri::command]
@@ -539,7 +847,7 @@ fn get_tray_state(tray_state: State<'_, TrayState>) -> TraySnapshot {
 
 #[tauri::command]
 fn tray_open_main(app: AppHandle) {
-    show_main_window(&app);
+    create_or_focus_main_window(&app);
 }
 
 #[tauri::command]
@@ -548,46 +856,14 @@ fn tray_hide_menu(app: AppHandle) {
 }
 
 #[tauri::command]
-fn tray_select_profile(
-    app: AppHandle,
-    tray_state: State<'_, TrayState>,
-    auto_profile_state: State<'_, AutoProfileState>,
-    profile: u8,
-) {
-    let clamped = profile.min(3);
-    auto_profile_state.set_active_profile(clamped, true);
-    if let Ok(mut guard) = tray_state.snapshot.lock() {
-        guard.profile = clamped;
-        if let Some(tray_win) = app.get_webview_window("tray-menu") {
-            let _ = tray_win.emit("tray-state-updated", guard.clone());
-        }
-    }
-    let _ = app.emit("tray-switch-profile", clamped);
+fn tray_select_profile(app: AppHandle, profile: u8) {
+    handle_tray_select_profile(&app, profile);
 }
 
 #[tauri::command]
-fn tray_toggle_knob_filter(
-    app: AppHandle,
-    tray_state: State<'_, TrayState>,
-    knob_state: State<'_, KnobFilterState>,
-) -> Result<bool, String> {
-    let cur = knob_state.stats();
-    let next_enabled = !cur.enabled;
-    let vks = if cur.tracked_vks.is_empty() {
-        vec![0xAE, 0xAF]
-    } else {
-        cur.tracked_vks
-    };
-    knob_state.configure(next_enabled, vks, cur.reset_window_ms)?;
-
-    if let Ok(mut guard) = tray_state.snapshot.lock() {
-        guard.knob_filter_enabled = next_enabled;
-        if let Some(tray_win) = app.get_webview_window("tray-menu") {
-            let _ = tray_win.emit("tray-state-updated", guard.clone());
-        }
-    }
-    let _ = app.emit("tray-knob-filter-changed", next_enabled);
-    Ok(next_enabled)
+fn tray_toggle_knob_filter(app: AppHandle, knob_state: State<'_, KnobFilterState>) -> Result<bool, String> {
+    handle_tray_toggle_knob(&app);
+    Ok(knob_state.stats().enabled)
 }
 
 #[tauri::command]
@@ -599,13 +875,17 @@ fn set_knob_filter(
     vks: Vec<u32>,
     reset_window_ms: u32,
 ) -> Result<KnobFilterStats, String> {
-    let stats = knob_state.configure(enabled, vks, reset_window_ms)?;
+    let stats = knob_state.configure(enabled, vks.clone(), reset_window_ms)?;
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        cfg.knob_filter_enabled = enabled;
+        cfg.knob_vks = vks;
+        cfg.knob_reset_window_ms = reset_window_ms;
+        desktop_config::save_config(&cfg);
+    }
     if let Ok(mut guard) = tray_state.snapshot.lock() {
         guard.knob_filter_enabled = enabled;
-        if let Some(tray_win) = app.get_webview_window("tray-menu") {
-            let _ = tray_win.emit("tray-state-updated", guard.clone());
-        }
     }
+    push_native_tray_state(&app);
     Ok(stats)
 }
 
@@ -638,10 +918,8 @@ async fn gamepad_uninstall_vigembus(app: AppHandle) -> Result<GamepadLivePreview
     app.state::<GamepadState>().stop();
     if let Ok(mut guard) = app.state::<TrayState>().snapshot.lock() {
         guard.gamepad_enabled = false;
-        if let Some(tray_win) = app.get_webview_window("tray-menu") {
-            let _ = tray_win.emit("tray-state-updated", guard.clone());
-        }
     }
+    push_native_tray_state(&app);
     let _ = app.emit("tray-gamepad-toggle", false);
     tauri::async_runtime::spawn_blocking(gamepad::uninstall_vigembus)
         .await
@@ -656,13 +934,18 @@ fn gamepad_configure(
     gp: State<'_, GamepadState>,
     config: GamepadConfig,
 ) -> Result<GamepadLivePreview, String> {
-    let res = gp.configure(config)?;
+    let res = gp.configure(config.clone())?;
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        let p = (cfg.profile & 3) as usize;
+        cfg.gamepad_config = config.clone();
+        cfg.gamepad_per_profile_configs[p] = Some(config);
+        cfg.set_profile_gamepad_enabled(p as u8, res.active);
+        desktop_config::save_config(&cfg);
+    }
     if let Ok(mut guard) = tray_state.snapshot.lock() {
         guard.gamepad_enabled = res.active;
-        if let Some(tray_win) = app.get_webview_window("tray-menu") {
-            let _ = tray_win.emit("tray-state-updated", guard.clone());
-        }
     }
+    push_native_tray_state(&app);
     Ok(res)
 }
 
@@ -672,14 +955,18 @@ fn gamepad_get_preview(gp: State<'_, GamepadState>) -> GamepadLivePreview {
 }
 
 #[tauri::command]
-fn tray_toggle_gamepad(app: AppHandle, gp: State<'_, GamepadState>) {
-    let next = !gp.is_enabled();
-    let _ = app.emit("tray-gamepad-toggle", next);
+fn tray_toggle_gamepad(app: AppHandle) {
+    handle_tray_toggle_gamepad(&app);
 }
 
 #[tauri::command]
-fn gamepad_set_hotkey(vk: u32, mods: u32) {
+fn gamepad_set_hotkey(tray_state: State<'_, TrayState>, vk: u32, mods: u32) {
     knob_filter::set_gamepad_hotkey(vk, mods);
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        cfg.gamepad_hotkey_vk = vk;
+        cfg.gamepad_hotkey_mods = mods;
+        desktop_config::save_config(&cfg);
+    }
 }
 
 #[tauri::command]
@@ -693,101 +980,14 @@ fn gamepad_play_chime(enabled: bool) {
 }
 
 #[tauri::command]
-fn show_osd_toast(
-    app: AppHandle,
-    osd: State<'_, OsdState>,
-    title: String,
-    subtitle: String,
-    active: bool,
-) {
-    let Some(win) = app.get_webview_window("osd-toast") else {
-        return;
-    };
-
-    let seq = osd.gen.fetch_add(1, Ordering::SeqCst) + 1;
-
-    // Keep OSD click-through and positioned neatly in bottom-right work area above taskbar
-    let _ = win.set_ignore_cursor_events(true);
-    let win_size = win
-        .outer_size()
-        .unwrap_or(tauri::PhysicalSize::new(340, 78));
-    if let Ok(Some(mon)) = win.primary_monitor() {
-        let wa = mon.work_area();
-        let pad = 16;
-        let x = (wa.position.x + wa.size.width as i32 - win_size.width as i32 - pad)
-            .max(wa.position.x + pad);
-        let y = (wa.position.y + wa.size.height as i32 - win_size.height as i32 - pad)
-            .max(wa.position.y + pad);
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-    }
-
-    let _ = win.emit(
-        "osd-toast-show",
-        OsdToastPayload {
-            title,
-            subtitle,
-            active,
-            seq,
-        },
-    );
-
-    // Show WITHOUT stealing focus or activating (SW_SHOWNOACTIVATE = 4) so fullscreen games stay undisturbed
-    #[cfg(windows)]
-    {
-        if let Ok(hwnd) = win.hwnd() {
-            use std::ffi::c_void;
-            const SW_SHOWNOACTIVATE: i32 = 4;
-            const HWND_TOPMOST: isize = -1;
-            const SWP_NOSIZE: u32 = 0x0001;
-            const SWP_NOMOVE: u32 = 0x0002;
-            const SWP_NOACTIVATE: u32 = 0x0010;
-            const SWP_SHOWWINDOW: u32 = 0x0040;
-            #[link(name = "user32")]
-            extern "system" {
-                fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
-                fn SetWindowPos(
-                    hwnd: *mut c_void,
-                    hwnd_insert_after: *mut c_void,
-                    x: i32,
-                    y: i32,
-                    cx: i32,
-                    cy: i32,
-                    flags: u32,
-                ) -> i32;
-            }
-            unsafe {
-                ShowWindow(hwnd.0 as *mut c_void, SW_SHOWNOACTIVATE);
-                SetWindowPos(
-                    hwnd.0 as *mut c_void,
-                    HWND_TOPMOST as *mut c_void,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
-        } else {
-            let _ = win.show();
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = win.show();
-    }
-
-    let app_clone = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1950));
-        if app_clone.state::<OsdState>().gen.load(Ordering::SeqCst) == seq {
-            if let Some(w) = app_clone.get_webview_window("osd-toast") {
-                let _ = w.hide();
-            }
-        }
-    });
+fn show_osd_toast(title: String, subtitle: String, active: bool) {
+    osd::show(title, subtitle, active);
 }
 
 fn quit_app(app: &AppHandle) {
+    app.state::<TrayState>()
+        .quitting
+        .store(true, Ordering::SeqCst);
     hide_tray_popup(app);
     app.state::<AutoProfileState>().stop_hook();
     app.state::<GamepadState>().stop();
@@ -799,9 +999,14 @@ fn quit_app(app: &AppHandle) {
 
 #[tauri::command]
 fn auto_profile_set_config(
+    tray_state: State<'_, TrayState>,
     auto_profile_state: State<'_, AutoProfileState>,
     config: AutoProfileConfig,
 ) -> AutoProfileStatus {
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        cfg.auto_profile = config.clone();
+        desktop_config::save_config(&cfg);
+    }
     auto_profile_state.configure(config);
     auto_profile_state.get_status()
 }
@@ -863,6 +1068,7 @@ fn emit_app_update_progress(app: &AppHandle, snap: UpdateSnapshot) {
     if let Ok(mut guard) = app.state::<AppUpdaterState>().snapshot.lock() {
         *guard = snap.clone();
     }
+    push_native_tray_state(app);
     let _ = app.emit("app-update-progress", snap);
 }
 
@@ -1252,12 +1458,21 @@ fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(desktop_handle);
-            let title: Vec<u16> = "Gauss\0".encode_utf16().collect();
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, SW_SHOW);
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
+            let host_class: Vec<u16> = HOST_WND_CLASS
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let host_hwnd = FindWindowW(host_class.as_ptr(), std::ptr::null());
+            if !host_hwnd.is_null() {
+                PostMessageW(host_hwnd, WM_APP_SHOW_MAIN, 0, 0);
+            } else {
+                let title: Vec<u16> = "Gauss\0".encode_utf16().collect();
+                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                if !hwnd.is_null() {
+                    ShowWindow(hwnd, SW_SHOW);
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
             }
             return None;
         }
@@ -1326,34 +1541,78 @@ pub fn run() {
 
     let launched_minimized = std::env::args().any(|a| a == "--minimized");
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(HidState::default())
         .manage(TrayState::default())
         .manage(KnobFilterState::default())
         .manage(GamepadState::default())
         .manage(AutoProfileState::default())
-        .manage(OsdState::default())
         .manage(WebPresenceState::default())
         .manage(AppUpdaterState::default())
         .setup(move |app| {
             web_presence::start(app.handle().clone());
+
+            // Permanent hidden host window + native GDI/GDI+ OSD & Tray Popup on main UI thread (zero WebView2!)
+            #[cfg(windows)]
+            let host_hwnd = host_window::init_on_main_thread(app.handle().clone());
+            #[cfg(not(windows))]
+            let host_hwnd = 0usize;
+
+            osd::init_on_main_thread();
+            tray_popup::init_on_main_thread(host_hwnd);
+
+            // Install WH_KEYBOARD_LL + hotkey handler on the permanent host HWND
+            app.state::<KnobFilterState>()
+                .install_on_main_thread(app.handle().clone(), host_hwnd);
+
+            // Wire Auto-Profile callback (emits to UI if open, switches autonomously over HID if unloaded/suspended)
             {
-                let emit_handle = app.handle().clone();
+                let cb_handle = app.handle().clone();
                 app.state::<AutoProfileState>().set_callback(move |ev| {
-                    let _ = emit_handle.emit("auto-profile-switch", ev);
+                    handle_auto_profile_switch(&cb_handle, ev);
                 });
             }
-            // Install WH_KEYBOARD_LL + focused hotkey subclass directly on Tauri's main Win32 UI thread
-            #[cfg(windows)]
-            let main_hwnd = app
-                .get_webview_window("main")
-                .and_then(|w| w.hwnd().ok())
-                .map(|h| h.0 as usize)
-                .unwrap_or(0);
-            #[cfg(not(windows))]
-            let main_hwnd = 0usize;
-            app.state::<KnobFilterState>()
-                .install_on_main_thread(app.handle().clone(), main_hwnd);
+
+            // Arm persisted background features immediately (works even when launched --minimized with zero WebView2!)
+            let initial_cfg = app
+                .state::<TrayState>()
+                .runtime_config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+
+            if initial_cfg.knob_filter_enabled {
+                let _ = app.state::<KnobFilterState>().configure(
+                    true,
+                    initial_cfg.knob_vks.clone(),
+                    initial_cfg.knob_reset_window_ms,
+                );
+            }
+            if initial_cfg.gamepad_hotkey_vk != 0 {
+                knob_filter::set_gamepad_hotkey(
+                    initial_cfg.gamepad_hotkey_vk,
+                    initial_cfg.gamepad_hotkey_mods,
+                );
+            }
+            app.state::<AutoProfileState>()
+                .set_active_profile(initial_cfg.profile & 3, false);
+            app.state::<AutoProfileState>()
+                .configure(initial_cfg.auto_profile.clone());
+
+            // Probe keyboard presence in background so the native tray popup immediately shows live status
+            {
+                let probe_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    if let Ok(found) = hid::hid_probe_connected() {
+                        if let Ok(mut snap) = probe_handle.state::<TrayState>().snapshot.lock() {
+                            if !snap.connected {
+                                snap.connected = found;
+                            }
+                        }
+                        push_native_tray_state(&probe_handle);
+                    }
+                });
+            }
 
             let mut builder = TrayIconBuilder::with_id("gauss-tray")
                 .tooltip("Gauss — Hall Effect Configurator")
@@ -1364,7 +1623,7 @@ pub fn run() {
                         button_state: MouseButtonState::Up,
                         ..
                     } => {
-                        show_main_window(tray.app_handle());
+                        create_or_focus_main_window(tray.app_handle());
                     }
                     TrayIconEvent::Click {
                         button: MouseButton::Right,
@@ -1382,24 +1641,22 @@ pub fn run() {
             }
 
             builder.build(app)?;
-
-            if let Some(osd_win) = app.get_webview_window("osd-toast") {
-                let _ = osd_win.set_ignore_cursor_events(true);
-            }
-            #[cfg(windows)]
-            if let Some(tray_win) = app.get_webview_window("tray-menu") {
-                if let Ok(hwnd) = tray_win.hwnd() {
-                    apply_noactivate_style(hwnd.0 as usize);
-                }
-            }
+            push_native_tray_state(app.handle());
 
             if launched_minimized {
                 app.state::<KnobFilterState>().set_focused(false);
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+                if initial_cfg.tray_memory_mode == TrayMemoryMode::InstantReopen {
+                    if let Some(win) = build_main_window(app.handle(), false) {
+                        app.state::<TrayState>()
+                            .main_suspended
+                            .store(true, Ordering::SeqCst);
+                        #[cfg(windows)]
+                        suspend_main_webview(&win);
+                    }
                 }
+                // In LowMemory mode, do not create `main` at all — zero WebView2 processes!
             } else {
-                show_main_window(app.handle());
+                create_or_focus_main_window(app.handle());
             }
             Ok(())
         })
@@ -1414,6 +1671,8 @@ pub fn run() {
             hid::hid_send_feature_batch,
             get_autostart,
             set_autostart,
+            get_tray_memory_mode,
+            set_tray_memory_mode,
             set_minimize_to_tray,
             hide_to_tray,
             update_tray_tooltip,
@@ -1452,43 +1711,40 @@ pub fn run() {
             auto_profile_scan_installed_games,
             auto_profile_browse_exe,
         ])
-        .on_window_event(|window, event| {
-            if window.label() == "osd-toast" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-                return;
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(focused) => {
+                window.state::<KnobFilterState>().set_focused(*focused);
             }
-            if window.label() == "tray-menu" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let tray_state = window.state::<TrayState>();
+                if tray_state.minimize_to_tray.load(Ordering::SeqCst) {
                     api.prevent_close();
-                    let _ = window.hide();
-                }
-                return;
-            }
-
-            match event {
-                tauri::WindowEvent::Focused(focused) => {
-                    window.state::<KnobFilterState>().set_focused(*focused);
-                }
-                tauri::WindowEvent::CloseRequested { api, .. } => {
-                    let tray_state = window.state::<TrayState>();
-                    if tray_state.minimize_to_tray.load(Ordering::SeqCst) {
-                        api.prevent_close();
-                        window.state::<KnobFilterState>().set_focused(false);
-                        let _ = window.hide();
-                    } else {
-                        api.prevent_close();
-                        quit_app(window.app_handle());
-                    }
-                }
-                tauri::WindowEvent::Destroyed => {
+                    hide_or_unload_main_window(window.app_handle());
+                } else {
+                    api.prevent_close();
                     quit_app(window.app_handle());
                 }
-                _ => {}
             }
+            tauri::WindowEvent::Destroyed => {
+                let tray_state = window.state::<TrayState>();
+                if tray_state.main_unloading.swap(false, Ordering::SeqCst) {
+                    // Intentional unload to tray in LowMemory mode — keep Gauss alive in tray!
+                    return;
+                }
+                if !tray_state.quitting.load(Ordering::SeqCst) {
+                    quit_app(window.app_handle());
+                }
+            }
+            _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Gauss desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Gauss desktop application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !app_handle.state::<TrayState>().quitting.load(Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
+    });
 }

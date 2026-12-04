@@ -90,6 +90,29 @@ export async function probeDesktopKeyboard(): Promise<boolean> {
   return false;
 }
 
+export type TrayMemoryMode = 'low-memory' | 'instant-reopen';
+
+export async function getTrayMemoryMode(): Promise<TrayMemoryMode> {
+  if (!isTauriDesktop()) return 'low-memory';
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const mode = await invoke<TrayMemoryMode>('get_tray_memory_mode');
+    return mode === 'instant-reopen' ? 'instant-reopen' : 'low-memory';
+  } catch {
+    return 'low-memory';
+  }
+}
+
+export async function setTrayMemoryMode(mode: TrayMemoryMode): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_tray_memory_mode', { mode });
+  } catch {
+    // ignore
+  }
+}
+
 export async function setMinimizeToTray(enabled: boolean): Promise<void> {
   if (!isTauriDesktop()) return;
   try {
@@ -631,6 +654,20 @@ export async function getTrayState(): Promise<TraySnapshot | null> {
     return await invoke<TraySnapshot>('get_tray_state');
   } catch {
     return null;
+  }
+}
+
+export async function listenDesktopWindowResumed(
+  cb: (snap: TraySnapshot) => void
+): Promise<() => void> {
+  if (!isTauriDesktop()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<TraySnapshot>('desktop-window-resumed', (ev) => {
+      if (ev.payload) cb(ev.payload);
+    });
+  } catch {
+    return () => {};
   }
 }
 

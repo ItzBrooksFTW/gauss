@@ -21,7 +21,10 @@ pub const ID_QUIT: usize = 1099;
 const WM_COMMAND: u32 = 0x0111;
 const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
+const WM_SETCURSOR: u32 = 0x0020;
 const WM_MOUSEACTIVATE: u32 = 0x0021;
+const IDC_ARROW: usize = 32512;
+const IDC_HAND: usize = 32649;
 const WM_TIMER: u32 = 0x0113;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -200,6 +203,7 @@ extern "system" {
     fn GetMonitorInfoW(mon: *mut c_void, info: *mut MonitorInfo) -> i32;
     fn SetWindowRgn(hwnd: *mut c_void, rgn: *mut c_void, redraw: i32) -> i32;
     fn LoadCursorW(inst: *mut c_void, name: *const u16) -> *mut c_void;
+    fn SetCursor(hcursor: *mut c_void) -> *mut c_void;
     fn GetClassLongPtrW(hwnd: *mut c_void, index: i32) -> usize;
     fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, value: usize) -> usize;
     fn DrawIconEx(
@@ -1092,6 +1096,15 @@ unsafe extern "system" fn popup_wnd_proc(hwnd: *mut c_void, msg: u32, w_param: u
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE,
+        WM_SETCURSOR => {
+            if (l_param & 0xFFFF) == 1 {
+                let id = HOVER.load(Ordering::Relaxed);
+                let cur = if id >= 0 { IDC_HAND } else { IDC_ARROW };
+                SetCursor(LoadCursorW(std::ptr::null_mut(), cur as *const u16));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, w_param, l_param)
+        }
         WM_DPICHANGED => 0,
         WM_MOUSEMOVE => {
             if !TRACKING.swap(true, Ordering::Relaxed) {
@@ -1106,6 +1119,8 @@ unsafe extern "system" fn popup_wnd_proc(hwnd: *mut c_void, msg: u32, w_param: u
             let (lx, ly) = logical_from_lparam(l_param);
             let id = hit_test(lx, ly);
             if HOVER.swap(id, Ordering::Relaxed) != id {
+                let cur = if id >= 0 { IDC_HAND } else { IDC_ARROW };
+                SetCursor(LoadCursorW(std::ptr::null_mut(), cur as *const u16));
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
