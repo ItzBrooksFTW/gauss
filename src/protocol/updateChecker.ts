@@ -1,7 +1,8 @@
-import { GAUSS_INSTALLER_URL, GAUSS_RELEASES_URL } from './desktopHid';
+import { GAUSS_RELEASES_URL } from './desktopHid';
 
 const LATEST_RELEASE_API = 'https://api.github.com/repos/ItzBrooksFTW/gauss/releases/latest';
-const CACHE_KEY = 'gauss-latest-release-cache-v1';
+const RELEASES_LIST_API = 'https://api.github.com/repos/ItzBrooksFTW/gauss/releases?per_page=5';
+const CACHE_KEY = 'gauss-latest-release-cache-v2';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 
 export interface LatestReleaseInfo {
@@ -22,7 +23,6 @@ export interface UpdateCheckResult {
   downloadUrl: string;
   publishedAt: string | null;
   checkedAt: number;
-  offlineFallback?: boolean;
 }
 
 export interface WebUpdateResult {
@@ -74,6 +74,8 @@ function readCache(): LatestReleaseInfo | null {
     const parsed = JSON.parse(raw) as Partial<LatestReleaseInfo>;
     if (
       typeof parsed.version === 'string' &&
+      typeof parsed.downloadUrl === 'string' &&
+      parsed.downloadUrl.length > 0 &&
       typeof parsed.fetchedAt === 'number' &&
       Date.now() - parsed.fetchedAt < CACHE_TTL_MS
     ) {
@@ -81,7 +83,7 @@ function readCache(): LatestReleaseInfo | null {
         version: parsed.version,
         tag: parsed.tag ?? `v${parsed.version}`,
         releaseUrl: parsed.releaseUrl ?? GAUSS_RELEASES_URL,
-        downloadUrl: parsed.downloadUrl ?? GAUSS_INSTALLER_URL,
+        downloadUrl: parsed.downloadUrl,
         publishedAt: parsed.publishedAt ?? null,
         fetchedAt: parsed.fetchedAt,
       };
@@ -100,6 +102,42 @@ function writeCache(info: LatestReleaseInfo) {
   }
 }
 
+interface GithubReleaseApiItem {
+  tag_name?: string;
+  html_url?: string;
+  published_at?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: { name?: string; browser_download_url?: string }[];
+}
+
+function extractDownloadableRelease(
+  data: GithubReleaseApiItem | null | undefined
+): LatestReleaseInfo | null {
+  if (!data || data.draft || data.prerelease) return null;
+  const tag = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
+  if (!tag) return null;
+
+  const setupAsset = Array.isArray(data.assets)
+    ? data.assets.find(
+        (a) =>
+          a.name?.toLowerCase() === 'gauss-setup.exe' &&
+          typeof a.browser_download_url === 'string' &&
+          a.browser_download_url.length > 0
+      )
+    : undefined;
+  if (!setupAsset?.browser_download_url) return null;
+
+  return {
+    version: normalizeVersion(tag),
+    tag,
+    releaseUrl: data.html_url || GAUSS_RELEASES_URL,
+    downloadUrl: setupAsset.browser_download_url,
+    publishedAt: data.published_at ?? null,
+    fetchedAt: Date.now(),
+  };
+}
+
 export async function fetchLatestGithubRelease(force = false): Promise<LatestReleaseInfo | null> {
   if (!force) {
     const cached = readCache();
@@ -116,30 +154,32 @@ export async function fetchLatestGithubRelease(force = false): Promise<LatestRel
       cache: 'no-store',
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as {
-      tag_name?: string;
-      html_url?: string;
-      published_at?: string;
-      assets?: { name?: string; browser_download_url?: string }[];
-    };
-    const tag = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
-    if (!tag) return null;
+    const data = (await res.json()) as GithubReleaseApiItem;
+    const latestInfo = extractDownloadableRelease(data);
+    if (latestInfo) {
+      writeCache(latestInfo);
+      return latestInfo;
+    }
 
-    const version = normalizeVersion(tag);
-    const setupAsset = Array.isArray(data.assets)
-      ? data.assets.find((a) => a.name?.toLowerCase() === 'gauss-setup.exe')
-      : undefined;
-
-    const info: LatestReleaseInfo = {
-      version,
-      tag,
-      releaseUrl: data.html_url || GAUSS_RELEASES_URL,
-      downloadUrl: setupAsset?.browser_download_url || GAUSS_INSTALLER_URL,
-      publishedAt: data.published_at ?? null,
-      fetchedAt: Date.now(),
-    };
-    writeCache(info);
-    return info;
+    // Latest release tag exists but Gauss-Setup.exe is not attached yet (e.g. mid-upload).
+    // Fall back to the newest published release that actually has Gauss-Setup.exe uploaded.
+    const listRes = await fetch(RELEASES_LIST_API, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: ctrl.signal,
+      cache: 'no-store',
+    });
+    if (!listRes.ok) return null;
+    const items = (await listRes.json()) as unknown;
+    if (!Array.isArray(items)) return null;
+    for (const item of items) {
+      const candidate = extractDownloadableRelease(item as GithubReleaseApiItem);
+      if (candidate) {
+        writeCache(candidate);
+        return candidate;
+      }
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -232,34 +272,17 @@ export async function checkForUpdates(opts: {
   if (shouldCheckBinary) {
     const target: 'desktop' | 'helper' = isDesktop ? 'desktop' : 'helper';
     const currentVersion = normalizeVersion(isDesktop ? appVersion : helperVersion!);
-    const effectiveWebVersion = web?.latestVersion ?? normalizeVersion(appVersion);
 
     if (release) {
-      let latestVersion = release.version;
-      if (target === 'helper' && compareSemver(effectiveWebVersion, latestVersion) > 0) {
-        latestVersion = effectiveWebVersion;
-      }
       binary = {
         target,
         currentVersion,
-        latestVersion,
-        hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+        latestVersion: release.version,
+        hasUpdate: compareSemver(release.version, currentVersion) > 0,
         releaseUrl: release.releaseUrl,
         downloadUrl: release.downloadUrl,
         publishedAt: release.publishedAt,
         checkedAt: Date.now(),
-      };
-    } else if (target === 'helper') {
-      binary = {
-        target: 'helper',
-        currentVersion,
-        latestVersion: effectiveWebVersion,
-        hasUpdate: compareSemver(effectiveWebVersion, currentVersion) > 0,
-        releaseUrl: GAUSS_RELEASES_URL,
-        downloadUrl: GAUSS_INSTALLER_URL,
-        publishedAt: null,
-        checkedAt: Date.now(),
-        offlineFallback: true,
       };
     } else {
       binaryCheckFailed = true;

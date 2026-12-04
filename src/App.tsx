@@ -1645,6 +1645,10 @@ function GaussApp() {
             flashStatus(
               `Web App v${appVersion} & Gauss Helper v${res.binary.currentVersion} are up to date`
             );
+          } else if (helperConnected && res.binaryCheckFailed) {
+            flashStatus(
+              `Web App v${appVersion} is up to date · Could not check GitHub for Helper updates`
+            );
           } else {
             flashStatus(`Gauss Web App v${appVersion} is up to date`);
           }

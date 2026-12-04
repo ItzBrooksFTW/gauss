@@ -208,7 +208,11 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                   {updateStatus.binary.target === 'desktop' ? 'Desktop' : 'Helper'} v
                   {updateStatus.binary.currentVersion} → v{updateStatus.binary.latestVersion}
                 </span>
-              ) : updateStatus && !updateStatus.web?.hasUpdate && !updateStatus.binaryCheckFailed && !updateStatus.webCheckFailed ? (
+              ) : updateStatus?.binaryCheckFailed ? (
+                <span className="rounded-full border border-zinc-700/80 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
+                  GitHub unreachable
+                </span>
+              ) : updateStatus && !updateStatus.web?.hasUpdate && !updateStatus.webCheckFailed ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-300">
                   <CheckCircle2 className="h-3 w-3" /> Up to date
                 </span>
