@@ -7,7 +7,6 @@ import {
   Layers,
   Link2,
   Repeat,
-  Sparkles,
   Timer,
   Unlink,
   X,
@@ -16,11 +15,11 @@ import {
   KEY_BY_IDX,
   UK_ISO_KEYS,
   getFilteredRemapKeycodes,
-  unitsToMm,
   type RemapGroup,
 } from '../data/ukIsoLayout';
-import type { KeyActionMode, KeyHallConfig } from '../protocol/types';
+import type { DeviceSettings, KeyActionMode, KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
+import { DksEditor } from './DksEditor';
 import type { KeyboardHighlightFeature } from './KeyboardVisual';
 import { getKeycodeVisual } from './KeyVisuals';
 import { Tooltip } from './Tooltip';
@@ -31,10 +30,15 @@ interface AdvancedKeysPanelProps {
   onSubTabChange: (tab: AdvSubTab) => void;
   keys: Record<number, KeyHallConfig>;
   actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
+  liveTravel: Record<number, number>;
+  settings: DeviceSettings;
+  travelStepUnits: number;
+  travelShiftMultiplier: number;
   osLayoutMap: Map<string, string>;
   busy: boolean;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
+  onHydrateDksKey?: (keyIdx: number) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
@@ -63,34 +67,24 @@ const PICKER_GROUPS: ('All' | RemapGroup)[] = [
   'Keyboard & Profiles',
 ];
 
-const DKS_STAGES = [
-  { shift: 0, short: '↓ Light', title: 'Stage 1: Light Press (Actuation)' },
-  { shift: 2, short: '↓↓ Bottom', title: 'Stage 2: Deep Press (Bottom-Out)' },
-  { shift: 4, short: '↑ Up', title: 'Stage 3: Partial Release (Above Stage 2)' },
-  { shift: 6, short: '↑↑ Release', title: 'Stage 4: Full Release (Above Actuation)' },
-] as const;
-
-const DKS_ACTION_META = [
-  { val: 0, label: '—', cls: 'border-zinc-800 bg-zinc-950 text-zinc-600 hover:border-zinc-600' },
-  { val: 1, label: 'Tap', cls: 'border-sky-400/60 bg-sky-500/20 text-sky-200' },
-  { val: 2, label: 'Hold', cls: 'border-violet-400/70 bg-violet-500/25 text-violet-200' },
-  { val: 3, label: 'Rel', cls: 'border-amber-400/60 bg-amber-500/20 text-amber-200' },
-] as const;
-
 export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   selectedKeys,
   subTab,
   onSubTabChange,
   keys,
   actionSlots,
+  liveTravel,
+  settings,
+  travelStepUnits,
+  travelShiftMultiplier,
   osLayoutMap,
   busy,
   onUpdateKeys,
   onWriteActionSlot,
+  onHydrateDksKey,
   onRestoreDefaultBaseKeys,
   onHoverFeature,
 }) => {
-  const [draftDks2, setDraftDks2] = useState<number | null>(null);
   const [draftMtDelay, setDraftMtDelay] = useState<number | null>(null);
 
   // Reusable keycode picker modal state for DKS / Mod-Tap / Toggle
@@ -105,10 +99,6 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
   const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
-
-  useEffect(() => {
-    setDraftDks2(null);
-  }, [primaryIdx, primaryCfg?.dksPoint2Units]);
 
   useEffect(() => {
     setDraftMtDelay(null);
@@ -188,26 +178,10 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     }
   };
 
-  const cycleDksStage = async (row: 0 | 1 | 2 | 3, shift: number) => {
-    if (!primaryCfg || selectedList.length === 0) return;
-    const nextActions: [number, number, number, number] = [...primaryCfg.dksActions];
-    const curVal = (nextActions[row] >> shift) & 0x03;
-    const nextVal = (curVal + 1) & 0x03;
-    nextActions[row] = (nextActions[row] & ~(0x03 << shift)) | (nextVal << shift);
-    await onUpdateKeys(selectedList, { dksActions: nextActions });
-  };
-
-  const applyWalkSprintPreset = async () => {
-    if (selectedList.length === 0 || !primaryDef) return;
-    // Slot 0 (key itself): Hold on Stage 1 Down (0b10 << 0), Release on Stage 4 Up (0b11 << 6) -> 0xC2
-    // Slot 1 (LShift 0x00E10000): Hold on Stage 2 Bottom (0b10 << 2), Release on Stage 3 Up (0b11 << 4) -> 0x38
-    await onWriteActionSlot(selectedList, 0, getSlotCode(0) || primaryDef.defaultCode);
-    await onWriteActionSlot(selectedList, 1, 0x00e10000); // LShift
-    await onUpdateKeys(selectedList, {
-      mode: 2,
-      dksPoint2Units: 560, // 2.80 mm
-      dksActions: [0xc2, 0x38, 0x00, 0x00],
-    });
+  const openKeyPicker = (slot: 0 | 1 | 2 | 3, title: string) => {
+    setPickerSearch('');
+    setPickerGroup('All');
+    setPickerTarget({ slot, title });
   };
 
   const filteredPickerKeys = getFilteredRemapKeycodes(pickerGroup, pickerSearch, osLayoutMap);
@@ -394,129 +368,26 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
       {/* DKS (Dynamic Keystroke · Mode 2) */}
       {subTab === 'dks' && (
-        <div
-          key="dks"
-          onMouseEnter={() => onHoverFeature?.('dks')}
-          onMouseLeave={() => onHoverFeature?.(null)}
-          className="animate-panel-in rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5"
-        >
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Dynamic Keystroke (DKS)
-                {primaryIdx !== undefined && (
-                  <span className="ml-2 rounded bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-amber-300">
-                    {labelFor(primaryIdx)}
-                  </span>
-                )}
-              </h3>
-              <p className="text-xs text-zinc-400">
-                Bind up to 4 keys and click any stage cell to cycle <strong>Off → Tap → Hold → Rel</strong>.
-              </p>
-            </div>
-            {primaryCfg && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Tooltip content="Light press holds this key; deep bottom-out (2.80 mm) holds Left Shift">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={applyWalkSprintPreset}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" /> Walk → Sprint Preset
-                  </button>
-                </Tooltip>
-                <Tooltip content={primaryCfg.mode === 2 ? 'Disable DKS on selected key(s)' : 'Enable DKS mode on selected key(s)'}>
-                  <button
-                    disabled={busy}
-                    onClick={() => setKeyMode(primaryCfg.mode === 2 ? 0 : 2)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
-                      primaryCfg.mode === 2
-                        ? 'bg-violet-400 text-zinc-950'
-                        : 'border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-violet-400'
-                    }`}
-                  >
-                    {primaryCfg.mode === 2 ? 'DKS Active — Disable' : 'Enable DKS'}
-                  </button>
-                </Tooltip>
-              </div>
-            )}
-          </div>
-
-          {primaryCfg ? (
-            <div className="space-y-4">
-              {/* 4x4 DKS Binding + Trigger Matrix */}
-              <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
-                <div className="grid min-w-[540px] grid-cols-[190px_repeat(4,1fr)] items-center gap-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Action Key (Slots 1–4)
-                  </div>
-                  {DKS_STAGES.map((st) => (
-                    <Tooltip key={st.shift} content={st.title}>
-                      <div className="cursor-help text-center font-mono text-[10px] font-semibold text-zinc-400">
-                        {st.short}
-                      </div>
-                    </Tooltip>
-                  ))}
-
-                  {([0, 1, 2, 3] as const).map((slot) => (
-                    <React.Fragment key={slot}>
-                      <div className="flex items-center gap-2">
-                        <span className="w-4 font-mono text-[10px] text-zinc-500">{slot + 1}.</span>
-                        {renderSlotButton(slot, `DKS Action ${slot + 1} Key`, 'violet')}
-                      </div>
-                      {DKS_STAGES.map((st) => {
-                        const val = (primaryCfg.dksActions[slot] >> st.shift) & 0x03;
-                        const meta = DKS_ACTION_META[val];
-                        return (
-                          <Tooltip
-                            key={st.shift}
-                            content={`${st.title} — Click to cycle Off / Tap / Hold / Release`}
-                          >
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => cycleDksStage(slot, st.shift)}
-                              className={`w-full rounded-lg border py-1.5 font-mono text-[11px] font-semibold transition ${meta.cls}`}
-                            >
-                              {meta.label}
-                            </button>
-                          </Tooltip>
-                        );
-                      })}
-                    </React.Fragment>
-                  ))}
-                </div>
-              </div>
-
-              {/* Stage 2 Depth Slider */}
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="text-zinc-300">
-                    Deep Actuation Point (Stage 2)
-                  </span>
-                  <span className="font-mono font-semibold text-violet-300">
-                    {unitsToMm(draftDks2 ?? primaryCfg.dksPoint2Units).toFixed(2)} mm
-                  </span>
-                </div>
-                <CommitSlider
-                  min={40}
-                  max={660}
-                  step={10}
-                  accent="violet"
-                  showSteppers
-                  value={primaryCfg.dksPoint2Units}
-                  onDraftChange={setDraftDks2}
-                  onCommit={(v) => onUpdateKeys(selectedList, { dksPoint2Units: v })}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-              Select a key above to configure DKS.
-            </div>
-          )}
-        </div>
+        <DksEditor
+          selectedList={selectedList}
+          primaryIdx={primaryIdx}
+          primaryCfg={primaryCfg}
+          keys={keys}
+          liveTravel={liveTravel}
+          settings={settings}
+          travelStepUnits={travelStepUnits}
+          travelShiftMultiplier={travelShiftMultiplier}
+          osLayoutMap={osLayoutMap}
+          busy={busy}
+          labelFor={labelFor}
+          getSlotCode={getSlotCode}
+          onOpenPicker={openKeyPicker}
+          onUpdateKeys={onUpdateKeys}
+          onWriteActionSlot={onWriteActionSlot}
+          onHydrateDksKey={onHydrateDksKey}
+          onRestoreDefaultBaseKeys={onRestoreDefaultBaseKeys}
+          onHoverFeature={onHoverFeature}
+        />
       )}
 
       {/* Mod-Tap (Mode 3) */}

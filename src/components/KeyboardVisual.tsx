@@ -10,6 +10,8 @@ import {
   WASD_INDICES,
   getBoardKeys,
   formatUnitsMm,
+  getSwitchMaxTravelMm,
+  mmToUnits,
   type PhysicalLayout,
 } from '../data/ukIsoLayout';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
@@ -1168,7 +1170,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const cfg = keys[k.keyIdx];
               const isSelected = selectedKeys.has(k.keyIdx);
               const travel = liveTravel[k.keyIdx] ?? 0;
-              const travelPct = Math.min(100, Math.round((travel / 700) * 100));
+              const maxUnits = mmToUnits(getSwitchMaxTravelMm(cfg?.switchTypeId));
+              const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
+              const travelPct = Math.min(100, Math.round((clampedTravel / maxUnits) * 100));
               const isPressed = cfg ? travel >= cfg.actuationUnits : travel > 60;
               const adc = liveAdc[k.keyIdx];
 
@@ -1258,8 +1262,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 bottomReadout = gpBadge ? gpBadge.short : '';
               } else if (activeTab === 'diagnostics') {
                 bottomReadout =
-                  travel > 0
-                    ? `${formatUnitsMm(travel)}`
+                  clampedTravel > 0
+                    ? `${formatUnitsMm(clampedTravel)}`
                     : adc !== undefined
                       ? `${adc}`
                       : '—';
@@ -1274,8 +1278,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     }
                   } else if (cfg.mode === 3) {
                     bottomReadout = modTapHoldVisual?.short ?? '';
+                  } else if (cfg.mode === 2) {
+                    bottomReadout = `↓${formatUnitsMm(cfg.dksActuationUnits)}`;
                   } else {
-                    bottomReadout = cfg.mode === 2 ? 'DKS' : 'TGL';
+                    bottomReadout = 'TGL';
                   }
                 }
               } else if (activeTab === 'keymap' || activeTab === 'macros') {
@@ -1860,7 +1866,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const boundCode = keymap[hk.keyIdx] ?? (activeLayer === 'base' ? hk.defaultCode : 0);
               const boundMeta = getKeycodeVisual(boundCode, osLayoutMap);
               const BoundIcon = boundMeta.icon;
-              const hTravel = liveTravel[hk.keyIdx] ?? 0;
+              const hMaxUnits = mmToUnits(getSwitchMaxTravelMm(hcfg?.switchTypeId));
+              const hTravel = Math.min(hMaxUnits, Math.max(0, liveTravel[hk.keyIdx] ?? 0));
               const hAdc = liveAdc[hk.keyIdx];
               const hRgb = perKeyRgb[hk.keyIdx];
               const partnerKey =
@@ -1995,10 +2002,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       {hcfg.mode === 2 && (
                         <div className="flex items-center justify-between">
                           <span className="inline-flex items-center gap-1 text-violet-300">
-                            <ModeBadgeIcons.DKS className="h-2.5 w-2.5 text-violet-400" /> DKS Stage 2
+                            <ModeBadgeIcons.DKS className="h-2.5 w-2.5 text-violet-400" /> DKS Shallow
                           </span>
                           <span className="font-mono font-semibold text-violet-300">
-                            {formatUnitsMm(hcfg.dksPoint2Units)} mm
+                            ↓{formatUnitsMm(hcfg.dksActuationUnits)} mm
                           </span>
                         </div>
                       )}

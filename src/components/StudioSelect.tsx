@@ -156,7 +156,7 @@ export function StudioSelect<T extends string | number>({
   }, [open, activeIdx, options, onChange]);
 
   const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (disabled) return;
+    if (disabled || e.defaultPrevented) return;
     if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
       setOpen(true);

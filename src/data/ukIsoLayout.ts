@@ -198,6 +198,11 @@ export function normalizeSwitchTypeId(id: number): number {
   return 0x18;
 }
 
+export function getSwitchMaxTravelMm(switchTypeId?: number): number {
+  const normalized = normalizeSwitchTypeId(switchTypeId ?? 0x18);
+  return SWITCH_TYPES.find((sw) => sw.id === normalized)?.maxTravelMm ?? 3.4;
+}
+
 export const POLLING_RATES = [
   { code: 0, hz: 8000, short: '8K', label: '8000 Hz', ms: '0.125 ms' },
   { code: 1, hz: 4000, short: '4K', label: '4000 Hz', ms: '0.25 ms' },

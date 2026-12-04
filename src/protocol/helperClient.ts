@@ -18,15 +18,24 @@ type StatusCb = (connected: boolean) => void;
 type PhaseCb = (phase: HelperPhase) => void;
 type EventCb = (payload: unknown) => void;
 
+const webClientId: string = (() => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `web-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+})();
+
 let helperConnected = false;
 let helperVersion: string | null = null;
 let helperPhase: HelperPhase = isTauri() ? 'unavailable' : 'checking';
+let desktopDetected = false;
 let eventSource: EventSource | null = null;
 let monitorStarted = false;
 let launchInFlight: Promise<boolean> | null = null;
 
 const statusListeners = new Set<StatusCb>();
 const phaseListeners = new Set<PhaseCb>();
+const desktopListeners = new Set<StatusCb>();
 const eventListeners = new Map<string, Set<EventCb>>();
 
 function isTauri(): boolean {
@@ -42,6 +51,12 @@ function setPhase(next: HelperPhase) {
   if (helperPhase === next) return;
   helperPhase = next;
   for (const cb of phaseListeners) cb(next);
+}
+
+function setDesktopDetected(next: boolean) {
+  if (desktopDetected === next) return;
+  desktopDetected = next;
+  for (const cb of desktopListeners) cb(next);
 }
 
 function setConnected(next: boolean, version: string | null = null) {
@@ -142,6 +157,15 @@ export function getHelperVersion(): string | null {
   return helperConnected ? helperVersion : null;
 }
 
+export function isDesktopAppDetected(): boolean {
+  return !isTauri() && desktopDetected;
+}
+
+export function subscribeDesktopDetected(cb: StatusCb): () => void {
+  desktopListeners.add(cb);
+  return () => desktopListeners.delete(cb);
+}
+
 export function subscribeHelperStatus(cb: StatusCb): () => void {
   statusListeners.add(cb);
   return () => statusListeners.delete(cb);
@@ -171,23 +195,36 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${HELPER_BASE}/api/health`, {
-      method: 'GET',
-      signal: ctrl.signal,
-      cache: 'no-store',
-    });
+    const res = await fetch(
+      `${HELPER_BASE}/api/health?client=web&id=${encodeURIComponent(webClientId)}`,
+      {
+        method: 'GET',
+        signal: ctrl.signal,
+        cache: 'no-store',
+      },
+    );
     if (!res.ok) {
+      setDesktopDetected(false);
       setConnected(false);
       return false;
     }
     const data = (await res.json()) as Partial<HelperHealth>;
+    if (data?.ok && data.name === 'gauss-desktop') {
+      setDesktopDetected(true);
+      setConnected(false);
+      setPhase('unavailable');
+      return false;
+    }
     if (data?.ok && data.name === 'gauss-helper') {
+      setDesktopDetected(false);
       setConnected(true, data.version ?? '1.0.7');
       return true;
     }
+    setDesktopDetected(false);
     setConnected(false);
     return false;
   } catch {
+    setDesktopDetected(false);
     setConnected(false);
     return false;
   } finally {
@@ -211,6 +248,9 @@ export function tryLaunchHelper(): Promise<boolean> {
     setPhase('checking');
     if (await probeHelper(450)) {
       return true;
+    }
+    if (desktopDetected) {
+      return false;
     }
 
     if (isWindowsBrowser()) {
@@ -249,6 +289,24 @@ export function startHelperMonitor(): void {
   window.addEventListener('focus', () => {
     if (!launchInFlight) {
       void probeHelper(700);
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !launchInFlight) {
+      void probeHelper(700);
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (!desktopDetected) return;
+    const leaveUrl = `${HELPER_BASE}/api/web-leave?id=${encodeURIComponent(webClientId)}`;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(leaveUrl);
+      } else if (typeof fetch !== 'undefined') {
+        void fetch(leaveUrl, { method: 'POST', keepalive: true });
+      }
+    } catch {
+      // ignore
     }
   });
 }

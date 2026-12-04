@@ -4,10 +4,12 @@ import {
   getHelperVersion,
   helperGet,
   helperPost,
+  isDesktopAppDetected,
   isHelperConnected,
   onHelperEvent,
   probeHelper,
   startHelperMonitor,
+  subscribeDesktopDetected,
   subscribeHelperPhase,
   subscribeHelperStatus,
   tryLaunchHelper,
@@ -18,9 +20,11 @@ export {
   createHelperHidLink,
   getHelperPhase,
   getHelperVersion,
+  isDesktopAppDetected,
   isHelperConnected,
   probeHelper,
   startHelperMonitor,
+  subscribeDesktopDetected,
   subscribeHelperPhase,
   subscribeHelperStatus,
   tryLaunchHelper,
@@ -37,6 +41,31 @@ export function isTauriDesktop(): boolean {
 
 export function hasNativeBackend(): boolean {
   return isTauriDesktop() || isHelperConnected();
+}
+
+export async function getWebAppActive(): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('get_web_app_active');
+  } catch {
+    return false;
+  }
+}
+
+export async function listenWebAppPresenceChanged(
+  cb: (active: boolean) => void,
+): Promise<() => void> {
+  if (!isTauriDesktop()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    const unlisten = await listen<{ active?: boolean }>('web-app-presence-changed', (ev) => {
+      cb(Boolean(ev.payload?.active));
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
 }
 
 export async function probeDesktopKeyboard(): Promise<boolean> {

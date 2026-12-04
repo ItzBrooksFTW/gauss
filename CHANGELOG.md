@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to **Gauss** are tracked here under `[Unreleased]` so release notes are ready when needed.
+
+## [Unreleased]
+
+### Added
+- Separate GitHub Pages deployment workflow (`.github/workflows/deploy-testing.yml`) for the `testing` branch at `/testing/` without overwriting the `main` production site
+- Mutual Web App & Desktop App detection: when both the Web App and Desktop App are open simultaneously, both grey out their UIs and prompt that only 1 instance should be used at a time
+- App Key Guard (ON by default in App Settings): prevents `Tab` focus navigation and `Space` button activation or page scrolling while testing keys in Gauss
+- V509 RGB animator, directional lighting, custom tooltips, and UI polish (`2f43d3f`)
+- Platform support detection and notice/unsupported-platform UI (`src/utils/platformSupport.ts`, `src/components/PlatformNoticeCard.tsx`, `src/components/UnsupportedPlatformScreen.tsx`)
+- Inline click step size (`0.005`–`0.10 mm`) and Shift-click multiplier (`×2`–`×20`) selector in the Performance tab preset bar, persisted locally
+
+### Changed
+- Redesigned the RGB color picker (`StudioColorPicker`) to match the app's dark anodized studio theme with a 2D saturation/brightness pad, hue slider, Hex and R/G/B inputs, and quick swatches across both Global RGB and Per-Key Painter
+- Redesigned the DKS (Dynamic Keystroke) editor to an industry-standard 4-stage node-and-span timeline (click nodes to Tap, drag across nodes to Hold & Release, live travel depth bar & real-time stage/output highlighting, plus Walk → Sprint, Double Tap, and Tap · Deep Hold presets)
+- Updated `README.md` with non-clickable Gauss logo and brand heading
+- Expanded Rapid Trigger sensitivity range to `0.005–2.500 mm` (`0.005 mm` steps) and Actuation/Release step size to `0.005 mm` with 3-decimal `.xx5` display precision across sliders, keycaps, visualizer, and diagnostics
+
+### Fixed
+- Fixed V509 DKS (Dynamic Keystroke) not working on hardware: corrected `CMD 0x65 sub 0x08` 2-bit stage encoding to use V509 continuous-hold spans (`val = 3`, also avoiding a stock V509 `0x0040` stuck-key quirk on fast release), corrected `CMD 0x65 sub 0x04` to configure Stage 1 Shallow Actuation (with Stage 2 reflecting hardware bottom-out), added on-demand DKS flash hydration, prevented `0x0A`/`0x65` write races, and cleanly cleared Rapid Trigger / SOCD conflicts when enabling DKS
+- Made the main workspace scroll container full-width so scrolling works from the outer margins on wide screens across App Settings, Live Telemetry, Gamepad, and Macros tabs
+- Fixed `-` / `+` stepper buttons losing their outline or sticking in a pressed state when Shift-clicking
+- Fixed Live Telemetry oscilloscope, Travel Depth readout, and keycap travel bars displaying up to `3.60 mm` on `3.40 mm` Akko Astrolink switches by scaling and clamping live travel UI to each switch profile's `maxTravelMm` (with raw firmware reading shown in a tooltip when exceeded)

@@ -17,6 +17,7 @@ import {
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
+import { StudioColorPicker } from './StudioColorPicker';
 import { StudioSelect } from './StudioSelect';
 import { Tooltip } from './Tooltip';
 
@@ -46,15 +47,6 @@ function rgbToHex(r: number, g: number, b: number): string {
       .map((n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0'))
       .join('')
   );
-}
-
-function hexToRgb(hex: string): RgbColor {
-  const clean = hex.replace('#', '');
-  return {
-    r: parseInt(clean.slice(0, 2), 16) || 0,
-    g: parseInt(clean.slice(2, 4), 16) || 0,
-    b: parseInt(clean.slice(4, 6), 16) || 0,
-  };
 }
 
 const BRUSH_SWATCHES: { name: string; color: RgbColor }[] = [
@@ -322,31 +314,21 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               })}
 
               {/* Merged Custom + Color Picker Button */}
-              <label
-                onClick={() => {
+              <StudioColorPicker
+                value={{ r: rgb.r, g: rgb.g, b: rgb.b }}
+                disabled={busy || globalColorDisabled}
+                active={rgb.colorPreset === 8 && !(rgb.r === 0 && rgb.g === 255 && rgb.b === 255)}
+                label="Custom"
+                ariaLabel="Custom RGB color"
+                onOpen={() => {
                   if (!globalColorDisabled && rgb.colorPreset !== 8) {
                     void onUpdateRgb({ ...rgb, colorPreset: 8 });
                   }
                 }}
-                className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition ${
-                  rgb.colorPreset === 8 && !(rgb.r === 0 && rgb.g === 255 && rgb.b === 255)
-                    ? 'border-amber-400 bg-zinc-800 text-zinc-100'
-                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-600'
-                }`}
-              >
-                <input
-                  type="color"
-                  disabled={busy || globalColorDisabled}
-                  value={rgbToHex(rgb.r, rgb.g, rgb.b)}
-                  onChange={(e) => {
-                    const c = hexToRgb(e.target.value);
-                    void onUpdateRgb({ ...rgb, colorPreset: 8, r: c.r, g: c.g, b: c.b });
-                  }}
-                  className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span>Custom</span>
-                <span className="font-mono text-[10px] opacity-80">{rgbToHex(rgb.r, rgb.g, rgb.b)}</span>
-              </label>
+                onCommit={(c) => {
+                  void onUpdateRgb({ ...rgb, colorPreset: 8, r: c.r, g: c.g, b: c.b });
+                }}
+              />
             </div>
           </div>
         </div>
@@ -449,17 +431,11 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 );
               })}
 
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200">
-                <input
-                  type="color"
-                  value={rgbToHex(brushColor.r, brushColor.g, brushColor.b)}
-                  onChange={(e) => onChangeBrushColor(hexToRgb(e.target.value))}
-                  className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span className="font-mono text-[11px]">
-                  {rgbToHex(brushColor.r, brushColor.g, brushColor.b)}
-                </span>
-              </label>
+              <StudioColorPicker
+                value={brushColor}
+                onChange={onChangeBrushColor}
+                ariaLabel="Per-key brush color"
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">

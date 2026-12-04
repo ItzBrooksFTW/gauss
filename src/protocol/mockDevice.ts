@@ -68,7 +68,7 @@ export class MockAkkoTransport implements KeyboardTransport {
         topDeadzoneUnits: 0,
         bottomDeadzoneUnits: 20,
         socdPartnerIdx: isA ? 21 : isD ? 9 : 0xff,
-        dksPoint2Units: 600,
+        dksActuationUnits: 200,
         dksActions: [0, 0, 0, 0],
         modTapDelay: 40,
         switchTypeId: 0x18,
@@ -295,6 +295,28 @@ export class MockAkkoTransport implements KeyboardTransport {
     this.state.actionSlots[slot][keyIdx] = code;
     if (slot === 0) this.state.keymaps.base[keyIdx] = code;
     this.log('TX', 0x0a, [profile, keyIdx, 0, 4, 1, slot], `Action Slot S${slot} k${keyIdx}`);
+  }
+
+  async readDksKeyConfig(
+    _profile: number,
+    keyIdx: number
+  ): Promise<{
+    dksActions: [number, number, number, number];
+    slots: Record<1 | 2 | 3, number>;
+  }> {
+    const cfg = this.state.keys[keyIdx];
+    const actions: [number, number, number, number] = cfg
+      ? [...cfg.dksActions]
+      : [0, 0, 0, 0];
+    this.log('RX', 0xe5, [0x08, 0, keyIdx], `Read DKS Actions k${keyIdx}`);
+    return {
+      dksActions: actions,
+      slots: {
+        1: this.state.actionSlots[1][keyIdx] ?? 0,
+        2: this.state.actionSlots[2][keyIdx] ?? 0,
+        3: this.state.actionSlots[3][keyIdx] ?? 0,
+      },
+    };
   }
 
   async readMacroSlot(slot: number): Promise<MacroSlot> {

@@ -1,10 +1,12 @@
 mod gamepad;
 mod hid;
 mod knob_filter;
+mod web_presence;
 
 use gamepad::{GamepadConfig, GamepadLivePreview, GamepadState};
 use hid::HidState;
 use knob_filter::{KnobFilterState, KnobFilterStats};
+use web_presence::WebPresenceState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -1048,7 +1050,9 @@ pub fn run() {
         .manage(KnobFilterState::default())
         .manage(GamepadState::default())
         .manage(OsdState::default())
+        .manage(WebPresenceState::default())
         .setup(move |app| {
+            web_presence::start(app.handle().clone());
             // Install WH_KEYBOARD_LL + focused hotkey subclass directly on Tauri's main Win32 UI thread
             #[cfg(windows)]
             let main_hwnd = app
@@ -1144,6 +1148,7 @@ pub fn run() {
             tray_toggle_gamepad,
             app_quit,
             save_json_file_dialog,
+            web_presence::get_web_app_active,
         ])
         .on_window_event(|window, event| {
             if window.label() == "osd-toast" {

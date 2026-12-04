@@ -23,9 +23,9 @@ export interface KeyHallConfig {
   bottomDeadzoneUnits: number;
   /** SOCD paired partner keyIdx (0..89, or 0xFF when unpaired) */
   socdPartnerIdx: number;
-  /** DKS second actuation point (units) */
-  dksPoint2Units: number;
-  /** DKS 4-stage action bitmasks (CMD 0x65 sub 0x08) */
+  /** DKS shallow actuation point — Stage 1 ↓ / Stage 4 ↑↑ (CMD 0x65 sub 0x04, units; Stage 2 is hardware bottom-out) */
+  dksActuationUnits: number;
+  /** DKS 4-stage action bitmasks per slot 0..3 (CMD 0x65 sub 0x08; 2 bits/stage: 0=Off/Rel, 1=Tap, 2=Single-Hold, 3=Continuous Hold Span) */
   dksActions: [number, number, number, number];
   /** Mod-Tap hold delay (in 5ms TMR4 ticks) */
   modTapDelay: number;
@@ -192,6 +192,14 @@ export interface KeyboardTransport {
     keyIdx: number,
     code: number
   ): Promise<void>;
+  /** Read a single key's stored DKS action bytes (CMD 0xE5 sub 0x08) and slots 1..3 (CMD 0x8A) on demand */
+  readDksKeyConfig(
+    profile: number,
+    keyIdx: number
+  ): Promise<{
+    dksActions: [number, number, number, number];
+    slots: Record<1 | 2 | 3, number>;
+  }>;
 
   // Onboard hardware macros (16 slots in flash @ 0x0802B800 via CMD 0x8B / 0x0B)
   readMacroSlot(slot: number): Promise<MacroSlot>;

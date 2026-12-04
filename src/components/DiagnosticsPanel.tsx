@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Compass, Radio, Sparkles } from 'lucide-react';
-import { KEY_BY_IDX, formatUnitsMm, unitsToMm, type PhysicalLayout } from '../data/ukIsoLayout';
+import { KEY_BY_IDX, formatUnitsMm, getSwitchMaxTravelMm, mmToUnits, unitsToMm, type PhysicalLayout } from '../data/ukIsoLayout';
 import type { DeviceSettings, KeyHallConfig, KeyboardSnapshot } from '../protocol/types';
 import { CalibrationWizardModal } from './CalibrationWizardModal';
 import { KeyboardHealthAuditor } from './KeyboardHealthAuditor';
@@ -122,12 +122,14 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   })();
 
   const actMm = keyCfg ? unitsToMm(keyCfg.actuationUnits) : 1.6;
-  const maxMm = 3.55;
+  const maxMm = getSwitchMaxTravelMm(keyCfg?.switchTypeId);
+  const maxUnits = mmToUnits(maxMm);
+  const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
 
   const polyPoints = wave
     .map((u, i) => {
       const x = (i / (HISTORY_LEN - 1)) * 320;
-      const y = 8 + (Math.min(710, u) / 710) * 104;
+      const y = 8 + (Math.min(maxUnits, Math.max(0, u)) / maxUnits) * 104;
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     })
     .join(' ');
@@ -241,8 +243,15 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
         <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
             <div className="text-[10px] uppercase tracking-wider text-zinc-500">Travel Depth</div>
-            <div className="mt-0.5 font-mono text-sm font-bold text-sky-300">
-              {formatUnitsMm(travel)} mm
+            <div className="mt-0.5 flex items-baseline gap-1.5 font-mono text-sm font-bold text-sky-300">
+              <span>{formatUnitsMm(clampedTravel)} mm</span>
+              {travel > maxUnits && (
+                <Tooltip content={`Raw firmware telemetry: ${formatUnitsMm(travel)} mm (clamped to ${maxMm.toFixed(2)} mm switch travel)`}>
+                  <span className="cursor-help text-[10px] font-medium text-zinc-500 underline decoration-zinc-700 decoration-dotted underline-offset-2">
+                    max
+                  </span>
+                </Tooltip>
+              )}
             </div>
           </div>
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">

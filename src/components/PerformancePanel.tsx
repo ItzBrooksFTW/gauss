@@ -418,11 +418,13 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   {separateRelease && !rtEnabled ? 'Actuation Point (↓)' : 'Actuation Point'}
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  {rtEnabled
-                    ? 'Initial trigger depth (RT handles release)'
-                    : separateRelease
-                      ? 'Press trigger depth (↓)'
-                      : 'Press & release depth'}
+                  {primaryCfg?.mode === 2
+                    ? 'Overridden by DKS (configured in Advanced Keys)'
+                    : rtEnabled
+                      ? 'Initial trigger depth (RT handles release)'
+                      : separateRelease
+                        ? 'Press trigger depth (↓)'
+                        : 'Press & release depth'}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -556,7 +558,15 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 <button
                   type="button"
                   disabled={controlsDisabled}
-                  onClick={() => onUpdateKeys(selectedList, { rtEnabled: !rtEnabled })}
+                  onClick={() => {
+                    const nextRt = !rtEnabled;
+                    onUpdateKeys(
+                      selectedList,
+                      nextRt && primaryCfg?.mode === 2
+                        ? { rtEnabled: true, mode: 0 }
+                        : { rtEnabled: nextRt }
+                    );
+                  }}
                   className={`rounded-full px-3 py-1 text-[11px] font-bold tracking-wide transition disabled:pointer-events-none disabled:opacity-40 ${
                     rtEnabled
                       ? 'bg-sky-400 text-zinc-950 shadow-[0_0_12px_rgba(56,189,248,0.4)]'

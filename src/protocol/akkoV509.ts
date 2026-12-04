@@ -764,7 +764,7 @@ export class AkkoV509Transport implements KeyboardTransport {
       [0x01, 'Release'],
       [0x02, 'RT Press'],
       [0x03, 'RT Release'],
-      [0x04, 'DKS2'],
+      [0x04, 'DKS Shallow'],
       [0x06, 'Bottom DZ'],
     ];
     const u8Specs: [number, string][] = [
@@ -918,7 +918,7 @@ export class AkkoV509Transport implements KeyboardTransport {
         topDeadzoneUnits: topDz[idx] ?? 0,
         bottomDeadzoneUnits: bottomDz[idx] ?? 0,
         socdPartnerIdx: socdPartner[idx] ?? 0xff,
-        dksPoint2Units: dks2[idx] || 600,
+        dksActuationUnits: dks2[idx] || 200,
         dksActions: [0, 0, 0, 0],
         modTapDelay: mtDelay[idx] || 40,
         switchTypeId: switchTypes[idx] ?? 0x18,
@@ -1408,14 +1408,14 @@ export class AkkoV509Transport implements KeyboardTransport {
           label: `RT Release k${keyIdx}`,
         });
       }
-      if (merged.dksPoint2Units !== base.dksPoint2Units) {
+      if (merged.dksActuationUnits !== base.dksActuationUnits) {
         hallOps.push({
           sub: 0x04,
           keyIdx,
-          bytes: [merged.dksPoint2Units & 0xff, (merged.dksPoint2Units >> 8) & 0xff],
-          prevBytes: [base.dksPoint2Units & 0xff, (base.dksPoint2Units >> 8) & 0xff],
+          bytes: [merged.dksActuationUnits & 0xff, (merged.dksActuationUnits >> 8) & 0xff],
+          prevBytes: [base.dksActuationUnits & 0xff, (base.dksActuationUnits >> 8) & 0xff],
           kind: 'u16',
-          label: `DKS2 k${keyIdx}`,
+          label: `DKS Shallow k${keyIdx}`,
         });
       }
       if (merged.modTapDelay !== base.modTapDelay) {
@@ -1517,6 +1517,39 @@ export class AkkoV509Transport implements KeyboardTransport {
       `Action Slot S${slot} k${keyIdx} -> 0x${(code >>> 0).toString(16)}`,
       [code & 0xff, (code >> 8) & 0xff, (code >> 16) & 0xff, (code >> 24) & 0xff]
     );
+  }
+
+  async readDksKeyConfig(
+    profile: number,
+    keyIdx: number
+  ): Promise<{
+    dksActions: [number, number, number, number];
+    slots: Record<1 | 2 | 3, number>;
+  }> {
+    // CMD 0xE5 sub 0x08 returns 4 bytes at res[0..3]; single-key CMD 0x8A writes 4 bytes at res[8..11] (FUN_08012ee4 L12365)
+    const [rDks, rS1, rS2, rS3] = await this.transactBatch([
+      { cmd: 0xe5, args: [0x08, 0, keyIdx & 0xff], note: `Read DKS Actions k${keyIdx}` },
+      { cmd: 0x8a, args: [profile & 3, keyIdx & 0xff, 0, 1], note: `Read Action Slot S1 k${keyIdx}` },
+      { cmd: 0x8a, args: [profile & 3, keyIdx & 0xff, 0, 2], note: `Read Action Slot S2 k${keyIdx}` },
+      { cmd: 0x8a, args: [profile & 3, keyIdx & 0xff, 0, 3], note: `Read Action Slot S3 k${keyIdx}` },
+    ]);
+    const decodeSingleCode = (res: Uint8Array): number => {
+      const code =
+        ((res[8] ?? 0) |
+          ((res[9] ?? 0) << 8) |
+          ((res[10] ?? 0) << 16) |
+          ((res[11] ?? 0) << 24)) >>>
+        0;
+      return code === 0xffffffff ? 0 : code;
+    };
+    return {
+      dksActions: [rDks[0] ?? 0, rDks[1] ?? 0, rDks[2] ?? 0, rDks[3] ?? 0],
+      slots: {
+        1: decodeSingleCode(rS1),
+        2: decodeSingleCode(rS2),
+        3: decodeSingleCode(rS3),
+      },
+    };
   }
 
   async writeKeymapEntry(

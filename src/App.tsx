@@ -28,6 +28,7 @@ import {
 } from './components/AdvancedKeysPanel';
 import { AppSettingsPanel } from './components/AppSettingsPanel';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
+import { InstanceConflictOverlay } from './components/InstanceConflictOverlay';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel';
 import {
   GAMEPAD_TARGET_BY_ID,
@@ -74,20 +75,25 @@ import {
   gamepadSetHotkey,
   getHelperPhase,
   getHelperVersion,
+  getWebAppActive,
   hideToTray,
+  isDesktopAppDetected,
   isHelperConnected,
   isTauriDesktop,
   listenGamepadHotkeyPressed,
   listenTrayGamepadToggle,
   listenTrayKnobFilterToggle,
   listenTrayProfileSwitch,
+  listenWebAppPresenceChanged,
   probeDesktopKeyboard,
+  probeHelper,
   quitDesktopApp,
   saveJsonFileDialog,
   setKnobFilter,
   setMinimizeToTray,
   showOsdToast,
   startHelperMonitor,
+  subscribeDesktopDetected,
   subscribeHelperPhase,
   subscribeHelperStatus,
   syncHelperPrefs,
@@ -194,6 +200,7 @@ function GaussApp() {
   const [perKeyUndoStack, setPerKeyUndoStack] = useState<Record<number, RgbColor>[]>([]);
   const [perKeyRedoStack, setPerKeyRedoStack] = useState<Record<number, RgbColor>[]>([]);
   const [macroSlots, setMacroSlots] = useState<Record<number, MacroSlot>>({});
+  const hydratedDksKeysRef = useRef<Set<string>>(new Set());
   const [pendingRemapConfirm, setPendingRemapConfirm] = useState<{
     keyIdx: number;
     layer: KeymapLayerId;
@@ -221,6 +228,14 @@ function GaussApp() {
       return localStorage.getItem('gauss-reduce-motion') === 'true';
     } catch {
       return false;
+    }
+  });
+  const [appKeyGuard, setAppKeyGuardState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gauss-app-key-guard');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
     }
   });
   const [travelStepUnits, setTravelStepUnitsState] = useState<number>(() => {
@@ -345,6 +360,54 @@ function GaussApp() {
     document.documentElement.classList.toggle('reduce-motion', reduceMotion);
   }, [reduceMotion]);
 
+  useEffect(() => {
+    if (!appKeyGuard) return;
+    const isTextEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() ?? 'text';
+        return !['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'color', 'file'].includes(
+          type
+        );
+      }
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Tab' && e.code !== 'Space') {
+        return;
+      }
+      if (isTextEditable(e.target)) return;
+      if (e.code === 'Space' && document.querySelector('[role="listbox"]') !== null) return;
+      e.preventDefault();
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const interactive = target?.closest(
+        'button, [role="button"], [role="combobox"], input[type="range"], input[type="checkbox"]'
+      ) as HTMLElement | null;
+      if (!interactive) return;
+      window.setTimeout(() => {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && !isTextEditable(active)) {
+          active.blur();
+        }
+      }, 0);
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+    };
+  }, [appKeyGuard]);
+
   const flashStatus = useCallback((msg: string) => {
     setStatusMsg(msg);
     window.setTimeout(() => setStatusMsg((prev) => (prev === msg ? null : prev)), 2500);
@@ -447,6 +510,12 @@ function GaussApp() {
             if (!transportRef.current?.isConnected) return;
             try {
               const refreshed = await transportRef.current.readFullSnapshot();
+              hydratedDksKeysRef.current.clear();
+              for (const cfg of Object.values(refreshed.keys)) {
+                if (cfg.mode === 2) {
+                  hydratedDksKeysRef.current.add(`${refreshed.settings.profile}:${cfg.keyIdx}`);
+                }
+              }
               setSnapshot(refreshed);
               if (ev.kind === 'profile') {
                 flashStatus(`Keyboard switched to Profile ${ev.profile + 1}`);
@@ -466,6 +535,12 @@ function GaussApp() {
       setPerKeyUndoStack([]);
       setPerKeyRedoStack([]);
       setMacroSlots({});
+      hydratedDksKeysRef.current.clear();
+      for (const cfg of Object.values(snap.keys)) {
+        if (cfg.mode === 2) {
+          hydratedDksKeysRef.current.add(`${snap.settings.profile}:${cfg.keyIdx}`);
+        }
+      }
       try {
         await transport.setLiveTravelStream(true, (ev) => {
           setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
@@ -506,6 +581,7 @@ function GaussApp() {
       setLiveTravel({});
       setLiveAdc({});
       setMacroSlots({});
+      hydratedDksKeysRef.current.clear();
     } finally {
       setBusyTask(null);
     }
@@ -523,6 +599,12 @@ function GaussApp() {
       setPerKeyUndoStack([]);
       setPerKeyRedoStack([]);
       setMacroSlots({});
+      hydratedDksKeysRef.current.clear();
+      for (const cfg of Object.values(snap.keys)) {
+        if (cfg.mode === 2) {
+          hydratedDksKeysRef.current.add(`${snap.settings.profile}:${cfg.keyIdx}`);
+        }
+      }
       flashStatus('Synced settings from keyboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -784,6 +866,12 @@ function GaussApp() {
       setPerKeyUndoStack([]);
       setPerKeyRedoStack([]);
       setMacroSlots({});
+      hydratedDksKeysRef.current.clear();
+      for (const cfg of Object.values(refreshed.keys)) {
+        if (cfg.mode === 2) {
+          hydratedDksKeysRef.current.add(`${refreshed.settings.profile}:${cfg.keyIdx}`);
+        }
+      }
       flashStatus(`Switched to Profile ${profile + 1}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -997,6 +1085,12 @@ function GaussApp() {
 
         if (delta.profile !== prev.settings.profile) {
           const refreshed = await tr.readFullSnapshot();
+          hydratedDksKeysRef.current.clear();
+          for (const cfg of Object.values(refreshed.keys)) {
+            if (cfg.mode === 2) {
+              hydratedDksKeysRef.current.add(`${refreshed.settings.profile}:${cfg.keyIdx}`);
+            }
+          }
           setSnapshot(refreshed);
           setActiveLayer('base');
           flashStatus(`Keyboard switched to Profile ${delta.profile + 1}`);
@@ -1222,12 +1316,14 @@ function GaussApp() {
     slot: 0 | 1 | 2 | 3,
     code: number
   ) => {
-    if (!transportRef.current || !snapshot || indices.length === 0) return;
+    const transport = transportRef.current;
+    const currentSnap = snapshotRef.current;
+    if (!transport || !currentSnap || indices.length === 0) return;
     const allowedIndices =
       slot === 0
         ? indices.filter((idx) => {
             const cur =
-              snapshot.keymaps.base?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
+              currentSnap.keymaps.base?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
             return !isHardlockedKeycode(cur);
           })
         : indices;
@@ -1235,8 +1331,10 @@ function GaussApp() {
     setBusyTask('Saving key binding…');
     setError(null);
     try {
+      await flushPendingKeyWrites();
+      const profile = snapshotRef.current?.settings.profile ?? currentSnap.settings.profile;
       for (const idx of allowedIndices) {
-        await transportRef.current.writeActionSlotKey(snapshot.settings.profile, slot, idx, code);
+        await transport.writeActionSlotKey(profile, slot, idx, code);
       }
       setSnapshot((prev) => {
         if (!prev) return prev;
@@ -1246,11 +1344,13 @@ function GaussApp() {
           nextSlotMap[idx] = code;
           if (slot === 0) nextBase[idx] = code;
         }
-        return {
+        const updated = {
           ...prev,
           keymaps: slot === 0 ? { ...prev.keymaps, base: nextBase } : prev.keymaps,
           actionSlots: { ...prev.actionSlots, [slot]: nextSlotMap },
         };
+        snapshotRef.current = updated;
+        return updated;
       });
       flashStatus('Saved key binding');
     } catch (err) {
@@ -1259,6 +1359,44 @@ function GaussApp() {
       setBusyTask(null);
     }
   };
+
+  const handleHydrateDksKey = useCallback(async (keyIdx: number) => {
+    const transport = transportRef.current;
+    const curSnap = snapshotRef.current;
+    if (!transport || !curSnap || !curSnap.keys[keyIdx]) return;
+    const profile = curSnap.settings.profile;
+    const cacheKey = `${profile}:${keyIdx}`;
+    if (hydratedDksKeysRef.current.has(cacheKey)) return;
+    hydratedDksKeysRef.current.add(cacheKey);
+    try {
+      await flushPendingKeyWrites();
+      if (!transportRef.current?.isConnected) return;
+      const loaded = await transport.readDksKeyConfig(profile, keyIdx);
+      setSnapshot((prev) => {
+        if (!prev || prev.settings.profile !== profile || !prev.keys[keyIdx]) return prev;
+        if (pendingKeyWritesRef.current.has(keyIdx)) return prev;
+        const curKey = prev.keys[keyIdx];
+        const nextKeys = {
+          ...prev.keys,
+          [keyIdx]: { ...curKey, dksActions: loaded.dksActions },
+        };
+        const updated: KeyboardSnapshot = {
+          ...prev,
+          keys: nextKeys,
+          actionSlots: {
+            0: prev.actionSlots[0],
+            1: { ...prev.actionSlots[1], [keyIdx]: loaded.slots[1] },
+            2: { ...prev.actionSlots[2], [keyIdx]: loaded.slots[2] },
+            3: { ...prev.actionSlots[3], [keyIdx]: loaded.slots[3] },
+          },
+        };
+        snapshotRef.current = updated;
+        return updated;
+      });
+    } catch {
+      hydratedDksKeysRef.current.delete(cacheKey);
+    }
+  }, [flushPendingKeyWrites]);
 
   const handleRestoreDefaultBaseKeys = async (indices: number[]) => {
     const transport = transportRef.current;
@@ -1384,14 +1522,21 @@ function GaussApp() {
         ? { ...parsed.rgb, direction: parsed.rgb.direction ?? 0 }
         : undefined;
       if (importedRgb) await transportRef.current.setRgb(importedRgb);
-      for (const cfg of Object.values(parsed.keys)) {
+      const normalizedKeys: Record<number, KeyHallConfig> = {};
+      for (const rawCfg of Object.values(parsed.keys)) {
+        const legacyDks = (rawCfg as unknown as { dksPoint2Units?: number }).dksPoint2Units;
+        const cfg: KeyHallConfig = {
+          ...rawCfg,
+          dksActuationUnits: rawCfg.dksActuationUnits ?? legacyDks ?? 200,
+        };
+        normalizedKeys[cfg.keyIdx] = cfg;
         await transportRef.current.writeKeyHallConfig([cfg.keyIdx], cfg, snapshot.keys);
       }
       setSnapshot({
         ...snapshot,
         settings: parsed.settings,
         rgb: importedRgb ?? snapshot.rgb,
-        keys: parsed.keys,
+        keys: normalizedKeys,
       });
       flashStatus('Imported profile to keyboard');
     } catch (err) {
@@ -1405,16 +1550,55 @@ function GaussApp() {
   const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
   const [helperPhase, setHelperPhase] = useState<HelperPhase>(() => getHelperPhase());
+  const [desktopDetected, setDesktopDetected] = useState<boolean>(() => isDesktopAppDetected());
+  const [webAppDetected, setWebAppDetected] = useState<boolean>(false);
+  const [recheckingConflict, setRecheckingConflict] = useState(false);
   useEffect(() => {
     if (isDesktop) return;
     startHelperMonitor();
     const unsubStatus = subscribeHelperStatus(setHelperConnected);
     const unsubPhase = subscribeHelperPhase(setHelperPhase);
+    const unsubDesktop = subscribeDesktopDetected(setDesktopDetected);
     return () => {
       unsubStatus();
       unsubPhase();
+      unsubDesktop();
     };
   }, [isDesktop]);
+  useEffect(() => {
+    if (!isDesktop) return;
+    let mounted = true;
+    let unlisten: (() => void) | null = null;
+    void getWebAppActive().then((active) => {
+      if (mounted) setWebAppDetected(active);
+    });
+    void listenWebAppPresenceChanged((active) => {
+      if (mounted) setWebAppDetected(active);
+    }).then((fn) => {
+      if (mounted) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, [isDesktop]);
+  const instanceConflict = isDesktop ? webAppDetected : desktopDetected;
+  const handleRecheckConflict = async () => {
+    setRecheckingConflict(true);
+    try {
+      if (isDesktop) {
+        setWebAppDetected(await getWebAppActive());
+      } else {
+        await probeHelper(700);
+      }
+    } finally {
+      setRecheckingConflict(false);
+    }
+  };
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
@@ -1881,6 +2065,16 @@ function GaussApp() {
     flashStatus(next ? 'Reduced motion enabled' : 'Animations enabled');
   };
 
+  const handleToggleAppKeyGuard = (next: boolean) => {
+    setAppKeyGuardState(next);
+    try {
+      localStorage.setItem('gauss-app-key-guard', String(next));
+    } catch {
+      // ignore
+    }
+    flashStatus(next ? 'App Key Guard enabled (Tab & Space)' : 'App Key Guard disabled');
+  };
+
   const handleChangeTravelStepUnits = (next: number) => {
     if (!(TRAVEL_STEP_OPTIONS as readonly number[]).includes(next)) return;
     setTravelStepUnitsState(next);
@@ -1903,7 +2097,9 @@ function GaussApp() {
 
   // On Desktop (Tauri) or Web + Gauss Helper, automatically connect if enabled and the Akko keyboard is plugged in
   useEffect(() => {
-    if (!hasNative || !autoConnect || autoConnectAttemptedRef.current || snapshot) return;
+    if (instanceConflict || !hasNative || !autoConnect || autoConnectAttemptedRef.current || snapshot) {
+      return;
+    }
     autoConnectAttemptedRef.current = true;
     void (async () => {
       const detected = await probeDesktopKeyboard();
@@ -1911,7 +2107,7 @@ function GaussApp() {
         void connectWith(new AkkoV509Transport());
       }
     })();
-  }, [hasNative, autoConnect, snapshot]);
+  }, [instanceConflict, hasNative, autoConnect, snapshot]);
 
   const isBindingTab = activeTab === 'keymap' || activeTab === 'macros';
   const visualLayer: KeymapLayerId = isBindingTab ? activeLayer : 'base';
@@ -2003,7 +2199,13 @@ function GaussApp() {
     return (
       <div className="flex h-screen flex-col overflow-hidden">
         <DesktopTitlebar />
-        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            inert={instanceConflict || undefined}
+            className={`mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8 transition ${
+              instanceConflict ? 'pointer-events-none select-none opacity-35 grayscale' : ''
+            }`}
+          >
           <div className="animate-panel-in w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-8 text-center shadow-2xl">
             <div className="animate-hero-glow mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-500/40 bg-gradient-to-br from-amber-500/20 to-amber-700/5">
               <GaussMark className="h-9 w-9 text-amber-400" />
@@ -2220,6 +2422,14 @@ function GaussApp() {
               <div className="mt-2.5 text-[11px] font-medium text-emerald-300/90">{statusMsg}</div>
             )}
           </div>
+          </div>
+          {instanceConflict && (
+            <InstanceConflictOverlay
+              isDesktop={isDesktop}
+              checking={recheckingConflict}
+              onRecheck={() => void handleRecheckConflict()}
+            />
+          )}
         </div>
       </div>
     );
@@ -2236,7 +2446,13 @@ function GaussApp() {
             : `${snapshot.info.productName} · ${snapshot.info.firmwareVersion}`
         }
       />
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          inert={instanceConflict || undefined}
+          className={`flex min-h-0 flex-1 flex-col overflow-hidden transition lg:flex-row ${
+            instanceConflict ? 'pointer-events-none select-none opacity-35 grayscale' : ''
+          }`}
+        >
         {/* Flagship Left Navigation Rail */}
         <aside className="flex w-full shrink-0 flex-col justify-between overflow-y-auto border-b border-zinc-800/80 bg-[#0a0d13]/95 p-4 lg:w-60 lg:border-b-0 lg:border-r">
           <div>
@@ -2404,9 +2620,9 @@ function GaussApp() {
         </aside>
 
         {/* Main Studio Workspace */}
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 py-3 lg:px-6">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-3">
           {/* Pinned Status Bar + Keyboard Visual */}
-          <div className="mx-auto w-full max-w-[1260px] shrink-0 space-y-3">
+          <div className="mx-auto w-full max-w-[1292px] shrink-0 space-y-3 px-4 lg:max-w-[1308px] lg:px-6">
             {/* Quick Hardware Status Bar (convenient 1-click polling + V509 health!) */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017]/90 px-4 py-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-2">
@@ -2568,9 +2784,12 @@ function GaussApp() {
           </div>
 
           {/* Scrollable Options Workspace */}
-          <div className="mx-auto mt-3 min-h-0 w-full max-w-[1260px] flex-1 overflow-y-auto overflow-x-hidden">
+          <div className="mt-3 min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden pb-3">
             {/* Active Workspace View (smooth panel transition per tab) */}
-            <div key={activeTab} className="animate-panel-in">
+            <div
+              key={activeTab}
+              className="animate-panel-in mx-auto w-full max-w-[1292px] px-4 lg:max-w-[1308px] lg:px-6"
+            >
               {activeTab === 'performance' && (
                 <PerformancePanel
                   selectedKeys={selectedKeys}
@@ -2596,10 +2815,15 @@ function GaussApp() {
                   onSubTabChange={setAdvSubTab}
                   keys={snapshot.keys}
                   actionSlots={snapshot.actionSlots}
+                  liveTravel={liveTravel}
+                  settings={snapshot.settings}
+                  travelStepUnits={travelStepUnits}
+                  travelShiftMultiplier={travelShiftMultiplier}
                   osLayoutMap={osLayout.layoutMap}
                   busy={busy}
                   onUpdateKeys={handleUpdateKeys}
                   onWriteActionSlot={handleWriteActionSlot}
+                  onHydrateDksKey={handleHydrateDksKey}
                   onRestoreDefaultBaseKeys={handleRestoreDefaultBaseKeys}
                   onHoverFeature={setHoveredFeature}
                 />
@@ -2755,10 +2979,8 @@ function GaussApp() {
                   onChangeKnobFilter={handleChangeKnobFilter}
                   reduceMotion={reduceMotion}
                   onChangeReduceMotion={handleToggleReduceMotion}
-                  travelStepUnits={travelStepUnits}
-                  travelShiftMultiplier={travelShiftMultiplier}
-                  onChangeTravelStepUnits={handleChangeTravelStepUnits}
-                  onChangeTravelShiftMultiplier={handleChangeTravelShiftMultiplier}
+                  appKeyGuard={appKeyGuard}
+                  onChangeAppKeyGuard={handleToggleAppKeyGuard}
                   osLayoutOverride={osLayout.override}
                   osLayoutLabel={osLayout.detectedName}
                   onSetOsLayoutOverride={osLayout.setOverride}
@@ -2916,6 +3138,14 @@ function GaussApp() {
           )}
         </div>
       )}
+        {instanceConflict && (
+          <InstanceConflictOverlay
+            isDesktop={isDesktop}
+            checking={recheckingConflict}
+            onRecheck={() => void handleRecheckConflict()}
+          />
+        )}
+      </div>
     </div>
   );
 }

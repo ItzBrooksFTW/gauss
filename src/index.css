@@ -277,6 +277,43 @@ input[type='number'].no-spinner {
   }
 }
 
+@keyframes dks-node-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dks-span-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.84) scaleY(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes dks-ripple {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
 .animate-panel-in {
   animation: studio-panel-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -311,6 +348,18 @@ input[type='number'].no-spinner {
   animation: studio-step-in 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.animate-dks-node-in {
+  animation: dks-node-pop 200ms cubic-bezier(0.22, 1.35, 0.36, 1) both;
+}
+
+.animate-dks-span-in {
+  animation: dks-span-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-dks-ripple {
+  animation: dks-ripple 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 .animate-hero-glow {
   box-shadow: 0 0 34px -5px rgba(245, 158, 11, 0.55);
 }
@@ -323,7 +372,10 @@ input[type='number'].no-spinner {
   .animate-modal-in,
   .animate-toast-in,
   .animate-tooltip-in,
-  .animate-step-in {
+  .animate-step-in,
+  .animate-dks-node-in,
+  .animate-dks-span-in,
+  .animate-dks-ripple {
     animation: none !important;
   }
 }

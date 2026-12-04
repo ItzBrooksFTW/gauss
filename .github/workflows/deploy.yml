@@ -18,19 +18,44 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout main
         uses: actions/checkout@v7
+        with:
+          path: main-src
+
+      - name: Checkout testing (if present)
+        uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          ref: testing
+          path: testing-src
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
 
-      - name: Install dependencies
-        run: npm install
+      - name: Build main
+        working-directory: main-src
+        run: |
+          npm install
+          npm run build
 
-      - name: Build
-        run: npm run build
+      - name: Build testing (if present)
+        if: hashFiles('testing-src/package.json') != ''
+        working-directory: testing-src
+        run: |
+          npm install
+          npm run build
+
+      - name: Assemble Pages artifact
+        run: |
+          mkdir -p site
+          cp -r main-src/dist/. site/
+          if [ -d testing-src/dist ]; then
+            mkdir -p site/testing
+            cp -r testing-src/dist/. site/testing/
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v6
@@ -38,7 +63,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: './dist'
+          path: './site'
 
   deploy:
     environment:
