@@ -29,6 +29,7 @@ let helperConnected = false;
 let helperVersion: string | null = null;
 let helperPhase: HelperPhase = isTauri() ? 'unavailable' : 'checking';
 let desktopDetected = false;
+let desktopPresenceCtrl: AbortController | null = null;
 let eventSource: EventSource | null = null;
 let monitorStarted = false;
 let launchInFlight: Promise<boolean> | null = null;
@@ -126,7 +127,60 @@ function setPhase(next: HelperPhase) {
   for (const cb of phaseListeners) cb(next);
 }
 
+function closeDesktopPresenceStream() {
+  if (desktopPresenceCtrl) {
+    desktopPresenceCtrl.abort();
+    desktopPresenceCtrl = null;
+  }
+}
+
+/**
+ * Holds a zero-CPU HTTP/SSE presence stream to Gauss Desktop while both instances are open.
+ * When this browser tab closes (or enters bfcache), the OS closes the TCP socket immediately so
+ * Desktop dismisses its conflict overlay in <50ms; conversely, when Desktop exits, the stream
+ * ends immediately so the Web App auto-dismisses its conflict overlay too.
+ */
+function ensureDesktopPresenceStream() {
+  if (desktopPresenceCtrl || isTauri() || typeof fetch === 'undefined') return;
+  const ctrl = new AbortController();
+  desktopPresenceCtrl = ctrl;
+  const path = `/api/web-presence?id=${encodeURIComponent(webClientId)}`;
+  void (async () => {
+    let streamEstablished = false;
+    try {
+      const res = await helperFetch(path, {
+        method: 'GET',
+        signal: ctrl.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok || !res.body) {
+        return;
+      }
+      streamEstablished = true;
+      const reader = res.body.getReader();
+      while (!ctrl.signal.aborted) {
+        const { done } = await reader.read();
+        if (done) break;
+      }
+    } catch {
+      // Aborted on tab close/bfcache or Desktop App exited
+    } finally {
+      if (desktopPresenceCtrl === ctrl) {
+        desktopPresenceCtrl = null;
+      }
+      if (streamEstablished && !ctrl.signal.aborted && desktopDetected) {
+        void probeHelper(500);
+      }
+    }
+  })();
+}
+
 function setDesktopDetected(next: boolean) {
+  if (next) {
+    ensureDesktopPresenceStream();
+  } else {
+    closeDesktopPresenceStream();
+  }
   if (desktopDetected === next) return;
   desktopDetected = next;
   for (const cb of desktopListeners) cb(next);
@@ -486,8 +540,10 @@ export function startHelperMonitor(): void {
       launchWake?.();
       return;
     }
-    // Only re-probe on tab/window focus if a local Gauss process was already confirmed running.
-    if (helperConnected || desktopDetected) {
+    // Only re-probe on tab/window focus if a local Gauss process was already confirmed running
+    // (skip when a live Desktop presence stream is already open so focusing the tab to close it
+    // does not fire a redundant /api/health touch).
+    if (helperConnected || (desktopDetected && !desktopPresenceCtrl)) {
       void probeHelper(700);
     }
   };
@@ -499,15 +555,21 @@ export function startHelperMonitor(): void {
   });
   window.addEventListener('pagehide', () => {
     if (!desktopDetected) return;
+    closeDesktopPresenceStream();
     const leavePath = `/api/web-leave?id=${encodeURIComponent(webClientId)}`;
     try {
-      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      if (typeof fetch !== 'undefined') {
+        void helperFetch(leavePath, { method: 'POST', keepalive: true }).catch(() => {});
+      } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         navigator.sendBeacon(`${HELPER_BASE}${leavePath}`);
-      } else if (typeof fetch !== 'undefined') {
-        void helperFetch(leavePath, { method: 'POST', keepalive: true });
       }
     } catch {
       // ignore
+    }
+  });
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted && (helperConnected || desktopDetected)) {
+      void probeHelper(700);
     }
   });
 }

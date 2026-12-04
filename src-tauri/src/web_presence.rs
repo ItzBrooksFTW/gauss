@@ -1,17 +1,29 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const PRESENCE_PORT: u16 = 47629;
-const CLIENT_TTL: Duration = Duration::from_secs(12);
+const CLIENT_TTL: Duration = Duration::from_secs(6);
+
+struct LiveStream {
+    client_id: String,
+    stream: TcpStream,
+}
+
+#[derive(Default)]
+struct WebPresenceInner {
+    ttl_clients: HashMap<String, Instant>,
+    live_streams: HashMap<u64, LiveStream>,
+}
 
 pub struct WebPresenceState {
-    clients: Mutex<HashMap<String, Instant>>,
+    inner: Mutex<WebPresenceInner>,
+    next_conn_id: AtomicU64,
     last_active: AtomicBool,
     wake: Condvar,
 }
@@ -19,22 +31,56 @@ pub struct WebPresenceState {
 impl Default for WebPresenceState {
     fn default() -> Self {
         Self {
-            clients: Mutex::new(HashMap::new()),
+            inner: Mutex::new(WebPresenceInner::default()),
+            next_conn_id: AtomicU64::new(0),
             last_active: AtomicBool::new(false),
             wake: Condvar::new(),
         }
     }
 }
 
+struct StreamGuard {
+    app: AppHandle,
+    conn_id: u64,
+    client_id: String,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let state = self.app.state::<WebPresenceState>();
+        state.remove_stream(&self.app, self.conn_id, &self.client_id);
+    }
+}
+
 impl WebPresenceState {
-    pub fn prune_and_is_active(&self, app: &AppHandle) -> bool {
+    pub fn prune_and_is_active(&self, app: &AppHandle, probe_streams: bool) -> bool {
         let active = {
-            let Ok(mut map) = self.clients.lock() else {
+            let Ok(mut inner) = self.inner.lock() else {
                 return self.last_active.load(Ordering::Relaxed);
             };
+
+            if probe_streams && !inner.live_streams.is_empty() {
+                let mut dead: Vec<(u64, String)> = Vec::new();
+                for (&conn_id, live) in inner.live_streams.iter_mut() {
+                    if live.stream.write_all(b": ping\n\n").is_err() || live.stream.flush().is_err() {
+                        dead.push((conn_id, live.client_id.clone()));
+                    }
+                }
+                for (conn_id, client_id) in dead {
+                    if let Some(live) = inner.live_streams.remove(&conn_id) {
+                        let _ = live.stream.shutdown(Shutdown::Both);
+                    }
+                    if !inner.live_streams.values().any(|s| s.client_id == client_id) {
+                        inner.ttl_clients.remove(&client_id);
+                    }
+                }
+            }
+
             let now = Instant::now();
-            map.retain(|_, seen| now.duration_since(*seen) <= CLIENT_TTL);
-            !map.is_empty()
+            inner
+                .ttl_clients
+                .retain(|_, seen| now.duration_since(*seen) <= CLIENT_TTL);
+            !inner.live_streams.is_empty() || !inner.ttl_clients.is_empty()
         };
 
         let prev = self.last_active.swap(active, Ordering::SeqCst);
@@ -52,15 +98,20 @@ impl WebPresenceState {
             return;
         }
         {
-            if let Ok(mut map) = self.clients.lock() {
-                let was_empty = map.is_empty();
-                map.insert(client_id.to_string(), Instant::now());
+            if let Ok(mut inner) = self.inner.lock() {
+                if inner.live_streams.values().any(|s| s.client_id == client_id) {
+                    return;
+                }
+                let was_empty = inner.ttl_clients.is_empty();
+                inner
+                    .ttl_clients
+                    .insert(client_id.to_string(), Instant::now());
                 if was_empty {
                     self.wake.notify_one();
                 }
             }
         }
-        self.prune_and_is_active(app);
+        self.prune_and_is_active(app, false);
     }
 
     fn remove(&self, app: &AppHandle, client_id: &str) {
@@ -68,17 +119,58 @@ impl WebPresenceState {
             return;
         }
         {
-            if let Ok(mut map) = self.clients.lock() {
-                map.remove(client_id);
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.ttl_clients.remove(client_id);
+                let matching: Vec<u64> = inner
+                    .live_streams
+                    .iter()
+                    .filter(|(_, s)| s.client_id == client_id)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for conn_id in matching {
+                    if let Some(live) = inner.live_streams.remove(&conn_id) {
+                        let _ = live.stream.shutdown(Shutdown::Both);
+                    }
+                }
             }
         }
-        self.prune_and_is_active(app);
+        self.prune_and_is_active(app, false);
+    }
+
+    fn add_stream(&self, app: &AppHandle, client_id: &str, stream: TcpStream) -> u64 {
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.live_streams.insert(
+                    conn_id,
+                    LiveStream {
+                        client_id: client_id.to_string(),
+                        stream,
+                    },
+                );
+                inner.ttl_clients.remove(client_id);
+            }
+        }
+        self.prune_and_is_active(app, false);
+        conn_id
+    }
+
+    fn remove_stream(&self, app: &AppHandle, conn_id: u64, client_id: &str) {
+        {
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.live_streams.remove(&conn_id);
+                if !inner.live_streams.values().any(|s| s.client_id == client_id) {
+                    inner.ttl_clients.remove(client_id);
+                }
+            }
+        }
+        self.prune_and_is_active(app, false);
     }
 }
 
 #[tauri::command]
 pub fn get_web_app_active(app: AppHandle, state: tauri::State<'_, WebPresenceState>) -> bool {
-    state.prune_and_is_active(&app)
+    state.prune_and_is_active(&app, true)
 }
 
 fn is_allowed_web_origin(origin: &str) -> bool {
@@ -95,6 +187,7 @@ fn cors_headers(origin: Option<&str>) -> String {
     let mut h = String::new();
     if let Some(orig) = origin {
         h.push_str(&format!("Access-Control-Allow-Origin: {orig}\r\n"));
+        h.push_str("Access-Control-Allow-Credentials: true\r\n");
         h.push_str("Vary: Origin\r\n");
     }
     h.push_str("Access-Control-Allow-Private-Network: true\r\n");
@@ -185,6 +278,43 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
             .to_string();
             write_response(&mut stream, "200 OK", orig_ref, &body);
         }
+        ("GET", "/api/web-presence") => {
+            if orig_ref.is_none() {
+                write_response(&mut stream, "403 Forbidden", orig_ref, r#"{"error":"forbidden"}"#);
+                return;
+            }
+            let Some(id) = query_param(query, "id").filter(|s| !s.is_empty() && s.len() <= 128)
+            else {
+                write_response(&mut stream, "400 Bad Request", orig_ref, r#"{"error":"missing id"}"#);
+                return;
+            };
+            let _ = stream.set_nodelay(true);
+            let cors = cors_headers(orig_ref);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\n{cors}Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
+            );
+            if stream.write_all(hdr.as_bytes()).is_err() || stream.flush().is_err() {
+                return;
+            }
+            let Ok(write_clone) = stream.try_clone() else {
+                return;
+            };
+            let _ = write_clone.set_write_timeout(Some(Duration::from_millis(250)));
+            let conn_id = state.add_stream(app, id, write_clone);
+            let _guard = StreamGuard {
+                app: app.clone(),
+                conn_id,
+                client_id: id.to_string(),
+            };
+            let _ = stream.set_read_timeout(None);
+            let mut drain = [0u8; 64];
+            loop {
+                match stream.read(&mut drain) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
         ("POST", "/api/web-leave") => {
             if let Some(id) = query_param(query, "id") {
                 state.remove(app, id);
@@ -198,22 +328,23 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
 }
 
 pub fn start(app: AppHandle) {
-    // Reaper thread: sleeps indefinitely on Condvar when no web clients are tracked (zero idle CPU),
-    // and wakes every 3s while at least one web client is active to expire crashed/closed tabs.
+    // Reaper thread: sleeps indefinitely on Condvar when no TTL-only web clients are tracked
+    // (zero idle CPU, including while live TCP presence streams are open), and wakes every 1s
+    // while a short-lived TTL handshake entry is pending.
     let reaper_app = app.clone();
     thread::spawn(move || {
         let state = reaper_app.state::<WebPresenceState>();
         loop {
-            let guard = match state.clients.lock() {
+            let guard = match state.inner.lock() {
                 Ok(g) => g,
                 Err(_) => break,
             };
-            if guard.is_empty() {
+            if guard.ttl_clients.is_empty() {
                 drop(state.wake.wait(guard));
             } else {
-                drop(state.wake.wait_timeout(guard, Duration::from_secs(3)));
+                drop(state.wake.wait_timeout(guard, Duration::from_secs(1)));
             }
-            state.prune_and_is_active(&reaper_app);
+            state.prune_and_is_active(&reaper_app, false);
         }
     });
 
