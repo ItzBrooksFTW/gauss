@@ -40,6 +40,60 @@ const phaseListeners = new Set<PhaseCb>();
 const desktopListeners = new Set<StatusCb>();
 const eventListeners = new Map<string, Set<EventCb>>();
 
+type LocalNetworkRequestInit = RequestInit & {
+  targetAddressSpace?: 'local' | 'private' | 'public';
+};
+
+type LnaPermissionState = 'granted' | 'denied' | 'prompt' | 'unknown';
+
+let lnaPermissionStatus: PermissionStatus | null = null;
+let lnaPermissionState: LnaPermissionState = 'unknown';
+let lnaProbePromise: Promise<LnaPermissionState> | null = null;
+
+function helperFetch(path: string, init: LocalNetworkRequestInit = {}): Promise<Response> {
+  return fetch(`${HELPER_BASE}${path}`, {
+    ...init,
+    targetAddressSpace: 'local',
+  } as RequestInit);
+}
+
+async function getLocalNetworkAccessState(): Promise<LnaPermissionState> {
+  if (lnaPermissionStatus) {
+    lnaPermissionState = lnaPermissionStatus.state as LnaPermissionState;
+    return lnaPermissionState;
+  }
+  if (lnaProbePromise) return lnaProbePromise;
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.permissions ||
+    typeof navigator.permissions.query !== 'function'
+  ) {
+    return 'unknown';
+  }
+  lnaProbePromise = navigator.permissions
+    .query({ name: 'local-network-access' as PermissionName })
+    .then((status) => {
+      lnaPermissionStatus = status;
+      lnaPermissionState = status.state as LnaPermissionState;
+      status.onchange = () => {
+        const prev = lnaPermissionState;
+        lnaPermissionState = status.state as LnaPermissionState;
+        if (prev !== 'granted' && lnaPermissionState === 'granted' && !helperConnected) {
+          void probeHelper(600);
+        } else if (lnaPermissionState === 'denied') {
+          setDesktopDetected(false);
+          setConnected(false);
+        }
+      };
+      return lnaPermissionState;
+    })
+    .catch(() => 'unknown' as const)
+    .finally(() => {
+      lnaProbePromise = null;
+    });
+  return lnaProbePromise;
+}
+
 function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -189,12 +243,17 @@ export function onHelperEvent<T = unknown>(eventName: string, cb: (payload: T) =
 }
 
 export async function probeHelper(timeoutMs = 700): Promise<boolean> {
-  if (isTauri() || typeof fetch === 'undefined') return false;
+  if (isTauri() || !isWindowsBrowser() || typeof fetch === 'undefined') return false;
+  if ((await getLocalNetworkAccessState()) === 'denied') {
+    setDesktopDetected(false);
+    setConnected(false);
+    return false;
+  }
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(
-      `${HELPER_BASE}/api/health?client=web&id=${encodeURIComponent(webClientId)}`,
+    const res = await helperFetch(
+      `/api/health?client=web&id=${encodeURIComponent(webClientId)}`,
       {
         method: 'GET',
         signal: ctrl.signal,
@@ -272,7 +331,9 @@ export function cancelLaunchHelper(): void {
  * until `127.0.0.1:47629/api/health` responds or the user cancels.
  */
 export function tryLaunchHelper(): Promise<boolean> {
-  if (isTauri() || typeof window === 'undefined') return Promise.resolve(false);
+  if (isTauri() || typeof window === 'undefined' || !isWindowsBrowser()) {
+    return Promise.resolve(false);
+  }
   if (helperConnected) {
     setPhase('connected');
     return Promise.resolve(true);
@@ -281,6 +342,10 @@ export function tryLaunchHelper(): Promise<boolean> {
 
   const seq = ++launchSeq;
   launchInFlight = (async () => {
+    if ((await getLocalNetworkAccessState()) === 'denied') {
+      setPhase('unavailable');
+      return false;
+    }
     setPhase('checking');
     if (await probeHelper(450)) {
       return true;
@@ -289,16 +354,14 @@ export function tryLaunchHelper(): Promise<boolean> {
       return false;
     }
 
-    if (isWindowsBrowser()) {
-      setPhase('launching');
-      triggerHelperUri();
-      while (seq === launchSeq && !helperConnected && !desktopDetected) {
-        await waitForNextPoll(500);
-        if (seq !== launchSeq || desktopDetected) break;
-        if (document.visibilityState === 'hidden') continue;
-        if (await probeHelper(450)) {
-          return true;
-        }
+    setPhase('launching');
+    triggerHelperUri();
+    while (seq === launchSeq && !helperConnected && !desktopDetected) {
+      await waitForNextPoll(500);
+      if (seq !== launchSeq || desktopDetected) break;
+      if (document.visibilityState === 'hidden') continue;
+      if (await probeHelper(450)) {
+        return true;
       }
     }
 
@@ -318,44 +381,50 @@ export function tryLaunchHelper(): Promise<boolean> {
 export function startHelperMonitor(): void {
   if (monitorStarted || isTauri() || typeof window === 'undefined') return;
   monitorStarted = true;
-  // On initial page load, probe for an already-running Gauss Helper without auto-firing
-  // gauss-helper://start (unprompted protocol launches on load can cause browsers to close the tab).
+  if (!isWindowsBrowser()) {
+    setPhase('unavailable');
+    return;
+  }
+  // On initial page load, probe once for an already-running Gauss Helper without auto-firing
+  // gauss-helper://start (unprompted protocol launches on load can cause browsers to close the tab),
+  // and avoid background interval polling that racks up Chrome Local Network Access errors.
   void (async () => {
+    const lna = await getLocalNetworkAccessState();
+    if (lna === 'denied') {
+      setPhase('unavailable');
+      return;
+    }
     setPhase('checking');
     const ok = await probeHelper(500);
     if (!ok && !launchInFlight && !helperConnected) {
       setPhase('unavailable');
     }
   })();
-  window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !launchInFlight) {
-      void probeHelper(700);
-    }
-  }, 4500);
-  window.addEventListener('focus', () => {
+  const handleReturnToTab = () => {
     if (launchInFlight) {
       launchWake?.();
-    } else {
-      void probeHelper(700);
+      return;
     }
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      if (launchInFlight) {
-        launchWake?.();
-      } else {
+    void (async () => {
+      if (helperConnected || (await getLocalNetworkAccessState()) === 'granted') {
         void probeHelper(700);
       }
+    })();
+  };
+  window.addEventListener('focus', handleReturnToTab);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      handleReturnToTab();
     }
   });
   window.addEventListener('pagehide', () => {
     if (!desktopDetected) return;
-    const leaveUrl = `${HELPER_BASE}/api/web-leave?id=${encodeURIComponent(webClientId)}`;
+    const leavePath = `/api/web-leave?id=${encodeURIComponent(webClientId)}`;
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-        navigator.sendBeacon(leaveUrl);
+        navigator.sendBeacon(`${HELPER_BASE}${leavePath}`);
       } else if (typeof fetch !== 'undefined') {
-        void fetch(leaveUrl, { method: 'POST', keepalive: true });
+        void helperFetch(leavePath, { method: 'POST', keepalive: true });
       }
     } catch {
       // ignore
@@ -364,7 +433,7 @@ export function startHelperMonitor(): void {
 }
 
 export async function helperGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${HELPER_BASE}${path}`, {
+  const res = await helperFetch(path, {
     method: 'GET',
     cache: 'no-store',
   });
@@ -376,7 +445,7 @@ export async function helperGet<T>(path: string): Promise<T> {
 }
 
 export async function helperPost<T = { ok: boolean }>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${HELPER_BASE}${path}`, {
+  const res = await helperFetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: body !== undefined ? JSON.stringify(body) : '{}',
