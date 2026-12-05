@@ -4,6 +4,9 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+### Fixed
+- **Update Checker Accuracy & Resilience:** Distinguished `No public release` (HTTP 404), `GitHub rate-limited` (HTTP 403/429), `Release assets pending`, and `GitHub unreachable` in About and App Settings instead of showing `"GitHub unreachable"` for every failure; fell through to `/releases?per_page=5` on `/releases/latest` 404; skipped redundant Helper API calls on definitive 404/rate-limit responses; and added a rate-limit-free `HEAD` redirect fallback in the native Desktop/Helper updater.
+
 ## [v1.1.0] - 2026-12-05
 
 ### Highlights

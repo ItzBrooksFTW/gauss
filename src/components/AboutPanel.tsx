@@ -25,6 +25,8 @@ import {
 } from '../protocol/desktopHid';
 import type { KeyboardSnapshot } from '../protocol/types';
 import {
+  formatBinaryCheckErrorBadge,
+  formatBinaryCheckErrorDetail,
   refreshToUpdateWebApp,
   type AllUpdatesStatus,
 } from '../protocol/updateChecker';
@@ -223,8 +225,11 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                   {updateStatus.binary.currentVersion} → v{updateStatus.binary.latestVersion}
                 </span>
               ) : updateStatus?.binaryCheckFailed ? (
-                <span className="rounded-full border border-zinc-700/80 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400">
-                  GitHub unreachable
+                <span
+                  title={formatBinaryCheckErrorDetail(updateStatus.binaryCheckError)}
+                  className="rounded-full border border-zinc-700/80 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10.5px] text-zinc-400"
+                >
+                  {formatBinaryCheckErrorBadge(updateStatus.binaryCheckError)}
                 </span>
               ) : updateStatus && !updateStatus.web?.hasUpdate && !updateStatus.webCheckFailed ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-300">

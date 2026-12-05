@@ -47,6 +47,8 @@ import {
   type TrayMemoryMode,
 } from '../protocol/desktopHid';
 import {
+  formatBinaryCheckErrorBadge,
+  formatBinaryCheckErrorDetail,
   refreshToUpdateWebApp,
   type AllUpdatesStatus,
 } from '../protocol/updateChecker';
@@ -458,7 +460,12 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                           <CheckCircle2 className="h-3 w-3" /> Up to date
                         </span>
                       ) : updateStatus?.binaryCheckFailed ? (
-                        <span className="font-mono text-[10px] text-zinc-500">GitHub unreachable</span>
+                        <span
+                          title={formatBinaryCheckErrorDetail(updateStatus.binaryCheckError)}
+                          className="font-mono text-[10px] text-zinc-500"
+                        >
+                          {formatBinaryCheckErrorBadge(updateStatus.binaryCheckError)}
+                        </span>
                       ) : null}
                     </div>
                     <div className="mt-0.5 text-[11px] text-zinc-400">
