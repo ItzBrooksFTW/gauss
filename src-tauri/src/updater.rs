@@ -381,8 +381,10 @@ mod win_net {
     const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
     const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+    const WINHTTP_QUERY_LOCATION: u32 = 33;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
     const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+    const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
     const WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP: u32 = 1;
     const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x2000_0000;
     const WINHTTP_ADDREQ_FLAG_REPLACE: u32 = 0x8000_0000;
@@ -808,6 +810,131 @@ mod win_net {
         String::from_utf8(out).map_err(|_| "Invalid UTF-8 in GitHub response.".to_string())
     }
 
+    /// Sends an HTTPS HEAD request without following redirects and returns the `Location` header
+    /// if the server responded with a 3xx redirect (used as a rate-limit-free fallback for
+    /// `https://github.com/ItzBrooksFTW/gauss/releases/latest`).
+    pub fn http_head_redirect_location(url: &str) -> Result<Option<String>, String> {
+        let (host, port, path) = parse_https_url(url)?;
+        let ua = to_wide(&format!("Gauss-Updater/{}", env!("CARGO_PKG_VERSION")));
+        let host_w = to_wide(&host);
+        let verb_w = to_wide("HEAD");
+        let path_w = to_wide(&path);
+
+        unsafe {
+            let mut h_sess = WinHttpOpen(
+                ua.as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            if h_sess.is_null() {
+                h_sess = WinHttpOpen(
+                    ua.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                );
+            }
+            if h_sess.is_null() {
+                return Err(format!("WinHttpOpen failed (error {})", GetLastError()));
+            }
+            let sess = WinHttpHandle(h_sess);
+            WinHttpSetTimeouts(sess.0, 15_000, 15_000, 15_000, 15_000);
+
+            let h_conn = WinHttpConnect(sess.0, host_w.as_ptr(), port, 0);
+            if h_conn.is_null() {
+                return Err(format!("WinHttpConnect failed (error {})", GetLastError()));
+            }
+            let conn = WinHttpHandle(h_conn);
+
+            let h_req = WinHttpOpenRequest(
+                conn.0,
+                verb_w.as_ptr(),
+                path_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            );
+            if h_req.is_null() {
+                return Err(format!("WinHttpOpenRequest failed (error {})", GetLastError()));
+            }
+            let req = WinHttpHandle(h_req);
+
+            let redir_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(
+                req.0,
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                &redir_policy as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+
+            if WinHttpSendRequest(
+                req.0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            ) == 0
+            {
+                return Err(format!(
+                    "Could not reach GitHub (WinHTTP error {})",
+                    GetLastError()
+                ));
+            }
+
+            if WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
+                return Err(format!(
+                    "No response from GitHub (WinHTTP error {})",
+                    GetLastError()
+                ));
+            }
+
+            let mut status: u32 = 0;
+            let mut status_len = std::mem::size_of::<u32>() as u32;
+            if WinHttpQueryHeaders(
+                req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut status as *mut u32 as *mut c_void,
+                &mut status_len,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(format!(
+                    "Failed to read HTTP status (WinHTTP error {})",
+                    GetLastError()
+                ));
+            }
+
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return Ok(None);
+            }
+
+            let mut loc_buf = [0u16; 512];
+            let mut loc_bytes = (loc_buf.len() * 2) as u32;
+            if WinHttpQueryHeaders(
+                req.0,
+                WINHTTP_QUERY_LOCATION,
+                std::ptr::null(),
+                loc_buf.as_mut_ptr() as *mut c_void,
+                &mut loc_bytes,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Ok(None);
+            }
+
+            let chars = (loc_bytes as usize) / 2;
+            let loc = String::from_utf16_lossy(&loc_buf[..chars]).trim().to_string();
+            Ok(if loc.is_empty() { None } else { Some(loc) })
+        }
+    }
+
     /// Streams an HTTPS download directly to `dest_path`, computing its SHA-256 digest on the fly
     /// and reporting `(downloaded_bytes, total_bytes)` progress.
     pub fn download_file_and_hash<F: FnMut(u64, u64)>(
@@ -881,21 +1008,82 @@ mod win_net {
     }
 }
 
+/// Constructs a `ReleaseInfo` from a `github.com/ItzBrooksFTW/gauss/releases/tag/<tag>`
+/// redirect `Location` header (rate-limit-free fallback when `api.github.com` returns 403/429).
+fn release_from_redirect_location(location: &str, target: UpdateTarget) -> Option<ReleaseInfo> {
+    const FULL_PREFIX: &str = "https://github.com/ItzBrooksFTW/gauss/releases/tag/";
+    const REL_PREFIX: &str = "/ItzBrooksFTW/gauss/releases/tag/";
+
+    let trimmed = location.trim();
+    let rest = trimmed
+        .strip_prefix(FULL_PREFIX)
+        .or_else(|| trimmed.strip_prefix(REL_PREFIX))?;
+    let tag = rest
+        .split(['?', '#'])
+        .next()?
+        .trim_end_matches('/')
+        .trim();
+    if tag.is_empty() || tag.contains('/') || tag.contains("..") || tag.contains('\r') || tag.contains('\n') {
+        return None;
+    }
+
+    let wanted = target.asset_name();
+    let download_url = format!("{ALLOWED_DOWNLOAD_PREFIX}{tag}/{wanted}");
+    if !is_allowed_download_url(&download_url) {
+        return None;
+    }
+    let checksums_url = format!("{ALLOWED_DOWNLOAD_PREFIX}{tag}/SHA256SUMS.txt");
+
+    Some(ReleaseInfo {
+        version: normalize_version(tag),
+        tag: tag.to_string(),
+        release_url: format!("{FULL_PREFIX}{tag}"),
+        asset_name: wanted.to_string(),
+        download_url,
+        checksums_url: Some(checksums_url),
+    })
+}
+
 /// Checks GitHub Releases for the latest downloadable release containing `target.asset_name()`.
 #[cfg(windows)]
 pub fn check_latest_release(target: UpdateTarget) -> Result<ReleaseInfo, String> {
     let accept = Some("application/vnd.github+json");
-    if let Ok(body) = win_net::http_get_text(RELEASES_LATEST_API, accept, 512 * 1024) {
-        if let Some(rel) = parse_single_release_json(&body, target) {
-            return Ok(rel);
+    let latest_res = win_net::http_get_text(RELEASES_LATEST_API, accept, 512 * 1024);
+    match &latest_res {
+        Ok(body) => {
+            if let Some(rel) = parse_single_release_json(body, target) {
+                return Ok(rel);
+            }
         }
+        Err(err) if err.contains("HTTP 403") || err.contains("HTTP 429") => {
+            if let Ok(Some(loc)) = win_net::http_head_redirect_location(RELEASES_PAGE_URL) {
+                if let Some(rel) = release_from_redirect_location(&loc, target) {
+                    return Ok(rel);
+                }
+            }
+            return Err("GitHub API rate limit reached — try again in a few minutes.".to_string());
+        }
+        Err(_) => {}
     }
 
     // Fallback: newest published release that actually has the target binary attached
     // (handles the brief window while CI is still uploading assets to a freshly tagged release).
-    let list_body = win_net::http_get_text(RELEASES_LIST_API, accept, 1024 * 1024)?;
-    parse_release_list_json(&list_body, target)
-        .ok_or_else(|| format!("No published release found with {}.", target.asset_name()))
+    match win_net::http_get_text(RELEASES_LIST_API, accept, 1024 * 1024) {
+        Ok(list_body) => parse_release_list_json(&list_body, target)
+            .ok_or_else(|| format!("No published release found with {}.", target.asset_name())),
+        Err(err) if err.contains("HTTP 403") || err.contains("HTTP 429") => {
+            if let Ok(Some(loc)) = win_net::http_head_redirect_location(RELEASES_PAGE_URL) {
+                if let Some(rel) = release_from_redirect_location(&loc, target) {
+                    return Ok(rel);
+                }
+            }
+            Err("GitHub API rate limit reached — try again in a few minutes.".to_string())
+        }
+        Err(err) if err.contains("HTTP 404") => {
+            Err("No public GitHub release found (HTTP 404).".to_string())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(not(windows))]
@@ -1205,6 +1393,45 @@ mod tests {
         ]"#;
         let fallback = parse_release_list_json(list_json, UpdateTarget::Helper).unwrap();
         assert_eq!(fallback.version, "1.0.8");
+    }
+
+    #[test]
+    fn test_release_from_redirect_location() {
+        let desktop = release_from_redirect_location(
+            "https://github.com/ItzBrooksFTW/gauss/releases/tag/v1.1.0",
+            UpdateTarget::Desktop,
+        )
+        .unwrap();
+        assert_eq!(desktop.version, "1.1.0");
+        assert_eq!(desktop.tag, "v1.1.0");
+        assert_eq!(
+            desktop.download_url,
+            "https://github.com/ItzBrooksFTW/gauss/releases/download/v1.1.0/gauss.exe"
+        );
+        assert_eq!(
+            desktop.checksums_url.as_deref(),
+            Some("https://github.com/ItzBrooksFTW/gauss/releases/download/v1.1.0/SHA256SUMS.txt")
+        );
+
+        let helper = release_from_redirect_location(
+            "/ItzBrooksFTW/gauss/releases/tag/v1.2.3?utm=test",
+            UpdateTarget::Helper,
+        )
+        .unwrap();
+        assert_eq!(helper.version, "1.2.3");
+        assert!(helper.download_url.ends_with("/v1.2.3/gauss-helper.exe"));
+
+        // Reject untrusted hosts or malformed tags
+        assert!(release_from_redirect_location(
+            "https://evil.example.com/ItzBrooksFTW/gauss/releases/tag/v9.9.9",
+            UpdateTarget::Desktop,
+        )
+        .is_none());
+        assert!(release_from_redirect_location(
+            "https://github.com/ItzBrooksFTW/gauss/releases/tag/v1.0.0/../evil",
+            UpdateTarget::Desktop,
+        )
+        .is_none());
     }
 
     #[test]

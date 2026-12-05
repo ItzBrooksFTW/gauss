@@ -165,6 +165,7 @@ import { makeMacroKeycode } from './protocol/macroCodec';
 import { MockAkkoTransport } from './protocol/mockDevice';
 import {
   checkForUpdates,
+  formatBinaryCheckErrorDetail,
   refreshToUpdateWebApp,
   type AllUpdatesStatus,
 } from './protocol/updateChecker';
@@ -2771,7 +2772,14 @@ function GaussApp() {
         setUpdateStatus(res);
 
         // Keep Helper's native tray menu synced immediately when a newer Helper version is detected
-        if (!isDesktop && helperConnected && (force || res.binary?.hasUpdate)) {
+        // (skip redundant Helper API hits if the frontend just received a definitive 404 or rate-limit)
+        const skipHelperRedundantCheck =
+          res.binaryCheckError === 'not-found' || res.binaryCheckError === 'rate-limited';
+        if (
+          !isDesktop &&
+          helperConnected &&
+          (res.binary?.hasUpdate || (force && !skipHelperRedundantCheck))
+        ) {
           void triggerHelperUpdateCheck();
         }
 
@@ -2793,11 +2801,14 @@ function GaussApp() {
           }
           if (msgs.length > 0) {
             flashStatus(msgs.join(' · '));
-          } else if (
-            (isDesktop && res.binaryCheckFailed) ||
-            (!isDesktop && res.webCheckFailed && (!helperConnected || res.binaryCheckFailed))
-          ) {
-            flashStatus('Could not reach update server — check your connection');
+          } else if (isDesktop && res.binaryCheckFailed) {
+            flashStatus(formatBinaryCheckErrorDetail(res.binaryCheckError));
+          } else if (!isDesktop && res.webCheckFailed && (!helperConnected || res.binaryCheckFailed)) {
+            flashStatus(
+              helperConnected && res.binaryCheckError && res.binaryCheckError !== 'network'
+                ? formatBinaryCheckErrorDetail(res.binaryCheckError)
+                : 'Could not reach update server — check your connection'
+            );
           } else if (isDesktop && res.binary) {
             flashStatus(`Gauss Desktop v${res.binary.currentVersion} is up to date`);
           } else if (helperConnected && res.binary) {
@@ -2806,7 +2817,7 @@ function GaussApp() {
             );
           } else if (helperConnected && res.binaryCheckFailed) {
             flashStatus(
-              `Web App v${appVersion} is up to date · Could not check GitHub for Helper updates`
+              `Web App v${appVersion} is up to date · ${formatBinaryCheckErrorDetail(res.binaryCheckError)}`
             );
           } else {
             flashStatus(`Gauss Web App v${appVersion} is up to date`);

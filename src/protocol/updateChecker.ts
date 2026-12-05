@@ -34,16 +34,46 @@ export interface WebUpdateResult {
   checkedAt: number;
 }
 
+export type BinaryUpdateCheckError = 'not-found' | 'rate-limited' | 'no-assets' | 'network';
+
 export interface AllUpdatesStatus {
   /** Desktop App update (in Desktop mode) or Gauss Helper update (in Web mode when Helper is connected). */
   binary: UpdateCheckResult | null;
   /** Web App update (in Web mode, comparing deployed version.json against the currently loaded bundle). */
   web: WebUpdateResult | null;
-  /** Whether the GitHub release check failed (e.g. offline or rate-limited). */
+  /** Whether the GitHub release check failed (e.g. offline, private repo, or rate-limited). */
   binaryCheckFailed?: boolean;
+  /** Specific reason why the GitHub release check failed, when `binaryCheckFailed` is true. */
+  binaryCheckError?: BinaryUpdateCheckError;
   /** Whether the Web App version.json check failed. */
   webCheckFailed?: boolean;
   checkedAt: number;
+}
+
+export function formatBinaryCheckErrorBadge(err?: BinaryUpdateCheckError): string {
+  switch (err) {
+    case 'not-found':
+      return 'No public release';
+    case 'rate-limited':
+      return 'GitHub rate-limited';
+    case 'no-assets':
+      return 'Release assets pending';
+    default:
+      return 'GitHub unreachable';
+  }
+}
+
+export function formatBinaryCheckErrorDetail(err?: BinaryUpdateCheckError): string {
+  switch (err) {
+    case 'not-found':
+      return 'No public GitHub release found (repository may be private or unpublished)';
+    case 'rate-limited':
+      return 'GitHub API rate limit reached — try again in a few minutes';
+    case 'no-assets':
+      return 'Latest GitHub release is still uploading Windows binaries';
+    default:
+      return 'Could not reach GitHub — check your internet connection';
+  }
 }
 
 export function normalizeVersion(raw: string): string {
@@ -145,13 +175,18 @@ function extractDownloadableRelease(
   };
 }
 
-export async function fetchLatestGithubRelease(
+interface GithubReleaseFetchResult {
+  release: LatestReleaseInfo | null;
+  error?: BinaryUpdateCheckError;
+}
+
+async function fetchLatestGithubReleaseDetailed(
   force = false,
   preferredAssetName?: string
-): Promise<LatestReleaseInfo | null> {
+): Promise<GithubReleaseFetchResult> {
   if (!force) {
     const cached = readCache();
-    if (cached) return cached;
+    if (cached) return { release: cached };
   }
 
   const ctrl = new AbortController();
@@ -163,25 +198,44 @@ export async function fetchLatestGithubRelease(
       signal: ctrl.signal,
       cache: 'no-store',
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as GithubReleaseApiItem;
-    const latestInfo = extractDownloadableRelease(data, preferredAssetName);
-    if (latestInfo) {
-      writeCache(latestInfo);
-      return latestInfo;
+
+    if (res.status === 403 || res.status === 429) {
+      return { release: null, error: 'rate-limited' };
     }
 
-    // Latest release tag exists but binary assets are not attached yet (e.g. mid-upload).
-    // Fall back to the newest published release that actually has downloadable binaries uploaded.
+    if (res.ok) {
+      const data = (await res.json()) as GithubReleaseApiItem;
+      const latestInfo = extractDownloadableRelease(data, preferredAssetName);
+      if (latestInfo) {
+        writeCache(latestInfo);
+        return { release: latestInfo };
+      }
+    } else if (res.status !== 404) {
+      return { release: null, error: 'network' };
+    }
+
+    // Either latest release tag has no downloadable binary assets attached yet (e.g. mid-upload)
+    // or `/releases/latest` returned 404. Fall back to the recent releases list before failing.
     const listRes = await fetch(RELEASES_LIST_API, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github+json' },
       signal: ctrl.signal,
       cache: 'no-store',
     });
-    if (!listRes.ok) return null;
+    if (listRes.status === 403 || listRes.status === 429) {
+      return { release: null, error: 'rate-limited' };
+    }
+    if (listRes.status === 404) {
+      return { release: null, error: 'not-found' };
+    }
+    if (!listRes.ok) {
+      return { release: null, error: 'network' };
+    }
+
     const items = (await listRes.json()) as unknown;
-    if (!Array.isArray(items)) return null;
+    if (!Array.isArray(items) || items.length === 0) {
+      return { release: null, error: 'not-found' };
+    }
     for (const item of items) {
       const candidate = extractDownloadableRelease(
         item as GithubReleaseApiItem,
@@ -189,15 +243,23 @@ export async function fetchLatestGithubRelease(
       );
       if (candidate) {
         writeCache(candidate);
-        return candidate;
+        return { release: candidate };
       }
     }
-    return null;
+    return { release: null, error: 'no-assets' };
   } catch {
-    return null;
+    return { release: null, error: 'network' };
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+export async function fetchLatestGithubRelease(
+  force = false,
+  preferredAssetName?: string
+): Promise<LatestReleaseInfo | null> {
+  const { release } = await fetchLatestGithubReleaseDetailed(force, preferredAssetName);
+  return release;
 }
 
 /**
@@ -274,20 +336,22 @@ export async function checkForUpdates(opts: {
 
   const shouldCheckBinary = isDesktop || Boolean(helperVersion);
   const preferredAsset = isDesktop ? 'gauss.exe' : 'gauss-helper.exe';
-  const releasePromise: Promise<LatestReleaseInfo | null> = shouldCheckBinary
-    ? fetchLatestGithubRelease(force, preferredAsset)
+  const releasePromise: Promise<GithubReleaseFetchResult | null> = shouldCheckBinary
+    ? fetchLatestGithubReleaseDetailed(force, preferredAsset)
     : Promise.resolve(null);
 
-  const [web, release] = await Promise.all([webPromise, releasePromise]);
+  const [web, releaseRes] = await Promise.all([webPromise, releasePromise]);
 
   let binary: UpdateCheckResult | null = null;
   let binaryCheckFailed = false;
+  let binaryCheckError: BinaryUpdateCheckError | undefined;
 
   if (shouldCheckBinary) {
     const target: 'desktop' | 'helper' = isDesktop ? 'desktop' : 'helper';
     const currentVersion = normalizeVersion(isDesktop ? appVersion : helperVersion!);
 
-    if (release) {
+    if (releaseRes?.release) {
+      const release = releaseRes.release;
       binary = {
         target,
         currentVersion,
@@ -300,6 +364,7 @@ export async function checkForUpdates(opts: {
       };
     } else {
       binaryCheckFailed = true;
+      binaryCheckError = releaseRes?.error ?? 'network';
     }
   }
 
@@ -307,6 +372,7 @@ export async function checkForUpdates(opts: {
     binary,
     web,
     binaryCheckFailed,
+    binaryCheckError,
     webCheckFailed: !isDesktop && web === null,
     checkedAt: now,
   };
