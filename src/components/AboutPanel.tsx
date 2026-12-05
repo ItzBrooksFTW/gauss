@@ -97,7 +97,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.0';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.1';
   const isDesktop = isTauriDesktop();
   const helperActive = !isDesktop && isHelperConnected();
   const helperVer = helperActive ? getHelperVersion() : null;

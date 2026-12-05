@@ -113,7 +113,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   onInstallDesktopUpdate,
   onNotify,
 }) => {
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.0';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.1';
   const isDesktop = isTauriDesktop();
   const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
