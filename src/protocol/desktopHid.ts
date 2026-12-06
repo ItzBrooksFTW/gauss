@@ -70,17 +70,67 @@ export async function listenWebAppPresenceChanged(
   }
 }
 
-export async function probeDesktopKeyboard(): Promise<boolean> {
+import type { WirelessBatterySource } from './rongyuan/wirelessLink';
+import type { ConnectionType } from './types';
+
+export interface NativeHidDiscoveredDevice {
+  path: string;
+  vid: number;
+  pid: number;
+  devId: number;
+  productName: string;
+  interfaceNumber: number;
+  hasTelemetry: boolean;
+  connectionType?: ConnectionType;
+  battery?: number | null;
+}
+
+export async function listNativeHidDevices(
+  opts?: HidConnectOptions
+): Promise<NativeHidDiscoveredDevice[]> {
   if (isTauriDesktop()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<boolean>('hid_probe_connected');
+      return await invoke<NativeHidDiscoveredDevice[]>('hid_list_devices', {
+        filters: opts?.filters ?? null,
+      });
+    } catch {
+      return [];
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      const res = await helperPost<{ devices?: NativeHidDiscoveredDevice[] }>(
+        '/api/hid/devices',
+        { filters: opts?.filters ?? undefined }
+      );
+      return Array.isArray(res.devices) ? res.devices : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export async function probeDesktopKeyboard(opts?: HidConnectOptions): Promise<boolean> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<boolean>('hid_probe_connected', {
+        filters: opts?.filters ?? null,
+      });
     } catch {
       return false;
     }
   }
   if (isHelperConnected()) {
     try {
+      if (opts?.filters && opts.filters.length > 0) {
+        const res = await helperPost<{ connected: boolean }>('/api/hid/probe', {
+          filters: opts.filters,
+        });
+        return !!res.connected;
+      }
       const res = await helperGet<{ connected: boolean }>('/api/hid/probe');
       return !!res.connected;
     } catch {
@@ -166,6 +216,7 @@ export async function syncHelperPrefs(prefs: {
   profile?: number;
   webLiveStream?: boolean;
   gamepadStore?: GamepadStore;
+  hasKnob?: boolean;
 }): Promise<void> {
   if (!isHelperConnected()) return;
   try {
@@ -195,6 +246,7 @@ export interface TraySnapshot {
   knobActionsLabel: string;
   gamepadEnabled: boolean;
   gamepadPresetLabel: string;
+  hasKnob?: boolean;
   updateAvailableVersion?: string | null;
   profileNames?: [string, string, string, string];
 }
@@ -327,6 +379,8 @@ export interface GamepadConfig {
   circularClamp: boolean;
   stickSocdMode: StickSocdMode;
   bindings: GamepadBinding[];
+  /** Internal travel units per 1.00 mm (default 200.0; class Z boards can be 100, 200, or 1000) */
+  unitsPerMm?: number;
 }
 
 export type GamepadSettingsConfig = Omit<GamepadConfig, 'enabled'>;
@@ -643,6 +697,7 @@ export async function syncTrayState(snapshot: TraySnapshot): Promise<void> {
     await syncHelperPrefs({
       presetName: snapshot.gamepadPresetLabel,
       profile: snapshot.profile,
+      hasKnob: snapshot.hasKnob,
     });
   }
 }
@@ -1145,6 +1200,12 @@ export async function listenAutoProfileSwitch(
   return () => {};
 }
 
+export interface HidConnectOptions {
+  filters?: { vid: number; pid: number }[];
+  allowedDevIds?: number[];
+  targetPath?: string;
+}
+
 export interface HidTransactRequest {
   data: Uint8Array<ArrayBuffer>;
   waitMs: number;
@@ -1155,10 +1216,19 @@ export interface HidLink {
   readonly isOpen: boolean;
   readonly productName: string;
   readonly hasTelemetry: boolean;
-  open(onReport5: (bytes: Uint8Array) => void): Promise<void>;
+  readonly vid?: number;
+  readonly pid?: number;
+  readonly devId?: number;
+  readonly connectionType?: ConnectionType;
+  readonly initialBattery?: number | null;
+  readonly batterySource?: WirelessBatterySource;
+  open(onReport5: (bytes: Uint8Array) => void, opts?: HidConnectOptions): Promise<void>;
+  setReportHandler?(onReport5: (bytes: Uint8Array) => void): void;
+  setRawInputHandler?(onInput: (reportId: number, bytes: Uint8Array) => void): void;
   ensureTelemetry(onReport5: (bytes: Uint8Array) => void): Promise<void>;
   sendFeatureReport(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void>;
   receiveFeatureReport(reportId: number): Promise<Uint8Array>;
+  sendOutputReport?(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void>;
   transactFeatureReport?(
     reportId: number,
     data: Uint8Array<ArrayBuffer>,
@@ -1181,6 +1251,11 @@ export interface HidLink {
 interface TauriConnectResult {
   productName: string;
   hasTelemetry: boolean;
+  vid?: number;
+  pid?: number;
+  devId?: number;
+  connectionType?: ConnectionType;
+  battery?: number | null;
 }
 
 interface TauriInputReportPayload {
@@ -1188,10 +1263,20 @@ interface TauriInputReportPayload {
   data: number[];
 }
 
-export function createTauriHidLink(telemetryReportId: number): HidLink {
+export function createTauriHidLink(
+  telemetryReportId: number,
+  defaultOpts?: HidConnectOptions
+): HidLink {
   let opened = false;
   let productName = '';
   let hasTelemetry = false;
+  let vid: number | undefined;
+  let pid: number | undefined;
+  let devId: number | undefined;
+  let connectionType: ConnectionType | undefined;
+  let initialBattery: number | null | undefined;
+  let reportHandler: (bytes: Uint8Array) => void = () => {};
+  let rawInputHandler: ((reportId: number, bytes: Uint8Array) => void) | null = null;
   let unlisten: (() => void) | null = null;
   let invokeCached: typeof import('@tauri-apps/api/core').invoke | null = null;
 
@@ -1213,8 +1298,31 @@ export function createTauriHidLink(telemetryReportId: number): HidLink {
     get hasTelemetry() {
       return hasTelemetry;
     },
+    get vid() {
+      return vid;
+    },
+    get pid() {
+      return pid;
+    },
+    get devId() {
+      return devId;
+    },
+    get connectionType() {
+      return connectionType;
+    },
+    get initialBattery() {
+      return initialBattery;
+    },
 
-    async open(onReport5) {
+    setReportHandler(onReport5) {
+      reportHandler = onReport5;
+    },
+
+    setRawInputHandler(onInput) {
+      rawInputHandler = onInput;
+    },
+
+    async open(onReport5, opts) {
       const invoke = await getInvoke();
       const { listen } = await import('@tauri-apps/api/event');
 
@@ -1223,15 +1331,31 @@ export function createTauriHidLink(telemetryReportId: number): HidLink {
         unlisten = null;
       }
 
+      reportHandler = onReport5;
       unlisten = await listen<TauriInputReportPayload>('hid-input-report', (event) => {
-        if (event.payload.reportId !== telemetryReportId) return;
-        onReport5(new Uint8Array(event.payload.data));
+        const bytes = new Uint8Array(event.payload.data);
+        if (rawInputHandler) {
+          rawInputHandler(event.payload.reportId, bytes);
+        }
+        if (event.payload.reportId === telemetryReportId) {
+          reportHandler(bytes);
+        }
       });
 
+      const mergedOpts = opts ?? defaultOpts;
       try {
-        const res = await invoke<TauriConnectResult>('hid_connect');
+        const res = await invoke<TauriConnectResult>('hid_connect', {
+          filters: mergedOpts?.filters ?? null,
+          allowedDevIds: mergedOpts?.allowedDevIds ?? null,
+          targetPath: mergedOpts?.targetPath ?? null,
+        });
         productName = res.productName ?? '';
         hasTelemetry = !!res.hasTelemetry;
+        vid = res.vid;
+        pid = res.pid;
+        devId = res.devId;
+        connectionType = res.connectionType ?? 'usb';
+        initialBattery = res.battery ?? null;
         opened = true;
       } catch (err) {
         if (unlisten) {
@@ -1250,6 +1374,14 @@ export function createTauriHidLink(telemetryReportId: number): HidLink {
     async sendFeatureReport(reportId, data) {
       const invoke = await getInvoke();
       await invoke('hid_send_feature', {
+        reportId,
+        data: Array.from(data),
+      });
+    },
+
+    async sendOutputReport(reportId, data) {
+      const invoke = await getInvoke();
+      await invoke('hid_send_output', {
         reportId,
         data: Array.from(data),
       });

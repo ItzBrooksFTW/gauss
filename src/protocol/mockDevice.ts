@@ -337,16 +337,23 @@ export class MockAkkoTransport implements KeyboardTransport {
     }
     this.log('TX', 0x1b, [enabled ? 1 : 0], enabled ? 'Start Travel Stream' : 'Stop Travel Stream');
     if (enabled && onEvent) {
-      let phase = 0;
       const demoKeys = [14, 9, 15, 21];
+      const startMs = performance.now();
+      let prevIdx = -1;
       this.streamTimer = window.setInterval(() => {
-        phase += 0.18;
+        if (document.hidden) return;
+        const phase = ((performance.now() - startMs) / 1000) * 4.2;
         const activeIdx = demoKeys[Math.floor(phase / (Math.PI * 2)) % demoKeys.length];
+        if (prevIdx !== -1 && prevIdx !== activeIdx) {
+          this.liveTravel[prevIdx] = 0;
+          onEvent({ keyIdx: prevIdx, travelUnits: 0 });
+        }
+        prevIdx = activeIdx;
         const wave = Math.max(0, Math.sin(phase));
         const units = Math.round(wave * 680);
         this.liveTravel[activeIdx] = units;
         onEvent({ keyIdx: activeIdx, travelUnits: units });
-      }, 30);
+      }, 16);
     }
   }
 

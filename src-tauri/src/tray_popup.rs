@@ -70,6 +70,7 @@ mod win_popup {
     // Logical layout @ 96 DPI (mirrors TrayMenu.tsx proportions)
     const W: f32 = 286.0;
     const H_BASE: f32 = 344.0;
+    const KNOB_CARD_H: f32 = 64.0;
     const UPDATE_EXTRA_H: f32 = 64.0;
     const BTN_Y_BASE: f32 = 294.0;
     const QUIT_W: f32 = 94.0;
@@ -341,6 +342,7 @@ mod win_popup {
     static LAST_HIDE_MS: AtomicU64 = AtomicU64::new(0);
     static GDIP_TOKEN: AtomicUsize = AtomicUsize::new(0);
     static PREV_MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
+    static LAST_SHOWN_KNOB_CARD: AtomicBool = AtomicBool::new(true);
     static LAST_SHOWN_UPDATE_CARD: AtomicBool = AtomicBool::new(false);
 
     struct PopupData {
@@ -381,12 +383,15 @@ mod win_popup {
         snap.update_available_version.is_some() || upd.has_update() || is_updating || has_err
     }
 
-    fn popup_h(show_update: bool) -> f32 {
-        if show_update {
-            H_BASE + UPDATE_EXTRA_H
-        } else {
-            H_BASE
+    fn popup_h(show_knob: bool, show_update: bool) -> f32 {
+        let mut h = H_BASE;
+        if !show_knob {
+            h -= KNOB_CARD_H;
         }
+        if show_update {
+            h += UPDATE_EXTRA_H;
+        }
+        h
     }
 
     unsafe fn load_icon_sized(target_px: i32) -> *mut c_void {
@@ -492,7 +497,7 @@ mod win_popup {
     }
 
     // Hit-test IDs: 0..3 = P1..P4, 4 = Knob, 5 = Gamepad, 6 = Update, 7 = Open Gauss, 8 = Quit
-    fn hit_zones(show_update: bool) -> Vec<(i32, FRect)> {
+    fn hit_zones(show_knob: bool, show_update: bool) -> Vec<(i32, FRect)> {
         let mut zones = Vec::with_capacity(9);
         // Profile segmented bar: x=14..272 (w=258), inner pad 4 -> 4 buttons
         let bar_x = 18.0;
@@ -505,24 +510,31 @@ mod win_popup {
             ));
         }
         // Toggle cards
-        zones.push((4, FRect::new(14.0, 144.0, 258.0, 56.0))); // Knob 2:1 Filter
-        zones.push((5, FRect::new(14.0, 208.0, 258.0, 56.0))); // Gamepad Mode
-        if show_update {
-            zones.push((6, FRect::new(14.0, 272.0, 258.0, 56.0))); // Update card
+        let mut next_y = 144.0;
+        if show_knob {
+            zones.push((4, FRect::new(14.0, next_y, 258.0, 56.0))); // Knob 2:1 Filter
+            next_y += KNOB_CARD_H;
         }
-        let by = if show_update {
-            BTN_Y_BASE + UPDATE_EXTRA_H
-        } else {
-            BTN_Y_BASE
-        };
+        zones.push((5, FRect::new(14.0, next_y, 258.0, 56.0))); // Gamepad Mode
+        next_y += 64.0;
+        if show_update {
+            zones.push((6, FRect::new(14.0, next_y, 258.0, 56.0))); // Update card
+        }
+        let mut by = BTN_Y_BASE;
+        if !show_knob {
+            by -= KNOB_CARD_H;
+        }
+        if show_update {
+            by += UPDATE_EXTRA_H;
+        }
         let open_w = W - 28.0 - 8.0 - QUIT_W;
         zones.push((7, FRect::new(14.0, by, open_w, 36.0))); // Open Gauss
         zones.push((8, FRect::new(14.0 + open_w + 8.0, by, QUIT_W, 36.0))); // Quit
         zones
     }
 
-    fn hit_test(px_logical: f32, py_logical: f32, show_update: bool) -> i32 {
-        for (id, r) in hit_zones(show_update) {
+    fn hit_test(px_logical: f32, py_logical: f32, show_knob: bool, show_update: bool) -> i32 {
+        for (id, r) in hit_zones(show_knob, show_update) {
             if r.contains(px_logical, py_logical) {
                 return id;
             }
@@ -684,6 +696,7 @@ mod win_popup {
                 )
             });
 
+        let show_knob = snap.has_knob;
         let show_update = has_update_card_for(&snap, &upd);
         let is_updating = matches!(
             upd.phase,
@@ -799,7 +812,7 @@ mod win_popup {
                 )
             } else {
                 let fw = if snap.firmware.trim().is_empty() {
-                    "V509"
+                    "Connected"
                 } else {
                     snap.firmware.trim()
                 };
@@ -1094,21 +1107,25 @@ mod win_popup {
             fill_circle(g, knob_x * s, (sy + 9.0) * s, 6.0 * s, knob_col);
         };
 
-        let knob_sub = if snap.knob_actions_label.trim().is_empty() {
-            "Vol - / Vol +"
-        } else {
-            snap.knob_actions_label.trim()
-        };
-        paint_toggle_card(
-            144.0,
-            hover == 4,
-            snap.knob_filter_enabled,
-            false,
-            (45, 212, 191), // teal-400
-            GLYPH_KNOB,
-            "Knob 2:1 Filter",
-            knob_sub,
-        );
+        let mut next_card_y = 144.0;
+        if show_knob {
+            let knob_sub = if snap.knob_actions_label.trim().is_empty() {
+                "Vol - / Vol +"
+            } else {
+                snap.knob_actions_label.trim()
+            };
+            paint_toggle_card(
+                next_card_y,
+                hover == 4,
+                snap.knob_filter_enabled,
+                false,
+                (45, 212, 191), // teal-400
+                GLYPH_KNOB,
+                "Knob 2:1 Filter",
+                knob_sub,
+            );
+            next_card_y += KNOB_CARD_H;
+        }
 
         let gp_sub = if snap.gamepad_preset_label.trim().is_empty() {
             "Xbox 360 Analog"
@@ -1117,7 +1134,7 @@ mod win_popup {
         };
         let gp_disabled = !snap.connected || snap.is_simulator;
         paint_toggle_card(
-            208.0,
+            next_card_y,
             hover == 5,
             snap.gamepad_enabled,
             gp_disabled,
@@ -1126,10 +1143,11 @@ mod win_popup {
             "Gamepad Mode",
             gp_sub,
         );
+        next_card_y += 64.0;
 
-        // ===== OPTIONAL UPDATE CARD (y=272..328) =====
+        // ===== OPTIONAL UPDATE CARD =====
         if show_update {
-            let uy = 272.0;
+            let uy = next_card_y;
             let hovered = hover == 6 && !is_updating;
             let (u_bg, u_bd, u_ib_bg, u_ib_bd, u_ic, u_title_col, u_sub_col) =
                 if update_error.is_some() {
@@ -1250,11 +1268,13 @@ mod win_popup {
         }
 
         // ===== BOTTOM ACTION BUTTONS =====
-        let by = if show_update {
-            BTN_Y_BASE + UPDATE_EXTRA_H
-        } else {
-            BTN_Y_BASE
-        };
+        let mut by = BTN_Y_BASE;
+        if !show_knob {
+            by -= KNOB_CARD_H;
+        }
+        if show_update {
+            by += UPDATE_EXTRA_H;
+        }
         draw_line(
             g,
             14.0 * s,
@@ -1494,8 +1514,9 @@ mod win_popup {
                 let px = (l & 0xFFFF) as i16 as f32;
                 let py = ((l >> 16) & 0xFFFF) as i16 as f32;
                 let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
+                let show_knob = LAST_SHOWN_KNOB_CARD.load(Ordering::Relaxed);
                 let show_upd = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-                let hit = hit_test(px / s, py / s, show_upd);
+                let hit = hit_test(px / s, py / s, show_knob, show_upd);
                 if HOVER.swap(hit, Ordering::SeqCst) != hit {
                     let cur = if is_hit_interactive(hit) {
                         IDC_HAND
@@ -1518,8 +1539,9 @@ mod win_popup {
                 let px = (l & 0xFFFF) as i16 as f32;
                 let py = ((l >> 16) & 0xFFFF) as i16 as f32;
                 let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
+                let show_knob = LAST_SHOWN_KNOB_CARD.load(Ordering::Relaxed);
                 let show_upd = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-                let hit = hit_test(px / s, py / s, show_upd);
+                let hit = hit_test(px / s, py / s, show_knob, show_upd);
                 let owner = OWNER_HWND.load(Ordering::Relaxed) as *mut c_void;
                 if !owner.is_null() {
                     let (connected, is_sim) = POPUP_DATA
@@ -1676,16 +1698,17 @@ mod win_popup {
         if hwnd.is_null() || !VISIBLE.load(Ordering::Relaxed) {
             return;
         }
-        let want_update = POPUP_DATA
+        let (want_knob, want_update) = POPUP_DATA
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|d| has_update_card_for(&d.snap, &d.update)))
-            .unwrap_or(false);
+            .and_then(|g| g.as_ref().map(|d| (d.snap.has_knob, has_update_card_for(&d.snap, &d.update))))
+            .unwrap_or((true, false));
+        let prev_knob = LAST_SHOWN_KNOB_CARD.swap(want_knob, Ordering::SeqCst);
         let prev_update = LAST_SHOWN_UPDATE_CARD.swap(want_update, Ordering::SeqCst);
-        if prev_update != want_update {
+        if prev_knob != want_knob || prev_update != want_update {
             let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
             let w = (W * s).round() as i32;
-            let h = (popup_h(want_update) * s).round() as i32;
+            let h = (popup_h(want_knob, want_update) * s).round() as i32;
             let mut wr = zeroed::<Rect>();
             GetWindowRect(hwnd, &mut wr);
             let new_y = (wr.bottom - h).max(8);
@@ -1733,10 +1756,12 @@ mod win_popup {
         if now_ms().saturating_sub(LAST_HIDE_MS.load(Ordering::Relaxed)) < 220 {
             return;
         }
+        let show_knob = snap.has_knob;
         let show_update = has_update_card_for(&snap, &upd);
         if let Ok(mut g) = POPUP_DATA.lock() {
             *g = Some(PopupData { snap, update: upd });
         }
+        LAST_SHOWN_KNOB_CARD.store(show_knob, Ordering::SeqCst);
         LAST_SHOWN_UPDATE_CARD.store(show_update, Ordering::SeqCst);
 
         let hwnd = POPUP_HWND.load(Ordering::Relaxed) as *mut c_void;
@@ -1763,7 +1788,7 @@ mod win_popup {
             let s = dpi as f32 / 96.0;
 
             let w = (W * s).round() as i32;
-            let h = (popup_h(show_update) * s).round() as i32;
+            let h = (popup_h(show_knob, show_update) * s).round() as i32;
             let pad = (8.0 * s).round() as i32;
             let gap = (12.0 * s).round() as i32;
 

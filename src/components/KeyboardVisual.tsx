@@ -2,23 +2,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, Lock, Paintbrush } from 'lucide-react';
 import {
   AKKO_CODE_TO_DOM,
-  ALPHA_INDICES,
-  FPS_CLUSTER_INDICES,
-  KEY_BY_IDX,
-  KNOB_ACTIONS,
-  MODIFIER_INDICES,
-  WASD_INDICES,
-  getBoardKeys,
   formatUnitsMm,
+  getMod007V509Layout,
   getSwitchMaxTravelMm,
+  isMechanicalSwitch,
   mmToUnits,
-  type PhysicalLayout,
+  type BoardLayoutDef,
 } from '../data/ukIsoLayout';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import {
   REACTIVE_RGB_MODES,
   V509RgbEngine,
-  buildKeyRgbMeta,
+  buildRgbTopology,
   isAnimatedRgbMode,
 } from '../utils/rgbAnimator';
 import {
@@ -33,6 +28,7 @@ import { Tooltip } from './Tooltip';
 export type StudioTab =
   | 'performance'
   | 'advanced'
+  | 'screen'
   | 'keymap'
   | 'macros'
   | 'gamepad'
@@ -82,8 +78,12 @@ interface KeyboardVisualProps {
   osLayoutMap: Map<string, string>;
   osShiftedMap?: Map<string, string>;
   osLayoutLabel: string;
-  physicalLayout: PhysicalLayout;
+  boardLayout?: BoardLayoutDef;
+  unitsPerMm?: number;
+  profileMaxTravelMm?: number;
   reduceMotion?: boolean;
+  supportsSideLed?: boolean;
+  sideRgb?: RgbSettings;
 }
 
 const UNIT_PX = 68;
@@ -191,11 +191,20 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   osLayoutMap,
   osShiftedMap,
   osLayoutLabel,
-  physicalLayout,
+  boardLayout,
+  unitsPerMm = 200,
+  profileMaxTravelMm,
   reduceMotion = false,
+  supportsSideLed = false,
+  sideRgb,
 }) => {
-  const boardKeys = useMemo(() => getBoardKeys(physicalLayout), [physicalLayout]);
-  const keyRgbMetas = useMemo(() => buildKeyRgbMeta(boardKeys), [boardKeys]);
+  const activeLayout = useMemo(
+    () => boardLayout ?? getMod007V509Layout(),
+    [boardLayout]
+  );
+  const boardKeys = activeLayout.keys;
+  const rgbTopology = useMemo(() => buildRgbTopology(activeLayout), [activeLayout]);
+  const keyRgbMetas = rgbTopology.metas;
   const rgbMetaByIdx = useMemo(
     () => new Map(keyRgbMetas.map((m) => [m.keyIdx, m])),
     [keyRgbMetas]
@@ -226,7 +235,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     stroke: SVGPathElement | null;
   }>({ washBot: null, washMid: null, bezel: null, stroke: null });
   const rgbBufRef = useRef<Uint8Array>(new Uint8Array(boardKeys.length * 3));
+  if (rgbBufRef.current.length !== boardKeys.length * 3) {
+    rgbBufRef.current = new Uint8Array(boardKeys.length * 3);
+  }
   const rgbEngineRef = useRef<V509RgbEngine>(new V509RgbEngine());
+  rgbEngineRef.current.setTopology(rgbTopology);
   const lastUserReactiveSecRef = useRef(-10);
   const lastAutoDemoSecRef = useRef(-10);
   const autoDemoCursorRef = useRef(0);
@@ -238,7 +251,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
   const [boardScale, setBoardScale] = useState(1);
   const [hoveredKeyIdx, setHoveredKeyIdx] = useState<number | null>(null);
-  const [hoveredKnobPart, setHoveredKnobPart] = useState<90 | 91 | 92 | null>(null);
+  const [hoveredKnobPart, setHoveredKnobPart] = useState<number | null>(null);
   const dragModeRef = useRef<'add' | 'remove' | 'paint' | null>(null);
   const selectedRef = useRef(selectedKeys);
   selectedRef.current = selectedKeys;
@@ -254,7 +267,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       const meta = rgbMetaByIdx.get(keyIdx);
       if (!meta) return;
       rgbEngineRef.current.syncConfig(rgbRef.current);
-      rgbEngineRef.current.triggerTap(meta.row, meta.col, rgbRef.current);
+      rgbEngineRef.current.triggerTap(meta.gridRow, meta.gridCol, rgbRef.current);
       if (isUser) {
         lastUserReactiveSecRef.current = performance.now() / 1000;
       }
@@ -267,7 +280,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       const meta = rgbMetaByIdx.get(keyIdx);
       if (!meta) return;
       rgbEngineRef.current.syncConfig(rgbRef.current);
-      rgbEngineRef.current.triggerKey(meta.row, meta.col, pressed, rgbRef.current);
+      rgbEngineRef.current.triggerKey(meta.gridRow, meta.gridCol, pressed, rgbRef.current);
       if (pressed) {
         lastUserReactiveSecRef.current = performance.now() / 1000;
       }
@@ -360,8 +373,26 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   const selectPreset = (indices: number[]) =>
     onSelectKeys(new Set(maxSelect !== undefined ? indices.slice(0, maxSelect) : indices));
 
-  const boardW = 16.3 * UNIT_PX;
-  const boardH = 6.25 * UNIT_PX;
+  const { boardW, boardH } = useMemo(() => {
+    let maxX = 15;
+    let maxY = 5.2;
+    for (const k of boardKeys) {
+      if (k.x + k.w > maxX) maxX = k.x + k.w;
+      if (k.y + k.h > maxY) maxY = k.y + k.h;
+    }
+    if (activeLayout.knob) {
+      maxX = Math.max(maxX, activeLayout.knob.x + 1);
+      maxY = Math.max(maxY, activeLayout.knob.y + 1);
+    }
+    if (activeLayout.screen) {
+      maxX = Math.max(maxX, activeLayout.screen.x + activeLayout.screen.w);
+      maxY = Math.max(maxY, activeLayout.screen.y + activeLayout.screen.h);
+    }
+    return {
+      boardW: Math.ceil((maxX + 0.15) * UNIT_PX),
+      boardH: Math.ceil((maxY + 0.1) * UNIT_PX),
+    };
+  }, [boardKeys, activeLayout]);
   const trayW = boardW + 28;
   const trayH = boardH + 28;
   const underglowScale = 6;
@@ -469,18 +500,20 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
         ...Object.keys(liveTravel).map(Number),
         ...Object.keys(prev).map(Number),
       ]);
+      const pressThresh = mmToUnits(0.4, unitsPerMm);
+      const releaseThresh = mmToUnits(0.3, unitsPerMm);
       for (const keyIdx of allKeys) {
         const travelVal = liveTravel[keyIdx] ?? 0;
         const prevVal = prev[keyIdx] ?? 0;
-        if (travelVal >= 80 && prevVal < 80) {
+        if (travelVal >= pressThresh && prevVal < pressThresh) {
           triggerReactiveKeyEdge(keyIdx, true);
-        } else if (travelVal < 60 && prevVal >= 80) {
+        } else if (travelVal < releaseThresh && prevVal >= pressThresh) {
           triggerReactiveKeyEdge(keyIdx, false);
         }
       }
     }
     prevTravelRef.current = liveTravel;
-  }, [liveTravel, isReactiveRgbMode, triggerReactiveKeyEdge]);
+  }, [liveTravel, isReactiveRgbMode, triggerReactiveKeyEdge, unitsPerMm]);
 
   // Trigger reactive RGB pulses from physical keyboard typing while on the Lighting tab
   useEffect(() => {
@@ -513,17 +546,30 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     };
   }, [isReactiveRgbMode, keyIdxByDomCode, triggerReactiveKeyEdge]);
 
+  // Clear stale DOM key refs when switching keyboard layouts
+  useEffect(() => {
+    const valid = new Set(boardKeys.map((k) => k.keyIdx));
+    for (const keyIdx of keyDomRefs.current.keys()) {
+      if (!valid.has(keyIdx)) {
+        keyDomRefs.current.delete(keyIdx);
+      }
+    }
+  }, [boardKeys]);
+
   // Immediately show a center preview pulse when switching into a reactive mode
   useEffect(() => {
     if (!isReactiveRgbMode) return;
+    rgbEngineRef.current.setTopology(rgbTopology);
     rgbEngineRef.current.syncConfig(rgbRef.current);
     const nowSec = performance.now() / 1000;
     lastAutoDemoSecRef.current = nowSec;
-    const centerKey = rgbMetaByIdx.has(33) ? 33 : boardKeys[Math.floor(boardKeys.length / 2)]?.keyIdx;
+    const centerKey = rgbMetaByIdx.has(rgbTopology.centerKeyIdx)
+      ? rgbTopology.centerKeyIdx
+      : boardKeys[Math.floor(boardKeys.length / 2)]?.keyIdx;
     if (centerKey !== undefined) {
       spawnReactivePulse(centerKey, false);
     }
-  }, [isReactiveRgbMode, rgb.mode, rgbMetaByIdx, boardKeys, spawnReactivePulse]);
+  }, [isReactiveRgbMode, rgb.mode, rgbTopology, rgbMetaByIdx, boardKeys, spawnReactivePulse]);
 
   // Main RGB animation & static-frame effect (strictly 0% CPU when hidden, static, or off Lighting tab)
   useEffect(() => {
@@ -542,8 +588,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       return;
     }
 
-    const demoKeys = [33, 14, 51, 21, 56, 40, 26, 57, 15, 45];
+    const demoKeys = rgbTopology.demoKeyIndices;
     const engine = rgbEngineRef.current;
+    engine.setTopology(rgbTopology);
 
     if (!shouldAnimateRgb) {
       engine.syncConfig(rgbRef.current);
@@ -569,6 +616,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       const speedDelay = Math.max(1, Math.min(5, Math.round(curRgb.speed) + 1));
       if (
         REACTIVE_RGB_MODES.has(curRgb.mode) &&
+        demoKeys.length > 0 &&
         nowSec - lastUserReactiveSecRef.current > 3.2 &&
         nowSec - lastAutoDemoSecRef.current > 1.15 + speedDelay * 0.25
       ) {
@@ -614,6 +662,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     isRgbActive,
     shouldAnimateRgb,
     boardKeys,
+    rgbTopology,
     keyRgbMetas,
     applyRgbFrameToDom,
     spawnReactivePulse,
@@ -718,10 +767,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
             (
               [
                 { label: 'All', ids: boardKeys.map((k) => k.keyIdx), tip: 'Select all 83 keys for batch editing' },
-                { label: 'WASD', ids: WASD_INDICES, tip: 'Select W, A, S, D movement keys' },
-                { label: 'FPS', ids: FPS_CLUSTER_INDICES, tip: 'Select common FPS cluster (WASD, Q, E, R, F, Shift, Ctrl, Space)' },
-                { label: 'Alphas', ids: ALPHA_INDICES, tip: 'Select all letter keys' },
-                { label: 'Mods', ids: MODIFIER_INDICES, tip: 'Select Shift, Ctrl, Alt, Win & Caps Lock' },
+                { label: 'WASD', ids: activeLayout.wasdIndices, tip: 'Select W, A, S, D movement keys' },
+                { label: 'FPS', ids: activeLayout.fpsIndices, tip: 'Select common FPS cluster (WASD, Q, E, R, F, Shift, Ctrl, Space)' },
+                { label: 'Alphas', ids: activeLayout.alphaIndices, tip: 'Select all letter keys' },
+                { label: 'Mods', ids: activeLayout.modifierIndices, tip: 'Select Shift, Ctrl, Alt, Win & Caps Lock' },
               ] as const
             ).map((p) => (
               <Tooltip key={p.label} content={p.tip}>
@@ -850,6 +899,43 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               setHoveredKnobPart(null);
             }}
           >
+          {/* Left & Right Side LED Diffuser Strips (boards with sideLightLayout) */}
+          {supportsSideLed && (() => {
+            const sideOn = !ledPowerOff && sideRgb && sideRgb.mode !== 0 && sideRgb.brightness > 0;
+            const sideAlpha = sideOn ? 0.3 + (sideRgb.brightness / 4) * 0.7 : 0;
+            const isRainbow = sideOn && (sideRgb.colorPreset === 7 || sideRgb.mode === 3 || sideRgb.mode === 4 || sideRgb.mode === 5);
+            const solidColor = sideOn ? `rgb(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b})` : undefined;
+            const stripStyle: React.CSSProperties = sideOn
+              ? {
+                  background: isRainbow
+                    ? 'linear-gradient(180deg, #ff3b5c 0%, #f59e0b 25%, #22c55e 50%, #38bdf8 75%, #a855f7 100%)'
+                    : solidColor,
+                  opacity: sideAlpha,
+                  boxShadow: isRainbow
+                    ? '0 0 10px 1px rgba(56, 189, 248, 0.45)'
+                    : `0 0 10px 1px rgba(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b}, ${(sideAlpha * 0.65).toFixed(2)})`,
+                }
+              : {
+                  background: 'rgba(63, 63, 70, 0.45)',
+                  opacity: 0.6,
+                };
+            return (
+              <>
+                <div
+                  aria-hidden="true"
+                  title="Left Side LED Strip"
+                  className="pointer-events-none absolute left-[4px] top-[18%] bottom-[18%] w-[4px] rounded-full transition-opacity duration-200"
+                  style={stripStyle}
+                />
+                <div
+                  aria-hidden="true"
+                  title="Right Side LED Strip"
+                  className="pointer-events-none absolute right-[4px] top-[18%] bottom-[18%] w-[4px] rounded-full transition-opacity duration-200"
+                  style={stripStyle}
+                />
+              </>
+            );
+          })()}
           <div className="relative" style={{ width: boardW, height: boardH }}>
             {/* Soft plate RGB underglow layer (single low-res canvas, zero CSS box-shadow repaints) */}
             {isRgbActive && (
@@ -867,17 +953,25 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 }}
               />
             )}
-            {/* Minimalist Matte Anodized Rotary Knob — flush 1u grid footprint (↺ k90 / ⏺ k92 / ↻ k91) */}
-            {(() => {
+            {/* Minimalist Matte Anodized Rotary Knob — flush 1u grid footprint */}
+            {activeLayout.knob && (() => {
+              const knobDef = activeLayout.knob;
+              const ccwAct = knobDef.actions.find((a) => a.id === 'ccw');
+              const pressAct = knobDef.actions.find((a) => a.id === 'press');
+              const cwAct = knobDef.actions.find((a) => a.id === 'cw');
+              const ccwIdx = ccwAct?.keyIdx ?? -1;
+              const pressIdx = pressAct?.keyIdx ?? -2;
+              const cwIdx = cwAct?.keyIdx ?? -3;
+
               const knobInteractive = activeTab === 'keymap' || activeTab === 'macros';
               const isFnTab = (activeTab === 'keymap' || activeTab === 'macros') && activeLayer !== 'base';
-              const selCcw = selectedKeys.has(90);
-              const selPress = selectedKeys.has(92);
-              const selCw = selectedKeys.has(91);
+              const selCcw = ccwAct ? selectedKeys.has(ccwIdx) : false;
+              const selPress = pressAct ? selectedKeys.has(pressIdx) : false;
+              const selCw = cwAct ? selectedKeys.has(cwIdx) : false;
 
-              const ccwCode = keymap[90] ?? (activeLayer === 'base' ? 0x00ea0003 : 0);
-              const pressCode = keymap[92] ?? (activeLayer === 'base' ? 0x00e20003 : 0);
-              const cwCode = keymap[91] ?? (activeLayer === 'base' ? 0x00e90003 : 0);
+              const ccwCode = ccwAct ? (keymap[ccwIdx] ?? (activeLayer === 'base' ? ccwAct.defaultCode : 0)) : 0;
+              const pressCode = pressAct ? (keymap[pressIdx] ?? (activeLayer === 'base' ? pressAct.defaultCode : 0)) : 0;
+              const cwCode = cwAct ? (keymap[cwIdx] ?? (activeLayer === 'base' ? cwAct.defaultCode : 0)) : 0;
 
               const ccwIsMacro = ((ccwCode >>> 0) & 0xff) === 0x09;
               const pressIsMacro = ((pressCode >>> 0) & 0xff) === 0x09;
@@ -885,8 +979,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const pressMeta = getKeycodeVisual(pressCode, osLayoutMap);
               const PressIcon = pressMeta.icon;
 
-              const toggleKnobPart = (idx: 90 | 91 | 92) => {
-                if (!knobInteractive) return;
+              const toggleKnobPart = (idx: number) => {
+                if (!knobInteractive || idx < 0) return;
                 if (selectedRef.current.size === 1 && selectedRef.current.has(idx)) {
                   onSelectKeys(new Set());
                 } else {
@@ -914,9 +1008,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
               // Subtle top-rim dial notch rotates gently toward hovered/selected turn direction
               const notchDeg =
-                hoveredKnobPart === 90 || selCcw
+                hoveredKnobPart === ccwIdx || selCcw
                   ? -22
-                  : hoveredKnobPart === 91 || selCw
+                  : hoveredKnobPart === cwIdx || selCw
                     ? 22
                     : 0;
 
@@ -939,12 +1033,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 return { color: 'rgba(161, 161, 170, 0.42)', width: 1.4, bg: 'transparent' };
               };
 
-              const leftStyle = arcStroke(selCcw, hoveredKnobPart === 90, ccwCode !== 0, ccwIsMacro);
-              const rightStyle = arcStroke(selCw, hoveredKnobPart === 91, cwCode !== 0, cwIsMacro);
+              const leftStyle = arcStroke(selCcw, hoveredKnobPart === ccwIdx, ccwCode !== 0, ccwIsMacro);
+              const rightStyle = arcStroke(selCw, hoveredKnobPart === cwIdx, cwCode !== 0, cwIsMacro);
 
               const dialStroke = selPress
                 ? '#f59e0b'
-                : hoveredKnobPart === 92 && knobInteractive
+                : hoveredKnobPart === pressIdx && knobInteractive
                   ? 'rgba(245, 158, 11, 0.78)'
                   : pressIsMacro && knobInteractive
                     ? 'rgba(45, 212, 191, 0.75)'
@@ -961,8 +1055,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               return (
                 <div
                   style={{
-                    left: 15.1 * UNIT_PX - offset,
-                    top: -offset,
+                    left: knobDef.x * UNIT_PX - offset,
+                    top: knobDef.y * UNIT_PX - offset,
                     width: svgSize,
                     height: svgSize,
                   }}
@@ -1022,10 +1116,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         className="cursor-pointer"
                         onPointerEnter={() => {
                           setHoveredKeyIdx(null);
-                          setHoveredKnobPart(90);
+                          setHoveredKnobPart(ccwIdx);
                         }}
                         onPointerLeave={() => setHoveredKnobPart(null)}
-                        onClick={() => toggleKnobPart(90)}
+                        onClick={() => toggleKnobPart(ccwIdx)}
                       >
                         <path
                           d={leftHit}
@@ -1058,10 +1152,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         className="cursor-pointer"
                         onPointerEnter={() => {
                           setHoveredKeyIdx(null);
-                          setHoveredKnobPart(91);
+                          setHoveredKnobPart(cwIdx);
                         }}
                         onPointerLeave={() => setHoveredKnobPart(null)}
-                        onClick={() => toggleKnobPart(91)}
+                        onClick={() => toggleKnobPart(cwIdx)}
                       >
                         <path
                           d={rightHit}
@@ -1100,10 +1194,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       }}
                       onPointerEnter={() => {
                         setHoveredKeyIdx(null);
-                        setHoveredKnobPart(92);
+                        setHoveredKnobPart(pressIdx);
                       }}
                       onPointerLeave={() => setHoveredKnobPart(null)}
-                      onClick={() => toggleKnobPart(92)}
+                      onClick={() => toggleKnobPart(pressIdx)}
                     >
                       {/* Soft drop shadow for keycap elevation parity */}
                       <circle cx={cx} cy={cy + 2} r={baseDialR} fill="rgba(0, 0, 0, 0.52)" />
@@ -1188,13 +1282,15 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const cfg = keys[k.keyIdx];
               const isSelected = selectedKeys.has(k.keyIdx);
               const travel = liveTravel[k.keyIdx] ?? 0;
-              const maxUnits = mmToUnits(getSwitchMaxTravelMm(cfg?.switchTypeId));
+              const maxMm = profileMaxTravelMm ?? getSwitchMaxTravelMm(cfg?.switchTypeId);
+              const maxUnits = Math.max(1, mmToUnits(maxMm, unitsPerMm));
               const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
-              const travelPct = Math.min(100, Math.round((clampedTravel / maxUnits) * 100));
+              const travelFrac = Math.min(1, clampedTravel / maxUnits);
               const hwActuated = hardwareActuatedKeys?.[k.keyIdx];
+              const fallbackFloorUnits = mmToUnits(antiJitter ? 0.3 : 0.1, unitsPerMm);
               const fallbackActUnits = cfg
-                ? Math.max(antiJitter ? 60 : 20, cfg.actuationUnits + cfg.topDeadzoneUnits)
-                : 60;
+                ? Math.max(fallbackFloorUnits, cfg.actuationUnits + cfg.topDeadzoneUnits)
+                : mmToUnits(0.3, unitsPerMm);
               const isPressed = hwActuated !== undefined ? hwActuated : travel >= fallbackActUnits;
               const adc = liveAdc[k.keyIdx];
 
@@ -1269,13 +1365,14 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         : false;
               const isFeatureDimmed =
                 (perfFocus === 'rt' && !cfg?.rtEnabled) || (advFocus !== null && !matchesAdvFocus);
-              const isRtFocused = perfFocus === 'rt' && Boolean(cfg?.rtEnabled);
+              const isMechKey = isMechanicalSwitch(cfg?.switchTypeId);
+              const isRtFocused = perfFocus === 'rt' && Boolean(cfg?.rtEnabled) && !isMechKey;
               const hasSeparateRt = Boolean(
-                cfg && cfg.rtEnabled && cfg.rtPressUnits !== cfg.rtReleaseUnits
+                cfg && !isMechKey && cfg.rtEnabled && cfg.rtPressUnits !== cfg.rtReleaseUnits
               );
-              const isActFocused = perfFocus === 'actuation' && Boolean(cfg);
+              const isActFocused = perfFocus === 'actuation' && Boolean(cfg) && !isMechKey;
               const hasSeparateRelease = Boolean(
-                cfg && !cfg.rtEnabled && cfg.actuationUnits !== cfg.releaseUnits
+                cfg && !isMechKey && !cfg.rtEnabled && cfg.actuationUnits !== cfg.releaseUnits
               );
               const isAdvFocused = advFocus !== null && matchesAdvFocus;
 
@@ -1285,7 +1382,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (activeTab === 'diagnostics') {
                 bottomReadout =
                   clampedTravel > 0
-                    ? `${formatUnitsMm(clampedTravel)}`
+                    ? `${formatUnitsMm(clampedTravel, false, unitsPerMm)}`
                     : adc !== undefined
                       ? `${adc}`
                       : '—';
@@ -1293,7 +1390,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 if (matchesAdvFocus && cfg) {
                   if (cfg.mode === 7) {
                     if (cfg.socdPartnerIdx !== 0xff) {
-                      const partner = KEY_BY_IDX.get(cfg.socdPartnerIdx);
+                      const partner = activeLayout.keyByIdx.get(cfg.socdPartnerIdx);
                       bottomReadout = partner ? getPhysicalLabel(partner) : `k${cfg.socdPartnerIdx}`;
                     } else {
                       bottomReadout = 'SOCD';
@@ -1301,7 +1398,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   } else if (cfg.mode === 3) {
                     bottomReadout = modTapHoldVisual?.short ?? '';
                   } else if (cfg.mode === 2) {
-                    bottomReadout = `↓${formatUnitsMm(cfg.dksActuationUnits)}`;
+                    bottomReadout = `↓${formatUnitsMm(cfg.dksActuationUnits, false, unitsPerMm)}`;
                   } else {
                     bottomReadout = 'TGL';
                   }
@@ -1320,7 +1417,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (perfFocus === 'rt') {
                 bottomReadout = '';
               } else if (cfg) {
-                bottomReadout = `${formatUnitsMm(cfg.actuationUnits)}`;
+                bottomReadout = isMechKey
+                  ? 'MECH'
+                  : `${formatUnitsMm(cfg.actuationUnits, false, unitsPerMm)}`;
               }
 
               const advHighlightCap =
@@ -1484,6 +1583,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     top,
                     width,
                     height,
+                    transform: k.angle ? `rotate(${k.angle}deg)` : undefined,
                     clipPath: k.isIsoEnter
                       ? `polygon(0px 0px, ${width}px 0px, ${width}px ${height}px, ${isoCutX}px ${height}px, ${isoCutX}px ${isoCutY}px, 0px ${isoCutY}px)`
                       : undefined,
@@ -1625,11 +1725,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       />
                     </svg>
                   )}
-                  {/* Live analog travel fill */}
-                  {travelPct > 0 && (
+                  {/* Live analog travel fill (direct GPU scaleY, 0ms lag — locked 1:1 with SwitchVisualizer) */}
+                  {travelFrac > 0.002 && (
                     <div
-                      className="pointer-events-none absolute inset-x-0 bottom-0 border-t border-sky-300/50 bg-gradient-to-t from-sky-400/40 to-sky-300/15 transition-all duration-75"
-                      style={{ height: `${travelPct}%` }}
+                      className="pointer-events-none absolute inset-0 origin-bottom border-t border-sky-300/50 bg-gradient-to-t from-sky-400/40 to-sky-300/15"
+                      style={{ transform: `scaleY(${travelFrac.toFixed(4)})` }}
                     />
                   )}
 
@@ -1775,7 +1875,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                               ? 'font-semibold text-violet-300'
                                               : isFnTab
                                                 ? 'text-zinc-500'
-                                                : 'text-zinc-400'
+                                                : isMechKey && activeTab === 'performance'
+                                                  ? 'font-semibold text-amber-300'
+                                                  : 'text-zinc-400'
                         }`}
                       >
                         {activeTab === 'advanced' &&
@@ -1798,10 +1900,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             : 'font-semibold text-emerald-400'
                         }`}
                       >
-                        {formatUnitsMm(cfg.releaseUnits)}
+                        {formatUnitsMm(cfg.releaseUnits, false, unitsPerMm)}
                       </span>
                     )}
-                    {cfg?.rtEnabled && activeTab === 'performance' && perfFocus !== 'actuation' && (
+                    {cfg?.rtEnabled && !isMechKey && activeTab === 'performance' && perfFocus !== 'actuation' && (
                       <>
                         <span
                           className={`shrink-0 font-mono tabular-nums tracking-tighter leading-none transition-all duration-150 ${
@@ -1812,11 +1914,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                               : 'text-[8.5px] font-semibold text-sky-400'
                           }`}
                         >
-                          {formatUnitsMm(cfg.rtPressUnits)}
+                          {formatUnitsMm(cfg.rtPressUnits, false, unitsPerMm)}
                         </span>
                         {isRtFocused && hasSeparateRt && (
                           <span className="shrink-0 rounded bg-violet-400/20 px-1 py-px -mx-0.5 font-mono text-[8.5px] font-bold tabular-nums tracking-tighter leading-none text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.75)]">
-                            {formatUnitsMm(cfg.rtReleaseUnits)}
+                            {formatUnitsMm(cfg.rtReleaseUnits, false, unitsPerMm)}
                           </span>
                         )}
                       </>
@@ -1839,7 +1941,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   <span className="font-semibold text-amber-300">Rotary Encoder Knob</span>
                 </div>
                 <div className="space-y-1 text-[10px]">
-                  {KNOB_ACTIONS.map((ka) => {
+                  {activeLayout.knob?.actions.map((ka) => {
                     const code =
                       keymap[ka.keyIdx] ?? (activeLayer === 'base' ? ka.defaultCode : 0);
                     const meta = getKeycodeVisual(code, osLayoutMap);
@@ -1892,13 +1994,16 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const boundCode = keymap[hk.keyIdx] ?? (activeLayer === 'base' ? hk.defaultCode : 0);
               const boundMeta = getKeycodeVisual(boundCode, osLayoutMap);
               const BoundIcon = boundMeta.icon;
-              const hMaxUnits = mmToUnits(getSwitchMaxTravelMm(hcfg?.switchTypeId));
+              const hMaxUnits = Math.max(
+                1,
+                mmToUnits(profileMaxTravelMm ?? getSwitchMaxTravelMm(hcfg?.switchTypeId), unitsPerMm)
+              );
               const hTravel = Math.min(hMaxUnits, Math.max(0, liveTravel[hk.keyIdx] ?? 0));
               const hAdc = liveAdc[hk.keyIdx];
               const hRgb = perKeyRgb[hk.keyIdx];
               const partnerKey =
                 hcfg?.mode === 7 && hcfg.socdPartnerIdx !== 0xff
-                  ? KEY_BY_IDX.get(hcfg.socdPartnerIdx)
+                  ? activeLayout.keyByIdx.get(hcfg.socdPartnerIdx)
                   : undefined;
 
               const centerX = (hk.x + hk.w / 2) * UNIT_PX;
@@ -1998,22 +2103,33 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   {/* Hall Actuation & Active Features */}
                   {hcfg && (
                     <div className="space-y-1 border-t border-zinc-800/80 pt-1.5 text-[10px]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-zinc-500">Actuation</span>
-                        <span className="font-mono font-semibold text-amber-300">
-                          {formatUnitsMm(hcfg.actuationUnits)} mm
-                        </span>
-                      </div>
-                      {hcfg.rtEnabled && (
+                      {isMechanicalSwitch(hcfg.switchTypeId) ? (
                         <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1 text-sky-300">
-                            <ModeBadgeIcons.RT className="h-2.5 w-2.5 text-sky-400" /> Rapid Trigger
-                          </span>
-                          <span className="font-mono font-semibold text-sky-300">
-                            ↓{formatUnitsMm(hcfg.rtPressUnits)} ↑
-                            {formatUnitsMm(hcfg.rtReleaseUnits)}
+                          <span className="text-zinc-500">Switch Mode</span>
+                          <span className="font-mono font-semibold text-amber-300">
+                            Mechanical (MX)
                           </span>
                         </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between">
+                            <span className="text-zinc-500">Actuation</span>
+                            <span className="font-mono font-semibold text-amber-300">
+                              {formatUnitsMm(hcfg.actuationUnits, false, unitsPerMm)} mm
+                            </span>
+                          </div>
+                          {hcfg.rtEnabled && (
+                            <div className="flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1 text-sky-300">
+                                <ModeBadgeIcons.RT className="h-2.5 w-2.5 text-sky-400" /> Rapid Trigger
+                              </span>
+                              <span className="font-mono font-semibold text-sky-300">
+                                ↓{formatUnitsMm(hcfg.rtPressUnits, false, unitsPerMm)} ↑
+                                {formatUnitsMm(hcfg.rtReleaseUnits, false, unitsPerMm)}
+                              </span>
+                            </div>
+                          )}
+                        </>
                       )}
                       {hcfg.mode === 7 && (
                         <div className="flex items-center justify-between">
@@ -2031,7 +2147,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             <ModeBadgeIcons.DKS className="h-2.5 w-2.5 text-violet-400" /> DKS Shallow
                           </span>
                           <span className="font-mono font-semibold text-violet-300">
-                            ↓{formatUnitsMm(hcfg.dksActuationUnits)} mm
+                            ↓{formatUnitsMm(hcfg.dksActuationUnits, false, unitsPerMm)} mm
                           </span>
                         </div>
                       )}
@@ -2073,7 +2189,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     <div className="mt-1.5 flex items-center justify-between border-t border-zinc-800/80 pt-1.5 font-mono text-[10px]">
                       <span className="text-zinc-500">Live Sensor</span>
                       <span className="text-sky-300">
-                        {formatUnitsMm(hTravel)}mm
+                        {formatUnitsMm(hTravel, false, unitsPerMm)}mm
                         {hAdc !== undefined ? ` · ADC ${hAdc}` : ''}
                       </span>
                     </div>

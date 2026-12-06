@@ -9,7 +9,9 @@ import {
   type HidTransactRequest,
 } from './desktopHid';
 import { decodeMacroSlot, encodeMacroSlot } from './macroCodec';
+import { getLinkConnectionType } from './rongyuan/wirelessLink';
 import type {
+  BatteryStatus,
   DeviceHardwareEvent,
   DeviceInfo,
   DeviceSettings,
@@ -195,9 +197,15 @@ function createWebHidLink(): HidLink {
 }
 
 export class AkkoV509Transport implements KeyboardTransport {
-  private link: HidLink = isTauriDesktop()
-    ? createTauriHidLink(TELEMETRY_REPORT_ID)
-    : createWebHidLink();
+  private link: HidLink;
+  private preopened: boolean;
+
+  constructor(preopenedLink?: HidLink) {
+    this.preopened = Boolean(preopenedLink);
+    this.link =
+      preopenedLink ??
+      (isTauriDesktop() ? createTauriHidLink(TELEMETRY_REPORT_ID) : createWebHidLink());
+  }
   private queue: Promise<unknown> = Promise.resolve();
   private logListeners = new Set<(entry: PacketLogEntry) => void>();
   private hwEventListeners = new Set<(ev: DeviceHardwareEvent) => void>();
@@ -244,6 +252,18 @@ export class AkkoV509Transport implements KeyboardTransport {
   onHardwareEvent(cb: (ev: DeviceHardwareEvent) => void): () => void {
     this.hwEventListeners.add(cb);
     return () => this.hwEventListeners.delete(cb);
+  }
+
+  async getBatteryStatus(): Promise<BatteryStatus | null> {
+    const src = this.link.batterySource;
+    if (!src) return null;
+    return src.refreshBattery();
+  }
+
+  onBatteryChange(cb: (status: BatteryStatus) => void): () => void {
+    const src = this.link.batterySource;
+    if (!src) return () => {};
+    return src.onBatteryChange(cb);
   }
 
   private emitHwEvent(ev: DeviceHardwareEvent) {
@@ -323,7 +343,11 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   async connect(): Promise<DeviceInfo> {
-    if (!isTauriDesktop()) {
+    if (this.preopened && this.link.isOpen) {
+      this.link.setReportHandler?.((bytes) => this.handleReport5(bytes));
+      return this.readDeviceInfo();
+    }
+    if (!this.preopened && !isTauriDesktop()) {
       const useHelper = isHelperConnected() || (await probeHelper(250));
       this.link = useHelper
         ? createHelperHidLink(TELEMETRY_REPORT_ID)
@@ -641,6 +665,18 @@ export class AkkoV509Transport implements KeyboardTransport {
       firmwareVersion: validVer ? `V${fwVerNum.toString(16).toUpperCase()}` : 'V509',
       protocolType: 'akko-v509',
       productName,
+      travelMultiplier: 200,
+      layoutMode: 'mod007-iso',
+      boardTier: 'proven',
+      company: 'akko',
+      vid: this.link.vid ?? AKKO_VID,
+      pid: this.link.pid ?? AKKO_PID,
+      connectionType: getLinkConnectionType(this.link),
+      capabilities: {
+        allowBootloader: true,
+        requiresCalibrationWarning: false,
+        usbWiredOnly: true,
+      },
     };
   }
 

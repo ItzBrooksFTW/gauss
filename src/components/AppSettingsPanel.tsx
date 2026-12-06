@@ -21,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { LayoutOverride } from '../hooks/useOsKeyboardLayout';
+import type { PhysicalLayout } from '../data/ukIsoLayout';
 import { Tooltip } from './Tooltip';
 import {
   GAUSS_INSTALLER_URL,
@@ -55,6 +56,12 @@ import {
 import { PlatformNoticeCard } from './PlatformNoticeCard';
 import { SlidingPill } from './SlidingPill';
 import { StudioNumberInput } from './StudioNumberInput';
+import {
+  getExperimentalBoardCount,
+  getExperimentalRongyuanEnabled,
+  setExperimentalRongyuanEnabled,
+  subscribeExperimentalRongyuan,
+} from '../protocol/rongyuan/registry';
 import { StudioSelect } from './StudioSelect';
 import { StudioSwitch } from './StudioSwitch';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
@@ -70,6 +77,7 @@ interface AppSettingsPanelProps {
   knobFilterEnabled: boolean;
   knobFilterWindowMs: number;
   knobActionsLabel: string;
+  hasKnob?: boolean;
   onChangeKnobFilter: (enabled: boolean, windowMs: number) => void;
   reduceMotion: boolean;
   onChangeReduceMotion: (next: boolean) => void;
@@ -77,6 +85,7 @@ interface AppSettingsPanelProps {
   onChangeAppKeyGuard: (next: boolean) => void;
   osLayoutOverride: LayoutOverride;
   osLayoutLabel: string;
+  boardPhysicalLayout: PhysicalLayout;
   onSetOsLayoutOverride: (o: LayoutOverride) => void;
   onHideToTray: () => void;
   onQuitDesktop: () => void;
@@ -96,6 +105,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   knobFilterEnabled,
   knobFilterWindowMs,
   knobActionsLabel,
+  hasKnob = true,
   onChangeKnobFilter,
   reduceMotion,
   onChangeReduceMotion,
@@ -103,6 +113,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
   onChangeAppKeyGuard,
   osLayoutOverride,
   osLayoutLabel,
+  boardPhysicalLayout,
   onSetOsLayoutOverride,
   onHideToTray,
   onQuitDesktop,
@@ -252,13 +263,29 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
       });
     };
     poll();
-    const id = knobFilterEnabled && showDebugCounter ? window.setInterval(poll, 500) : null;
+    const id = hasKnob && knobFilterEnabled && showDebugCounter ? window.setInterval(poll, 500) : null;
     return () => {
       active = false;
       if (id !== null) window.clearInterval(id);
     };
-  }, [hasNative, knobFilterEnabled, showDebugCounter]);
+  }, [hasNative, hasKnob, knobFilterEnabled, showDebugCounter]);
 
+  const [experimentalBoards, setExperimentalBoards] = useState(() =>
+    getExperimentalRongyuanEnabled()
+  );
+
+  useEffect(() => subscribeExperimentalRongyuan(setExperimentalBoards), []);
+
+  const handleToggleExperimentalBoards = () => {
+    const next = !experimentalBoards;
+    setExperimentalRongyuanEnabled(next);
+    setExperimentalBoards(next);
+    onNotify(
+      next
+        ? `Experimental Akko / MonsGeek HE boards enabled (${getExperimentalBoardCount()} models, USB wired)`
+        : 'Experimental Akko / MonsGeek HE boards disabled'
+    );
+  };
   const handleToggleDebugCounter = () => {
     const next = !showDebugCounter;
     setShowDebugCounter(next);
@@ -674,7 +701,9 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             <div className="flex items-center gap-2">
               <Disc3 className="h-4 w-4 text-zinc-500" />
               <h3 className="text-sm font-semibold text-zinc-300">
-                Background Features (Knob 2:1 Filter · Startup · ViGEmBus)
+                {hasKnob
+                  ? 'Background Features (Knob 2:1 Filter · Startup · ViGEmBus)'
+                  : 'Background Features (Startup · ViGEmBus)'}
               </h3>
             </div>
             <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-400">
@@ -683,12 +712,16 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 : 'Windows Only · Requires Helper or Desktop App'}
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className={`grid grid-cols-1 gap-2.5 ${hasKnob ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             {[
-              {
-                title: 'Rotary Knob 2:1 Filter',
-                desc: '1 volume step per tactile click via Windows hook',
-              },
+              ...(hasKnob
+                ? [
+                    {
+                      title: 'Rotary Knob 2:1 Filter',
+                      desc: '1 volume step per tactile click via Windows hook',
+                    },
+                  ]
+                : []),
               {
                 title: 'Start with Windows',
                 desc: 'Auto-launch quietly in tray & auto-connect HID',
@@ -878,7 +911,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
               <div>
                 <div className="text-xs font-semibold text-zinc-100">Auto-Connect Keyboard on Launch</div>
                 <div className="text-[11px] text-zinc-400">
-                  Immediately connect to your Akko MOD007 HE over native HID when Gauss opens
+                  Immediately connect to your keyboard over native HID when Gauss opens
                 </div>
               </div>
             </div>
@@ -914,7 +947,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
       )}
 
       {/* Rotary Knob Double-Input Filter (Desktop or Gauss Helper Background Service) */}
-      {hasNative && (
+      {hasNative && hasKnob && (
         <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-[#0d1017]/95 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1136,25 +1169,40 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
           <h3 className="text-sm font-semibold text-zinc-100">Display &amp; Interface</h3>
         </div>
 
-        {/* Keyboard Layout & Physical Geometry */}
+        {/* Keycap Legend Language (Physical layout is fixed to the connected keyboard hardware) */}
         <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
-          <div className="mb-2 flex items-center justify-between text-xs">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-200">
-              <Globe className="h-3.5 w-3.5 text-sky-400" /> Keyboard Layout &amp; Physical Geometry
+              <Globe className="h-3.5 w-3.5 text-sky-400" /> Keycap Legend Language
             </span>
-            <span className="font-mono text-[10px] text-sky-300">{osLayoutLabel}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase text-zinc-300">
+                Physical: {boardPhysicalLayout}
+              </span>
+              <span className="font-mono text-[10px] text-sky-300">{osLayoutLabel}</span>
+            </div>
           </div>
           <StudioSelect<LayoutOverride>
-            ariaLabel="Keyboard Layout"
-            value={osLayoutOverride}
-            options={[
-              { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
-              { value: 'uk', label: 'UK ISO', hint: 'ISO' },
-              { value: 'us', label: 'US ANSI / International', hint: 'ANSI' },
-              { value: 'de', label: 'German', hint: 'QWERTZ' },
-              { value: 'fr', label: 'French', hint: 'AZERTY' },
-              { value: 'nordic', label: 'Nordic', hint: 'ISO' },
-            ]}
+            ariaLabel="Keycap Legend Language"
+            value={boardPhysicalLayout === 'iso' && osLayoutOverride === 'us' ? 'auto' : osLayoutOverride}
+            options={
+              boardPhysicalLayout === 'iso'
+                ? [
+                    { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
+                    { value: 'uk', label: 'UK (QWERTY)', hint: 'UK' },
+                    { value: 'de', label: 'German (QWERTZ)', hint: 'DE' },
+                    { value: 'fr', label: 'French (AZERTY)', hint: 'FR' },
+                    { value: 'nordic', label: 'Nordic', hint: 'SE/NO/DK' },
+                  ]
+                : [
+                    { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
+                    { value: 'us', label: 'US (QWERTY)', hint: 'US' },
+                    { value: 'uk', label: 'UK (QWERTY)', hint: 'UK' },
+                    { value: 'de', label: 'German (QWERTZ)', hint: 'DE' },
+                    { value: 'fr', label: 'French (AZERTY)', hint: 'FR' },
+                    { value: 'nordic', label: 'Nordic', hint: 'SE/NO/DK' },
+                  ]
+            }
             onChange={(val) => onSetOsLayoutOverride(val)}
           />
         </div>
@@ -1173,6 +1221,28 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             showText
             label="App Key Guard"
             onChange={() => onChangeAppKeyGuard(!appKeyGuard)}
+          />
+        </div>
+
+        {/* Experimental Akko / MonsGeek Rongyuan HE Boards */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 transition-colors hover:border-amber-500/40">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+              <span>Experimental HE Boards (Akko / MonsGeek)</span>
+              <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
+                +{getExperimentalBoardCount()} USB Wired
+              </span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-400">
+              Unlock additional Akko &amp; MonsGeek <span className="font-mono text-zinc-300">ry5088</span> Hall-Effect boards beyond MOD007S V3 HE and 5087V5 HE. Strictly matched by firmware <span className="font-mono text-zinc-300">dev_id</span>, config-only (no flashing), USB wired only. Also available on the Connect screen.
+            </div>
+          </div>
+          <StudioSwitch
+            checked={experimentalBoards}
+            accent="amber"
+            showText
+            label="Experimental HE Boards"
+            onChange={handleToggleExperimentalBoards}
           />
         </div>
 

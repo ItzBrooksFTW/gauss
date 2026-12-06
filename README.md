@@ -15,7 +15,7 @@ Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD
 Use Gauss 100% locally in your browser over WebHID with zero installation, pair the Web App with the lightweight **Gauss Helper** (~670 KB tray service) for native background features, or install the standalone **Gauss Desktop App** — all from one unified Windows installer (no admin required).
 
 > [!IMPORTANT]
-> **Hardware Compatibility:** Gauss is only proven and tested to work on the **Akko MOD007 Year of the Dragon V2 / MOD007S V3 HE ISO Layout** (`AT32F405`, stock V509 firmware). Because Gauss talks directly to the keyboard's low-level vendor HID protocol and flash layout, I cannot guarantee compatibility with other keyboards or revisions without knowing how their specific firmware works.
+> **Hardware Compatibility:** Gauss is only proven and tested to work on the **Akko MOD007 Year of the Dragon V2 / MOD007S V3 HE ISO Layout** (`AT32F405`, stock V509 firmware). Because Gauss talks directly to the keyboard's low-level vendor HID protocol and flash layout, I cannot guarantee compatibility with other keyboards or revisions without knowing how their specific firmware works. See [COMPATIBILITY.md](COMPATIBILITY.md) for the full 118-board compatibility list (`1` Proven, `117` Untested).
 
 ---
 

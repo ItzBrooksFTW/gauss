@@ -1,3 +1,5 @@
+import type { RongyuanMatrixSlot, RongyuanScreenSpec } from './rongyuan/types';
+
 export type KeyActionMode = 0 | 2 | 3 | 4 | 5 | 7;
 // 0 = Normal, 2 = DKS, 3 = Mod-Tap, 4 = Toggle, 5 = Toggle Alt, 7 = SOCD (Snap Key)
 
@@ -33,11 +35,84 @@ export interface KeyHallConfig {
   switchTypeId: number;
 }
 
+export type ConnectionType = 'usb' | '24g' | 'bt';
+
+export interface BatteryStatus {
+  /** Battery percentage 0..100, or null when unavailable / not yet read */
+  level: number | null;
+  /** False when the wireless keyboard is asleep or out of range */
+  online: boolean;
+  /** Onboard power-saving / eco mode active on keyboard */
+  powerSave?: boolean;
+  /** Active wireless connection type */
+  connectionType: '24g' | 'bt';
+  /** Timestamp (ms) of last successful reading */
+  updatedAt: number;
+}
+
+export interface DeviceCapabilities {
+  /** Whether bootloader entry (0x7F) is allowed (always false for config-only Rongyuan profiles) */
+  allowBootloader: boolean;
+  /** Whether Hall calibration (28/30) requires an explicit warning confirmation checkbox */
+  requiresCalibrationWarning: boolean;
+  /** Rongyuan class Z (0xE6 precision multiplier + uint16 LE subOp=251) */
+  classZ?: boolean;
+  /** Rongyuan class o8 (0x05/0x85 byte offset 3) */
+  classO8?: boolean;
+  /** Rongyuan class H (0x8F res[10] diagnostic metadata) */
+  classH?: boolean;
+  /** Restricted to USB wired transport */
+  usbWiredOnly?: boolean;
+  /** Hybrid magnetic + mechanical switch socket support (switchTypeId 0x07) */
+  supportsMechanicalSwitch?: boolean;
+  /** Legacy yc3121 CommonKbYc500 protocol family (1-byte x10 Hall travel, no top deadzone / switch LUT / stabilizer) */
+  yc500?: boolean;
+  /** Legacy yc3121 CommonKbYc500 subclass `l` (supports 0x04/0x84 polling rate) */
+  yc500ClassL?: boolean;
+  /** Snap Key / SOCD (mode=7, subOp=9) support; gated to FW >= 0x300 on legacy yc3121 */
+  supportsSnapKey?: boolean;
+  /** Top deadzone (subOp=251) support */
+  supportsTopDeadzone?: boolean;
+  /** Per-key switch profile / axis LUT (subOp=252) support */
+  supportsSwitchTypes?: boolean;
+  /** RT Stabilizer Filter (0x09/0x89 byte 4) support */
+  supportsRtStabilizer?: boolean;
+  /** Falsetouch Guard / Anti-Jitter (0x09/0x89 byte 3) support */
+  supportsFalsetouchGuard?: boolean;
+  /** Configurable USB polling rate (0x03/0x83 or yc3121 class l 0x04/0x84) support */
+  supportsPollingRate?: boolean;
+  /** Maximum onboard hardware profiles (1..4) */
+  maxProfiles?: number;
+  /** Number of onboard Fn layers (1 or 2) */
+  fnLayerCount?: number;
+  /** Dedicated side LED strip (0x08 / 0x88) support */
+  supportsSideLed?: boolean;
+  /** Tri-mode / wireless hardware (2.4 GHz dongle or Bluetooth battery reporting) */
+  supportsWireless?: boolean;
+  /** Onboard TFT/OLED screen spec when present */
+  screen?: RongyuanScreenSpec;
+}
+
 export interface DeviceInfo {
-  deviceId: number; // 2704 (0x0A90)
+  deviceId: number; // e.g. 2704 (0x0A90) for MOD007S V3 HE, 3900 for Akko 5087V5 HE
   firmwareVersion: string; // e.g. "V509"
-  protocolType: 'akko-v509' | 'custom-v1' | 'simulator';
+  protocolType: 'akko-v509' | 'rongyuan-config' | 'custom-v1' | 'simulator';
   productName: string;
+  /** Internal travel units per 1.00 mm (default 200 = 0.005mm; class Z can resolve 100, 200, or 1000) */
+  travelMultiplier?: number;
+  /** Visual keyboard layout mode ('mod007-iso' for proven MOD007 physical layout, 'matrix-fallback' for generic matrix slots) */
+  layoutMode?: 'mod007-iso' | 'matrix-fallback';
+  /** Verification tier badge */
+  boardTier?: 'proven' | 'staged' | 'experimental';
+  company?: string;
+  keyLayout?: string;
+  vid?: number;
+  pid?: number;
+  /** Active transport link type ('usb' wired, '24g' wireless dongle, or 'bt' Bluetooth) */
+  connectionType?: ConnectionType;
+  /** Max switch travel in mm from board profile (fallback when switch type is generic) */
+  profileMaxTravelMm?: number;
+  capabilities?: DeviceCapabilities;
 }
 
 export interface DeviceSettings {
@@ -89,6 +164,8 @@ export interface KeyboardSnapshot {
   rgb: RgbSettings;
   /** Per-key custom RGB colors (keyIdx -> {r,g,b}), stored in flash @ 0x0802F800 (CMD 0x0C/0x8C) */
   perKeyRgb: Record<number, RgbColor>;
+  /** Optional dedicated side LED strip settings (CMD 0x08/0x88) */
+  sideRgb?: RgbSettings;
   keys: Record<number, KeyHallConfig>;
   /** Keymap per layer: Base (CMD 0x8A/0x0A @ 0x08028800) + Fn Layer 1 & Fn Layer 2 (CMD 0x90/0x10 @ 0x0802A800) */
   keymaps: Record<KeymapLayerId, Record<number, number>>;
@@ -98,6 +175,8 @@ export interface KeyboardSnapshot {
    *  Slot 2 = DKS 3
    *  Slot 3 = DKS 4 */
   actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
+  /** Active matrix slot definitions for boards rendered with MatrixGridFallback */
+  slots?: RongyuanMatrixSlot[];
 }
 
 export interface TelemetryEvent {
@@ -131,7 +210,8 @@ export type DeviceHardwareEvent =
   | { kind: 'rgbMode'; mode: number }
   | { kind: 'rgbSpeed'; speed: number }
   | { kind: 'rgbBrightness'; brightness: number }
-  | { kind: 'rgbColorPreset'; colorPreset: number; direction: number };
+  | { kind: 'rgbColorPreset'; colorPreset: number; direction: number }
+  | { kind: 'powerSave'; powerSave: boolean };
 
 export interface HardwareStateDelta {
   profile: number;
@@ -159,7 +239,19 @@ export interface KeyboardTransport {
   setKeyboardSettings(settings: DeviceSettings): Promise<void>;
   setPowerFlags(ledPowerOff: boolean, winLock: boolean): Promise<void>;
   setRgb(rgb: RgbSettings): Promise<void>;
+  setSideRgb?(rgb: RgbSettings): Promise<void>;
   writePerKeyRgb(colors: Record<number, RgbColor>, slot?: number): Promise<void>;
+
+  // Onboard TFT/OLED screen controls (optional, only on boards with capabilities.screen)
+  syncScreenClock?(): Promise<void>;
+  setScreenLanguage?(isChinese: boolean): Promise<void>;
+  uploadScreenRgb565?(
+    width: number,
+    height: number,
+    rgb565BeColMajor: Uint8Array,
+    layerIndex?: number,
+    onProgress?: (pct: number) => void
+  ): Promise<void>;
 
   // Per-key Hall config
   writeKeyHallConfig(
@@ -215,6 +307,10 @@ export interface KeyboardTransport {
   setBottomCalibration(active: boolean): Promise<void>;
   factoryReset(): Promise<void>;
   rebootToBootloader(): Promise<void>;
+
+  // Wireless battery & power status (present on 2.4 GHz dongle & Bluetooth links; null on USB wired)
+  getBatteryStatus?(): Promise<BatteryStatus | null>;
+  onBatteryChange?(cb: (status: BatteryStatus) => void): () => void;
 
   // Protocol inspector & live hardware event subscriptions
   onPacketLog(cb: (entry: PacketLogEntry) => void): () => void;

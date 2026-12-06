@@ -14,12 +14,14 @@ import {
 } from 'lucide-react';
 import {
   KEY_BY_IDX,
+  MECHANICAL_SWITCH_ID,
   POLLING_RATES,
   SWITCH_TYPES,
-  getBoardKeys,
+  UK_ISO_KEYS,
+  isMechanicalSwitch,
   normalizeSwitchTypeId,
   unitsToMm,
-  type PhysicalLayout,
+  type BoardLayoutDef,
 } from '../data/ukIsoLayout';
 import type { DeviceSettings, KeyboardSnapshot } from '../protocol/types';
 
@@ -54,7 +56,7 @@ interface DeepScanSummary {
 interface KeyboardHealthAuditorProps {
   snapshot: KeyboardSnapshot;
   osLayoutMap: Map<string, string>;
-  physicalLayout: PhysicalLayout;
+  boardLayout?: BoardLayoutDef;
   busy: boolean;
   onReadAdcSnapshot: () => Promise<Record<number, number>>;
   onReadTravelSnapshot: () => Promise<Record<number, number>>;
@@ -71,7 +73,7 @@ const APPROX_COUNTS_PER_MM = 250;
 export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
   snapshot,
   osLayoutMap,
-  physicalLayout,
+  boardLayout,
   busy,
   onReadAdcSnapshot,
   onReadTravelSnapshot,
@@ -81,7 +83,8 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
   onUpdateSettings,
   onUpdatePollingRate,
 }) => {
-  const boardKeys = useMemo(() => getBoardKeys(physicalLayout), [physicalLayout]);
+  const boardKeys = useMemo(() => boardLayout?.keys ?? UK_ISO_KEYS, [boardLayout]);
+  const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
   const [scanning, setScanning] = useState(false);
   const [scanStage, setScanStage] = useState('');
   const [scanProgress, setScanProgress] = useState(0);
@@ -89,7 +92,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
   const [copied, setCopied] = useState(false);
 
   const labelFor = (idx: number): string => {
-    const def = KEY_BY_IDX.get(idx);
+    const def = layoutKeyByIdx.get(idx);
     if (!def) return `Key ${idx}`;
     if (def.domCode && osLayoutMap.has(def.domCode)) {
       const ch = osLayoutMap.get(def.domCode);
@@ -194,9 +197,13 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
             });
           }
 
+          const unitsPerMm = snapshot.info.travelMultiplier ?? 200;
           const estMm = delta / APPROX_COUNTS_PER_MM;
           const rtMinMm = cfg?.rtEnabled
-            ? Math.min(unitsToMm(cfg.rtPressUnits), unitsToMm(cfg.rtReleaseUnits))
+            ? Math.min(
+                unitsToMm(cfg.rtPressUnits, unitsPerMm),
+                unitsToMm(cfg.rtReleaseUnits, unitsPerMm)
+              )
             : Infinity;
           const rtTight = cfg?.rtEnabled ? estMm >= rtMinMm * 0.35 : false;
           if (delta >= 12 || rtTight) {
@@ -204,16 +211,17 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
           }
         }
 
+        const unitsPerMm = snapshot.info.travelMultiplier ?? 200;
         const driftUnits = travelMax.get(k.keyIdx) ?? 0;
-        const driftMm = unitsToMm(driftUnits);
+        const driftMm = unitsToMm(driftUnits, unitsPerMm);
         if (driftMm > maxDriftMm) maxDriftMm = driftMm;
-        if (driftUnits >= 7) {
+        if (driftMm >= 0.035) {
           // >= 0.035 mm resting travel while untouched
           driftingKeys.push({
             keyIdx: k.keyIdx,
             label: lbl,
             driftMm,
-            actMm: cfg ? unitsToMm(cfg.actuationUnits) : 1.6,
+            actMm: cfg ? unitsToMm(cfg.actuationUnits, unitsPerMm) : 1.6,
           });
         }
       }
@@ -254,129 +262,162 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
     const outIssues: HealthFinding[] = [];
     const outPassed: HealthFinding[] = [];
     const s = snapshot.settings;
+    const caps = snapshot.info.capabilities;
+    const canPollRate = caps?.supportsPollingRate !== false;
+    const canFalsetouch = caps?.supportsFalsetouchGuard !== false;
+    const canRtStab = caps?.supportsRtStabilizer !== false;
+    const canSwitchTypes = caps?.supportsSwitchTypes !== false;
 
     // 1. Polling Rate Check
-    const pollDef = POLLING_RATES.find((p) => p.code === s.pollingRateCode);
-    if (s.pollingRateCode !== 0) {
-      outIssues.push({
-        id: 'poll-rate',
-        severity: 'warn',
-        category: 'Config',
-        title: `Polling rate is ${pollDef?.label ?? 'reduced'} (not 8000 Hz)`,
-        detail: `Current USB report interval is ${pollDef?.ms ?? 'elevated'}. Switching to 8000 Hz cuts input latency to 0.125 ms.`,
-        actionLabel: 'Set 8000 Hz',
-        onAction: () => void onUpdatePollingRate(0),
-      });
-    } else {
-      outPassed.push({
-        id: 'poll-rate-ok',
-        severity: 'pass',
-        category: 'Config',
-        title: '8000 Hz USB Polling Active',
-        detail: '0.125 ms report interval enabled.',
-      });
+    if (canPollRate) {
+      const pollDef = POLLING_RATES.find((p) => p.code === s.pollingRateCode);
+      if (s.pollingRateCode !== 0) {
+        outIssues.push({
+          id: 'poll-rate',
+          severity: 'warn',
+          category: 'Config',
+          title: `Polling rate is ${pollDef?.label ?? 'reduced'} (not 8000 Hz)`,
+          detail: `Current USB report interval is ${pollDef?.ms ?? 'elevated'}. Switching to 8000 Hz cuts input latency to 0.125 ms.`,
+          actionLabel: 'Set 8000 Hz',
+          onAction: () => void onUpdatePollingRate(0),
+        });
+      } else {
+        outPassed.push({
+          id: 'poll-rate-ok',
+          severity: 'pass',
+          category: 'Config',
+          title: '8000 Hz USB Polling Active',
+          detail: '0.125 ms report interval enabled.',
+        });
+      }
     }
 
     // 2. Falsetouch Guard Check
-    const keysUnder030 = boardKeys
-      .filter((k) => (snapshot.keys[k.keyIdx]?.actuationUnits ?? 400) < 60)
-      .map((k) => k.keyIdx);
-    if (s.antiJitter) {
-      outIssues.push({
-        id: 'anti-jitter',
-        severity: keysUnder030.length > 0 ? 'warn' : 'info',
-        category: 'Config',
-        title:
-          keysUnder030.length > 0
-            ? `Falsetouch Guard is overriding ${keysUnder030.length} hair-trigger key${keysUnder030.length === 1 ? '' : 's'}`
-            : 'Falsetouch Guard is ON',
-        detail:
-          keysUnder030.length > 0
-            ? `Keys set below 0.30 mm are silently clamped to 0.30 mm while Falsetouch Guard is enabled.`
-            : 'Clamps minimum actuation to 0.30 mm and RT / bottom deadzone to the RT Stabilizer floor. Disable to use 0.10–0.25 mm actuation.',
-        keyIndices: keysUnder030.slice(0, 8),
-        actionLabel: 'Turn OFF',
-        onAction: () => void onUpdateSettings({ ...s, antiJitter: false }),
-      });
-    } else {
-      outPassed.push({
-        id: 'anti-jitter-ok',
-        severity: 'pass',
-        category: 'Config',
-        title: 'Falsetouch Guard OFF',
-        detail: 'Full 0.10 mm actuation range unlocked.',
-      });
+    if (canFalsetouch) {
+      const keysUnder030 = boardKeys
+        .filter((k) => (snapshot.keys[k.keyIdx]?.actuationUnits ?? 400) < 60)
+        .map((k) => k.keyIdx);
+      if (s.antiJitter) {
+        outIssues.push({
+          id: 'anti-jitter',
+          severity: keysUnder030.length > 0 ? 'warn' : 'info',
+          category: 'Config',
+          title:
+            keysUnder030.length > 0
+              ? `Falsetouch Guard is overriding ${keysUnder030.length} hair-trigger key${keysUnder030.length === 1 ? '' : 's'}`
+              : 'Falsetouch Guard is ON',
+          detail:
+            keysUnder030.length > 0
+              ? `Keys set below 0.30 mm are silently clamped to 0.30 mm while Falsetouch Guard is enabled.`
+              : 'Clamps minimum actuation to 0.30 mm and RT / bottom deadzone to the RT Stabilizer floor. Disable to use 0.10–0.25 mm actuation.',
+          keyIndices: keysUnder030.slice(0, 8),
+          actionLabel: 'Turn OFF',
+          onAction: () => void onUpdateSettings({ ...s, antiJitter: false }),
+        });
+      } else {
+        outPassed.push({
+          id: 'anti-jitter-ok',
+          severity: 'pass',
+          category: 'Config',
+          title: 'Falsetouch Guard OFF',
+          detail: 'Full 0.10 mm actuation range unlocked.',
+        });
+      }
     }
 
     // 3. RT Stabilizer Filter (Live Travel-Delta Floor)
-    if (s.stabilizerLevel > 0) {
-      const floorMm = 0.1 + 0.05 * s.stabilizerLevel;
-      const floorUnits = Math.round(floorMm * 200);
-      const stabPct = s.stabilizerLevel <= 4 ? `${s.stabilizerLevel * 25}%` : `Lv ${s.stabilizerLevel}`;
-      const clipped = boardKeys
-        .filter((k) => {
-          const cfg = snapshot.keys[k.keyIdx];
-          return cfg && (cfg.actuationUnits < floorUnits || (cfg.rtEnabled && cfg.rtPressUnits < floorUnits));
-        })
-        .map((k) => k.keyIdx);
-      outIssues.push({
-        id: 'stab-level',
-        severity: 'warn',
-        category: 'Config',
-        title: `RT Stabilizer Filter set to ${stabPct} (${floorMm.toFixed(2)} mm floor)`,
-        detail:
-          clipped.length > 0
-            ? `${clipped.length} key(s) have actuation or Rapid Trigger set finer than the ${floorMm.toFixed(2)} mm travel-delta floor.`
-            : `Adds +${(0.05 * s.stabilizerLevel).toFixed(2)} mm hysteresis floor across all switches.`,
-        keyIndices: clipped.slice(0, 8),
-        actionLabel: 'Turn OFF',
-        onAction: () => void onUpdateSettings({ ...s, stabilizerLevel: 0 }),
-      });
-    } else {
-      outPassed.push({
-        id: 'stab-ok',
-        severity: 'pass',
-        category: 'Config',
-        title: 'RT Stabilizer Filter OFF (0.10 mm floor)',
-        detail: "At stock V509's finest 0.10 mm live travel-delta floor.",
-      });
+    if (canRtStab) {
+      if (s.stabilizerLevel > 0) {
+        const floorMm = 0.1 + 0.05 * s.stabilizerLevel;
+        const floorUnits = Math.round(floorMm * 200);
+        const stabPct = s.stabilizerLevel <= 4 ? `${s.stabilizerLevel * 25}%` : `Lv ${s.stabilizerLevel}`;
+        const clipped = boardKeys
+          .filter((k) => {
+            const cfg = snapshot.keys[k.keyIdx];
+            return cfg && (cfg.actuationUnits < floorUnits || (cfg.rtEnabled && cfg.rtPressUnits < floorUnits));
+          })
+          .map((k) => k.keyIdx);
+        outIssues.push({
+          id: 'stab-level',
+          severity: 'warn',
+          category: 'Config',
+          title: `RT Stabilizer Filter set to ${stabPct} (${floorMm.toFixed(2)} mm floor)`,
+          detail:
+            clipped.length > 0
+              ? `${clipped.length} key(s) have actuation or Rapid Trigger set finer than the ${floorMm.toFixed(2)} mm travel-delta floor.`
+              : `Adds +${(0.05 * s.stabilizerLevel).toFixed(2)} mm hysteresis floor across all switches.`,
+          keyIndices: clipped.slice(0, 8),
+          actionLabel: 'Turn OFF',
+          onAction: () => void onUpdateSettings({ ...s, stabilizerLevel: 0 }),
+        });
+      } else {
+        outPassed.push({
+          id: 'stab-ok',
+          severity: 'pass',
+          category: 'Config',
+          title: 'RT Stabilizer Filter OFF (0.10 mm floor)',
+          detail: "At the finest 0.10 mm live travel-delta floor.",
+        });
+      }
     }
 
     // 4. Switch Profile Consistency Check
-    const swCounts = new Map<number, number[]>();
-    for (const k of boardKeys) {
-      const cfg = snapshot.keys[k.keyIdx];
-      if (!cfg) continue;
-      const norm = normalizeSwitchTypeId(cfg.switchTypeId);
-      const list = swCounts.get(norm) ?? [];
-      list.push(k.keyIdx);
-      swCounts.set(norm, list);
-    }
-    if (swCounts.size > 1) {
-      const sorted = Array.from(swCounts.entries()).sort((a, b) => b[1].length - a[1].length);
-      const summary = sorted
-        .map(([id, list]) => {
-          const sw = SWITCH_TYPES.find((x) => x.id === id);
-          return `${list.length}× ${sw?.name ?? `Profile ${id}`}`;
-        })
-        .join(', ');
-      const minority = sorted.slice(1).flatMap(([, list]) => list);
-      outIssues.push({
-        id: 'mixed-switches',
-        severity: 'info',
-        category: 'Config',
-        title: 'Mixed switch profiles across keys',
-        detail: `Detected ${summary}. Make sure this matches your physical switches so travel depth stays accurate.`,
-        keyIndices: minority.slice(0, 8),
-      });
-    } else {
-      outPassed.push({
-        id: 'switch-consistent',
-        severity: 'pass',
-        category: 'Config',
-        title: 'Uniform Switch Profile',
-        detail: 'All keys share the same switch calibration curve.',
-      });
+    if (canSwitchTypes) {
+      const swCounts = new Map<number, number[]>();
+      const mechKeys: number[] = [];
+      for (const k of boardKeys) {
+        const cfg = snapshot.keys[k.keyIdx];
+        if (!cfg) continue;
+        const norm = normalizeSwitchTypeId(cfg.switchTypeId);
+        if (isMechanicalSwitch(norm)) {
+          mechKeys.push(k.keyIdx);
+          continue;
+        }
+        const list = swCounts.get(norm) ?? [];
+        list.push(k.keyIdx);
+        swCounts.set(norm, list);
+      }
+      if (swCounts.size > 1) {
+        const sorted = Array.from(swCounts.entries()).sort((a, b) => b[1].length - a[1].length);
+        const summary = sorted
+          .map(([id, list]) => {
+            const sw = SWITCH_TYPES.find((x) => x.id === id);
+            return `${list.length}× ${sw?.name ?? `Profile ${id}`}`;
+          })
+          .concat(mechKeys.length > 0 ? [`${mechKeys.length}× Mechanical Switch`] : [])
+          .join(', ');
+        const minority = sorted.slice(1).flatMap(([, list]) => list);
+        outIssues.push({
+          id: 'mixed-switches',
+          severity: 'info',
+          category: 'Config',
+          title: 'Mixed magnetic switch profiles across keys',
+          detail: `Detected ${summary}. Make sure this matches your physical magnetic switches so travel depth stays accurate.`,
+          keyIndices: minority.slice(0, 8),
+        });
+      } else if (mechKeys.length > 0) {
+        const magEntry = Array.from(swCounts.entries())[0];
+        const magName = magEntry
+          ? (SWITCH_TYPES.find((x) => x.id === magEntry[0])?.name ?? `Profile ${magEntry[0]}`)
+          : null;
+        outPassed.push({
+          id: 'switch-consistent',
+          severity: 'pass',
+          category: 'Config',
+          title: magName ? 'Hybrid Magnetic + Mechanical Layout' : 'Mechanical Switch Mode Active',
+          detail: magName
+            ? `${mechKeys.length}× Mechanical Switch (0x0${MECHANICAL_SWITCH_ID.toString(16)}) + ${magEntry[1].length}× ${magName}.`
+            : `All ${mechKeys.length} keys are configured for Mechanical Switch (MX contact) mode.`,
+        });
+      } else {
+        outPassed.push({
+          id: 'switch-consistent',
+          severity: 'pass',
+          category: 'Config',
+          title: 'Uniform Switch Profile',
+          detail: 'All keys share the same switch calibration curve.',
+        });
+      }
     }
 
     // 5. Orphaned / Asymmetric SOCD Pair Check

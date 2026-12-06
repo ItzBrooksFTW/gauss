@@ -40,6 +40,10 @@ impl Default for KnobConfig {
     }
 }
 
+fn default_units_per_mm() -> f32 {
+    200.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GamepadSettingsConfig {
@@ -52,6 +56,8 @@ pub struct GamepadSettingsConfig {
     #[serde(default)]
     pub stick_socd_mode: StickSocdMode,
     pub bindings: Vec<GamepadBinding>,
+    #[serde(default = "default_units_per_mm")]
+    pub units_per_mm: f32,
 }
 
 impl GamepadSettingsConfig {
@@ -65,6 +71,7 @@ impl GamepadSettingsConfig {
             circular_clamp: cfg.circular_clamp,
             stick_socd_mode: cfg.stick_socd_mode,
             bindings: cfg.bindings.clone(),
+            units_per_mm: cfg.units_per_mm,
         }
     }
 
@@ -79,6 +86,7 @@ impl GamepadSettingsConfig {
             circular_clamp: self.circular_clamp,
             stick_socd_mode: self.stick_socd_mode,
             bindings: self.bindings.clone(),
+            units_per_mm: self.units_per_mm,
         }
     }
 }
@@ -190,6 +198,8 @@ pub struct PersistedConfig {
     pub auto_profile: AutoProfileConfig,
     #[serde(default)]
     pub profile_indicator_sync: Option<ProfileIndicatorSync>,
+    #[serde(default = "default_true")]
+    pub has_knob: bool,
 }
 
 impl PersistedConfig {
@@ -283,6 +293,7 @@ impl Default for PersistedConfig {
             profile: 0,
             auto_profile: AutoProfileConfig::default(),
             profile_indicator_sync: None,
+            has_knob: true,
         }
     }
 }

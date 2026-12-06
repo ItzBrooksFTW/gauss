@@ -15,6 +15,8 @@ export interface PhysicalKeyDef {
   w: number;
   h: number;
   isIsoEnter?: boolean;
+  /** Optional physical rotation in degrees (used for Alice split layouts) */
+  angle?: number;
   /** One of the 5 hardcoded stabilizer-lockout keys in V509 (20ms reversal cap) */
   isV509Stabilizer?: boolean;
   category: 'alpha' | 'number' | 'fn' | 'mod' | 'nav' | 'punct';
@@ -117,38 +119,87 @@ export const UK_ISO_KEYS: PhysicalKeyDef[] = [
   { keyIdx: 89, col: 14, row: 5, ledIdx: 73, defaultCode: 0x004f0000, domCode: 'ArrowRight',   label: '→',     x: 15.1,  y: 5.2, w: 1,    h: 1, category: 'nav' },
 ];
 
-export type PhysicalLayout = 'iso' | 'ansi';
-
-export const ANSI_KEYS: PhysicalKeyDef[] = UK_ISO_KEYS.filter((k) => k.keyIdx !== 10).map((k) => {
-  if (k.keyIdx === 4) {
-    // Full-width 2.25u ANSI Left Shift
-    return { ...k, x: 0, y: 4.2, w: 2.25, h: 1 };
-  }
-  if (k.keyIdx === 75) {
-    // 1.5u ANSI Backslash above Enter (Row 2, x=13.5..15.0)
-    return { ...k, x: 13.5, y: 2.2, w: 1.5, h: 1, label: '\\', subLabel: '|' };
-  }
-  if (k.keyIdx === 81) {
-    // Horizontal 2.25u ANSI Enter (Row 3, x=12.75..15.0)
-    return { ...k, x: 12.75, y: 3.2, w: 2.25, h: 1, isIsoEnter: false };
-  }
-  return k;
-});
-
-export function getBoardKeys(layout: PhysicalLayout): PhysicalKeyDef[] {
-  return layout === 'ansi' ? ANSI_KEYS : UK_ISO_KEYS;
-}
+export type PhysicalLayout = 'iso' | 'ansi' | 'jis';
 
 export const KEY_BY_IDX = new Map<number, PhysicalKeyDef>(
   UK_ISO_KEYS.map((k) => [k.keyIdx, k])
 );
 
 export interface KnobActionDef {
-  keyIdx: 90 | 91 | 92;
+  keyIdx: number;
   id: 'ccw' | 'cw' | 'press';
   label: string;
   shortLabel: string;
   defaultCode: number;
+}
+
+export interface KnobDef {
+  x: number;
+  y: number;
+  actions: KnobActionDef[];
+}
+
+export interface ScreenDef {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label?: string;
+}
+
+export interface BoardLayoutDef {
+  id: string;
+  physicalLayout: PhysicalLayout;
+  keys: PhysicalKeyDef[];
+  knob?: KnobDef;
+  screen?: ScreenDef;
+  keyByIdx: Map<number, PhysicalKeyDef>;
+  wasdIndices: number[];
+  fpsIndices: number[];
+  alphaIndices: number[];
+  modifierIndices: number[];
+}
+
+const WASD_USAGES = new Set([0x1a, 0x04, 0x16, 0x07]); // W, A, S, D
+const FPS_USAGES = new Set([
+  0x1a, 0x04, 0x16, 0x07, // W, A, S, D
+  0x14, 0x08, 0x15, 0x09, // Q, E, R, F
+  0xe1, 0x2c, 0xe0,       // LShift, Space, LCtrl
+  0x06, 0x19,             // C, V
+]);
+
+export function buildBoardLayoutDef(
+  id: string,
+  keys: PhysicalKeyDef[],
+  physicalLayout: PhysicalLayout = 'iso',
+  knob?: KnobDef,
+  screen?: ScreenDef
+): BoardLayoutDef {
+  const keyByIdx = new Map<number, PhysicalKeyDef>(keys.map((k) => [k.keyIdx, k]));
+  const wasdIndices: number[] = [];
+  const fpsIndices: number[] = [];
+  const alphaIndices: number[] = [];
+  const modifierIndices: number[] = [];
+  for (const k of keys) {
+    const usage = (k.defaultCode >>> 16) & 0xff;
+    const isPlainHid = (k.defaultCode & 0xff00ffff) === 0;
+    if (isPlainHid && WASD_USAGES.has(usage)) wasdIndices.push(k.keyIdx);
+    if (isPlainHid && FPS_USAGES.has(usage)) fpsIndices.push(k.keyIdx);
+    if (k.category === 'alpha') alphaIndices.push(k.keyIdx);
+    if (k.category === 'mod') modifierIndices.push(k.keyIdx);
+  }
+  return {
+    id,
+    physicalLayout,
+    keys,
+    knob,
+    screen,
+    keyByIdx,
+    wasdIndices,
+    fpsIndices,
+    alphaIndices,
+    modifierIndices,
+  };
 }
 
 /** Stock V509 Rotary Encoder keymap indices from flash @ 0x0801E100 (col 15, rows 0..2) */
@@ -161,6 +212,17 @@ export const KNOB_ACTIONS: KnobActionDef[] = [
 export const KNOB_BY_IDX = new Map<number, KnobActionDef>(
   KNOB_ACTIONS.map((k) => [k.keyIdx, k])
 );
+
+const MOD007_V509_ISO_LAYOUT: BoardLayoutDef = buildBoardLayoutDef(
+  'mod007-v509-iso',
+  UK_ISO_KEYS,
+  'iso',
+  { x: 15.1, y: 0, actions: KNOB_ACTIONS }
+);
+
+export function getMod007V509Layout(): BoardLayoutDef {
+  return MOD007_V509_ISO_LAYOUT;
+}
 
 export const WASD_INDICES = [14, 9, 15, 21];
 export const FPS_CLUSTER_INDICES = [14, 9, 15, 21, 20, 26, 27, 4, 41, 5, 28, 34];
@@ -284,7 +346,20 @@ export interface SwitchTypeDef {
   lutIndex: number;
   name: string;
   maxTravelMm: number;
+  /** True for non-magnetic MX mechanical switch mode (ID 0x07 / "机械轴" on hybrid TMR boards) */
+  isMechanical?: boolean;
 }
+
+/** Official Rongyuan/Akko switch ID for mechanical MX switches on hybrid magnetic/TMR boards */
+export const MECHANICAL_SWITCH_ID = 0x07;
+
+export const MECHANICAL_SWITCH_TYPE: SwitchTypeDef = {
+  id: MECHANICAL_SWITCH_ID,
+  lutIndex: -1,
+  name: 'Mechanical Switch',
+  maxTravelMm: 0,
+  isMechanical: true,
+};
 
 export const SWITCH_TYPES: SwitchTypeDef[] = [
   { id: 0x3f, lutIndex: 0, name: 'Akko AstroAim', maxTravelMm: 3.50 },
@@ -296,8 +371,24 @@ export const SWITCH_TYPES: SwitchTypeDef[] = [
   { id: 0x05, lutIndex: 1, name: 'TTC King', maxTravelMm: 3.40 },
 ];
 
-/** Map any alias switch ID written by stock software to its matching entry in SWITCH_TYPES */
+export function isMechanicalSwitch(switchTypeId?: number): boolean {
+  return switchTypeId === MECHANICAL_SWITCH_ID;
+}
+
+/** Return switch profiles selectable in the UI for the connected board */
+export function getSelectableSwitchTypes(
+  supportsMechanicalSwitch: boolean,
+  currentSwitchTypeId?: number
+): SwitchTypeDef[] {
+  if (supportsMechanicalSwitch || currentSwitchTypeId === MECHANICAL_SWITCH_ID) {
+    return [...SWITCH_TYPES, MECHANICAL_SWITCH_TYPE];
+  }
+  return SWITCH_TYPES;
+}
+
+/** Map any alias switch ID written by stock software to its matching entry in SWITCH_TYPES (preserving Mechanical 0x07) */
 export function normalizeSwitchTypeId(id: number): number {
+  if (id === MECHANICAL_SWITCH_ID) return MECHANICAL_SWITCH_ID;
   if (id === 0x00) return 0x18;
   if (SWITCH_TYPES.some((sw) => sw.id === id)) return id;
   if (id === 0x06) return 0x18;
@@ -307,6 +398,7 @@ export function normalizeSwitchTypeId(id: number): number {
 
 export function getSwitchMaxTravelMm(switchTypeId?: number): number {
   const normalized = normalizeSwitchTypeId(switchTypeId ?? 0x18);
+  if (normalized === MECHANICAL_SWITCH_ID) return 3.4;
   return SWITCH_TYPES.find((sw) => sw.id === normalized)?.maxTravelMm ?? 3.4;
 }
 
@@ -815,9 +907,27 @@ export function formatAkkoKeycode(code: number, osLayoutMap?: Map<string, string
 export const UNITS_PER_MM = 200;
 export const TRAVEL_STEP_OPTIONS = [1, 2, 5, 10, 20] as const;
 export const TRAVEL_SHIFT_MULTIPLIERS = [2, 5, 10, 20] as const;
-export const unitsToMm = (units: number): number => Math.round((units / UNITS_PER_MM) * 1000) / 1000;
-export const mmToUnits = (mm: number): number => Math.round(mm * UNITS_PER_MM);
-export const formatUnitsMm = (units: number, alwaysThreeDecimals = false): string => {
-  const mm = unitsToMm(units);
-  return alwaysThreeDecimals || Math.round(units) % 2 !== 0 ? mm.toFixed(3) : mm.toFixed(2);
+
+export function getTravelStepOptions(unitsPerMm = UNITS_PER_MM): readonly number[] {
+  if (unitsPerMm >= 1000) return [1, 5, 10, 50, 100];
+  if (unitsPerMm === 200) return TRAVEL_STEP_OPTIONS;
+  if (unitsPerMm === 100) return [1, 2, 5, 10];
+  return [1, 2, 5];
+}
+
+export const unitsToMm = (units: number, unitsPerMm = UNITS_PER_MM): number =>
+  Math.round((units / unitsPerMm) * 1000) / 1000;
+
+export const mmToUnits = (mm: number, unitsPerMm = UNITS_PER_MM): number =>
+  Math.round(mm * unitsPerMm);
+
+export const formatUnitsMm = (
+  units: number,
+  alwaysThreeDecimals = false,
+  unitsPerMm = UNITS_PER_MM
+): string => {
+  const mm = unitsToMm(units, unitsPerMm);
+  if (unitsPerMm <= 10) return mm.toFixed(1);
+  if (unitsPerMm <= 100) return mm.toFixed(2);
+  return alwaysThreeDecimals || Math.round(mm * 1000) % 10 !== 0 ? mm.toFixed(3) : mm.toFixed(2);
 };

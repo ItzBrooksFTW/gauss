@@ -575,7 +575,7 @@ pub fn run_install<F: Fn(u32, &str)>(opts: &InstallOptions, on_progress: F) -> R
                     &sm.join("Gauss.lnk"),
                     &dir.join("gauss.exe"),
                     &dir,
-                    "Gauss — Akko MOD007S V3 HE Configurator",
+                    "Gauss — Hall-Effect Keyboard Configurator",
                     &icon_path,
                 );
             }
@@ -596,7 +596,7 @@ pub fn run_install<F: Fn(u32, &str)>(opts: &InstallOptions, on_progress: F) -> R
                     &desk.join("Gauss.lnk"),
                     &dir.join("gauss.exe"),
                     &dir,
-                    "Gauss — Akko MOD007S V3 HE Configurator",
+                    "Gauss — Hall-Effect Keyboard Configurator",
                     &icon_path,
                 );
             } else if opts.install_helper {

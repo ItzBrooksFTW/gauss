@@ -167,7 +167,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                 )}
               </div>
               <p className="mt-1 max-w-md text-xs text-zinc-400">
-                Open-source Hall-effect keyboard configurator for the Akko MOD007S V3 HE / YOTD V2 —
+                Open-source Hall-effect keyboard configurator for Akko &amp; MonsGeek HE keyboards —
                 available as a zero-install WebHID app, with an optional lightweight Windows Helper
                 companion or standalone Desktop App.
               </p>
@@ -449,7 +449,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
               <dt className="text-zinc-500">Supported Boards</dt>
               <dd className="text-right font-medium text-zinc-200">
-                Akko MOD007S V3 HE / YOTD V2
+                Akko &amp; MonsGeek Hall-Effect Boards
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">

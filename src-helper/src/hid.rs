@@ -12,10 +12,74 @@ use std::time::Duration;
 
 pub const AKKO_VID: u16 = 0x3151;
 pub const AKKO_PID: u16 = 0x5029;
+pub const RONGYUAN_STAGED_VID: u16 = 0x38EE;
+pub const RONGYUAN_STAGED_PID: u16 = 0x0001;
 pub const CONFIG_USAGE_PAGE: u16 = 0xffff;
 pub const CONFIG_USAGE: u16 = 0x02;
 pub const TELEMETRY_USAGE: u16 = 0x01;
 pub const TELEMETRY_REPORT_ID: u8 = 5;
+pub const BLE_USAGE_PAGE_1: u16 = 0xff55;
+pub const BLE_USAGE_PAGE_2: u16 = 0xff66;
+pub const BLE_USAGE: u16 = 0x0202;
+
+fn is_ble_vendor_interface(usage_page: u16, usage: u16) -> bool {
+    (usage_page == BLE_USAGE_PAGE_1 || usage_page == BLE_USAGE_PAGE_2) && usage == BLE_USAGE
+}
+
+fn is_dongle_vid_pid(vid: u16, pid: u16) -> bool {
+    vid == 0x3151
+        && matches!(
+            pid,
+            0x4011
+                | 0x4014
+                | 0x4017
+                | 0x4021
+                | 0x4027
+                | 0x402d
+                | 0x4038
+                | 0x5006
+                | 0x5007
+                | 0x5008
+                | 0x5020
+                | 0x5026
+                | 0x502b
+                | 0x5031
+                | 0x5037
+                | 0x5038
+                | 0x503d
+                | 0x503f
+                | 0x5040
+                | 0x5042
+                | 0x5045
+                | 0x504b
+                | 0x504e
+                | 0x5050
+                | 0x5052
+                | 0x5055
+                | 0x505a
+                | 0x5072
+        )
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidDeviceFilter {
+    pub vid: u16,
+    pub pid: u16,
+}
+
+fn default_hid_filters() -> Vec<HidDeviceFilter> {
+    vec![
+        HidDeviceFilter {
+            vid: AKKO_VID,
+            pid: AKKO_PID,
+        },
+        HidDeviceFilter {
+            vid: RONGYUAN_STAGED_VID,
+            pid: RONGYUAN_STAGED_PID,
+        },
+    ]
+}
 
 #[derive(Default)]
 pub struct EventHub {
@@ -55,6 +119,25 @@ pub struct HidTransactReq {
 pub struct HidConnectResult {
     pub product_name: String,
     pub has_telemetry: bool,
+    pub vid: u16,
+    pub pid: u16,
+    pub dev_id: u32,
+    pub connection_type: String,
+    pub battery: Option<u8>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidDiscoveredDevice {
+    pub path: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub dev_id: u32,
+    pub product_name: String,
+    pub interface_number: i32,
+    pub has_telemetry: bool,
+    pub connection_type: String,
+    pub battery: Option<u8>,
 }
 
 #[derive(Default)]
@@ -63,8 +146,16 @@ pub struct HidManager {
     telemetry_stop: Mutex<Option<Arc<AtomicBool>>>,
     telemetry_thread: Mutex<Option<JoinHandle<()>>>,
     product_name: Mutex<String>,
+    connected_meta: Mutex<(u16, u16, u32)>,
+    connected_device_info: Mutex<Option<HidDiscoveredDevice>>,
+    last_filters: Mutex<Option<Vec<HidDeviceFilter>>>,
+    last_allowed_dev_ids: Mutex<Option<Vec<u32>>>,
     has_telemetry: AtomicBool,
     on_hardware_profile: Mutex<Option<Arc<dyn Fn(u8) + Send + Sync>>>,
+}
+
+fn is_yc3121_yc500_dev_id(dev_id: u32) -> bool {
+    matches!(dev_id, 847 | 1304 | 1604 | 1637 | 1674 | 3160 | 3161)
 }
 
 fn build_akko_packet(cmd: u8, args: &[u8]) -> [u8; 64] {
@@ -75,6 +166,131 @@ fn build_akko_packet(cmd: u8, args: &[u8]) -> [u8; 64] {
     let sum: u32 = buf[0..7].iter().map(|&b| b as u32).sum();
     buf[7] = (255u32.wrapping_sub(sum & 0xff)) as u8;
     buf
+}
+
+fn send_output_pkt(dev: &HidDevice, report_id: u8, data: &[u8]) -> Result<(), String> {
+    let mut pkt = [0u8; 65];
+    pkt[0] = report_id;
+    let copy_len = data.len().min(64);
+    pkt[1..1 + copy_len].copy_from_slice(&data[..copy_len]);
+    dev.write(&pkt)
+        .map(|_| ())
+        .map_err(|e| format!("HID write output report failed: {e}"))
+}
+
+fn probe_dongle_dev_id_and_battery(dev: &HidDevice, pkt_8f: &[u8; 64]) -> (u32, Option<u8>) {
+    let mut f7 = [0u8; 64];
+    f7[0] = 0xf7;
+    if let Ok(res) = transact_one(dev, 0, &f7, 12, None) {
+        if res.len() >= 9 && matches!(res[6], 1 | 2 | 3) {
+            let has_kb = res[6] == 1 || res[6] == 3;
+            let kb_online = has_kb && res[3] == 0;
+            let kb_bat = if has_kb { Some(res[1].min(100)) } else { None };
+            if !kb_online {
+                return (0, kb_bat);
+            }
+            let mut f6 = [0u8; 64];
+            f6[0] = 0xf6;
+            f6[1] = 0x0a;
+            let _ = send_feature_pkt(dev, 0, &f6);
+            thread::sleep(Duration::from_millis(10));
+            if send_feature_pkt(dev, 0, pkt_8f).is_ok() {
+                for _ in 0..6 {
+                    thread::sleep(Duration::from_millis(25));
+                    if let Ok(st) = transact_one(dev, 0, &f7, 10, None) {
+                        if st.first().copied() == Some(1) {
+                            let mut fc = [0u8; 64];
+                            fc[0] = 0xfc;
+                            let _ = send_feature_pkt(dev, 0, &fc);
+                            thread::sleep(Duration::from_millis(10));
+                            if let Ok(out) = get_feature_pkt(dev, 0) {
+                                if out.len() >= 5 && out[0] == 0x8f {
+                                    let id = u32::from_le_bytes([out[1], out[2], out[3], out[4]]);
+                                    return (id, kb_bat);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return (0, kb_bat);
+        }
+    }
+
+    let mut fd = [0u8; 64];
+    fd[0] = 0xfd;
+    if let Ok(res_fd) = transact_one(dev, 0, &fd, 12, None) {
+        if res_fd.len() >= 2 && res_fd[0] == 0xaa && res_fd[1] == 0x55 {
+            let mut fb = [0u8; 64];
+            fb[0] = 0xfb;
+            let mut bat = None;
+            let mut online = false;
+            if let Ok(st) = transact_one(dev, 0, &fb, 12, None) {
+                if st.len() >= 4 {
+                    bat = Some(st[1].min(100));
+                    online = st[2] == 0;
+                }
+            }
+            if online && send_feature_pkt(dev, 0, pkt_8f).is_ok() {
+                for _ in 0..6 {
+                    thread::sleep(Duration::from_millis(25));
+                    if let Ok(st) = transact_one(dev, 0, &fb, 10, None) {
+                        if st.first().copied() == Some(1) {
+                            if let Ok(out) = get_feature_pkt(dev, 0) {
+                                if out.len() >= 5 && out[0] == 0x8f {
+                                    let id = u32::from_le_bytes([out[1], out[2], out[3], out[4]]);
+                                    return (id, bat);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return (0, bat);
+        }
+    }
+    (0, None)
+}
+
+fn probe_ble_dev_id_and_battery(dev: &HidDevice, pkt_8f: &[u8; 64]) -> (u32, Option<u8>) {
+    let mut bat = None;
+    let mut poll = [0u8; 64];
+    poll[0] = 0x77;
+    if send_output_pkt(dev, 0, &poll).is_ok() {
+        let mut rbuf = [0u8; 65];
+        for _ in 0..3 {
+            if let Ok(n) = dev.read_timeout(&mut rbuf, 120) {
+                if n >= 3 {
+                    let payload = if rbuf[0] == 0x77 { &rbuf[..n] } else { &rbuf[1..n] };
+                    if payload.first().copied() == Some(0x77) && payload.len() >= 2 {
+                        bat = Some(payload[1].min(100));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut framed = [0u8; 64];
+    framed[0] = 0x55;
+    framed[1..64].copy_from_slice(&pkt_8f[0..63]);
+    if send_output_pkt(dev, 0, &framed).is_ok() {
+        let mut rbuf = [0u8; 65];
+        for _ in 0..4 {
+            if let Ok(n) = dev.read_timeout(&mut rbuf, 180) {
+                if n >= 7 {
+                    let payload = if rbuf[0] == 0x55 { &rbuf[..n] } else { &rbuf[1..n] };
+                    if payload.first().copied() == Some(0x55) && payload.get(1).copied() == Some(0x8f) && payload.len() >= 6 {
+                        let id = u32::from_le_bytes([payload[2], payload[3], payload[4], payload[5]]);
+                        return (id, bat);
+                    }
+                }
+            }
+        }
+    }
+    (0, bat)
 }
 
 fn send_feature_pkt(dev: &HidDevice, report_id: u8, data: &[u8]) -> Result<(), String> {
@@ -175,14 +391,30 @@ impl HidManager {
     }
 
     pub fn probe_connected() -> bool {
+        Self::probe_connected_with_filters(None)
+    }
+
+    pub fn probe_connected_with_filters(filters: Option<&[HidDeviceFilter]>) -> bool {
         let Ok(api) = HidApi::new() else {
             return false;
         };
+        let defaults = default_hid_filters();
+        let active: &[HidDeviceFilter] = match filters {
+            Some(f) if !f.is_empty() => f,
+            _ => &defaults,
+        };
         let found = api.device_list().any(|d| {
-            d.vendor_id() == AKKO_VID
-                && d.product_id() == AKKO_PID
-                && d.usage_page() == CONFIG_USAGE_PAGE
-                && d.usage() == CONFIG_USAGE
+            let vid_pid_ok = active
+                .iter()
+                .any(|f| f.vid == d.vendor_id() && f.pid == d.product_id());
+            if !vid_pid_ok {
+                return false;
+            }
+            if matches!(d.bus_type(), hidapi::BusType::Bluetooth) {
+                is_ble_vendor_interface(d.usage_page(), d.usage())
+            } else {
+                d.usage_page() == CONFIG_USAGE_PAGE && d.usage() == CONFIG_USAGE
+            }
         });
         found
     }
@@ -208,7 +440,133 @@ impl HidManager {
         if let Ok(mut dev_guard) = self.config_dev.lock() {
             dev_guard.take();
         }
+        if let Ok(mut info_guard) = self.connected_device_info.lock() {
+            info_guard.take();
+        }
         self.has_telemetry.store(false, Ordering::SeqCst);
+    }
+
+    pub fn list_devices(
+        &self,
+        filters: Option<&[HidDeviceFilter]>,
+    ) -> Result<Vec<HidDiscoveredDevice>, String> {
+        let defaults = default_hid_filters();
+        let active: &[HidDeviceFilter] = match filters {
+            Some(f) if !f.is_empty() => f,
+            _ => &defaults,
+        };
+
+        let api = HidApi::new().map_err(|e| format!("Failed to initialize HID API: {e}"))?;
+        let active_device = if self.is_open() {
+            self.connected_device_info.lock().ok().and_then(|g| g.clone())
+        } else {
+            None
+        };
+
+        struct RawCand {
+            path_c: std::ffi::CString,
+            path_str: String,
+            vid: u16,
+            pid: u16,
+            interface_number: i32,
+            product_name: String,
+            connection_type: String,
+        }
+
+        let mut candidates: Vec<RawCand> = Vec::new();
+        let mut telemetry_vid_pids: Vec<(u16, u16)> = Vec::new();
+
+        for info in api.device_list() {
+            let vid = info.vendor_id();
+            let pid = info.product_id();
+            if !active.iter().any(|f| f.vid == vid && f.pid == pid) {
+                continue;
+            }
+            let is_bt_bus = matches!(info.bus_type(), hidapi::BusType::Bluetooth);
+            if is_bt_bus && is_ble_vendor_interface(info.usage_page(), info.usage()) {
+                let name = info
+                    .product_string()
+                    .map(|p| p.trim().to_string())
+                    .unwrap_or_default();
+                let path_str = info.path().to_string_lossy().into_owned();
+                candidates.push(RawCand {
+                    path_c: info.path().to_owned(),
+                    path_str,
+                    vid,
+                    pid,
+                    interface_number: info.interface_number(),
+                    product_name: name,
+                    connection_type: "bt".to_string(),
+                });
+            } else if !is_bt_bus && info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == CONFIG_USAGE {
+                let name = info
+                    .product_string()
+                    .map(|p| p.trim().to_string())
+                    .unwrap_or_default();
+                let path_str = info.path().to_string_lossy().into_owned();
+                let conn = if is_dongle_vid_pid(vid, pid) { "24g" } else { "usb" };
+                candidates.push(RawCand {
+                    path_c: info.path().to_owned(),
+                    path_str,
+                    vid,
+                    pid,
+                    interface_number: info.interface_number(),
+                    product_name: name,
+                    connection_type: conn.to_string(),
+                });
+            } else if !is_bt_bus && info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == TELEMETRY_USAGE {
+                telemetry_vid_pids.push((vid, pid));
+            }
+        }
+
+        candidates.sort_by_key(|c| if c.interface_number == 2 { 0 } else { 1 });
+
+        let pkt_8f = build_akko_packet(0x8f, &[]);
+        let mut out: Vec<HidDiscoveredDevice> = Vec::new();
+
+        for cand in candidates {
+            if let Some(ref active) = active_device {
+                if active.path == cand.path_str {
+                    out.push(active.clone());
+                    continue;
+                }
+            }
+            let has_telemetry = cand.connection_type == "usb"
+                && telemetry_vid_pids
+                    .iter()
+                    .any(|(tv, tp)| *tv == cand.vid && *tp == cand.pid);
+
+            if let Ok(dev) = api.open_path(&cand.path_c) {
+                let (dev_id, battery) = if cand.connection_type == "bt" {
+                    probe_ble_dev_id_and_battery(&dev, &pkt_8f)
+                } else if cand.connection_type == "24g" {
+                    probe_dongle_dev_id_and_battery(&dev, &pkt_8f)
+                } else {
+                    let id = match transact_one(&dev, 0, &pkt_8f, 10, Some(0x8f)) {
+                        Ok(res) if res.len() >= 5 => {
+                            u32::from_le_bytes([res[1], res[2], res[3], res[4]])
+                        }
+                        _ => 0,
+                    };
+                    (id, None)
+                };
+                if dev_id > 0 {
+                    out.push(HidDiscoveredDevice {
+                        path: cand.path_str,
+                        vid: cand.vid,
+                        pid: cand.pid,
+                        dev_id,
+                        product_name: cand.product_name,
+                        interface_number: cand.interface_number,
+                        has_telemetry,
+                        connection_type: cand.connection_type,
+                        battery,
+                    });
+                }
+            }
+        }
+
+        Ok(out)
     }
 
     /// Connect if not already open (or reconnect fresh if `force_reopen` is true).
@@ -218,48 +576,222 @@ impl HidManager {
         gamepad: Arc<GamepadState>,
         force_reopen: bool,
     ) -> Result<HidConnectResult, String> {
-        if !force_reopen && self.is_open() {
+        self.connect_with_filters(events, gamepad, force_reopen, None, None, None)
+    }
+
+    pub fn connect_with_filters(
+        &self,
+        events: Arc<EventHub>,
+        gamepad: Arc<GamepadState>,
+        force_reopen: bool,
+        filters: Option<Vec<HidDeviceFilter>>,
+        allowed_dev_ids: Option<Vec<u32>>,
+        target_path: Option<String>,
+    ) -> Result<HidConnectResult, String> {
+        let effective_filters = match filters {
+            Some(f) if !f.is_empty() => {
+                if let Ok(mut g) = self.last_filters.lock() {
+                    *g = Some(f.clone());
+                }
+                f
+            }
+            _ => self
+                .last_filters
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .filter(|f| !f.is_empty())
+                .unwrap_or_else(default_hid_filters),
+        };
+
+        let effective_allowed = match allowed_dev_ids {
+            Some(ids) if !ids.is_empty() => {
+                if let Ok(mut g) = self.last_allowed_dev_ids.lock() {
+                    *g = Some(ids.clone());
+                }
+                Some(ids)
+            }
+            _ => self
+                .last_allowed_dev_ids
+                .lock()
+                .ok()
+                .and_then(|g| g.clone()),
+        };
+
+        let target_matches_open = match target_path.as_ref() {
+            Some(target) => self
+                .connected_device_info
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|d| d.path == *target))
+                .unwrap_or(false),
+            None => true,
+        };
+
+        if !force_reopen && target_matches_open && self.is_open() {
             let name = self
                 .product_name
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            let (vid, pid, dev_id) = self
+                .connected_meta
+                .lock()
+                .map(|g| *g)
+                .unwrap_or((AKKO_VID, AKKO_PID, 0));
+            let (connection_type, battery) = self
+                .connected_device_info
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|d| (d.connection_type.clone(), d.battery)))
+                .unwrap_or_else(|| ("usb".to_string(), None));
             return Ok(HidConnectResult {
                 product_name: name,
                 has_telemetry: self.has_telemetry.load(Ordering::Relaxed),
+                vid,
+                pid,
+                dev_id,
+                connection_type,
+                battery,
             });
         }
 
         self.close_all();
 
         let api = HidApi::new().map_err(|e| format!("Failed to initialize HID API: {e}"))?;
-        let mut config_path = None;
-        let mut telemetry_path = None;
-        let mut product_name = String::new();
+
+        struct Candidate {
+            path: std::ffi::CString,
+            vid: u16,
+            pid: u16,
+            interface_number: i32,
+            product_name: String,
+            connection_type: String,
+        }
+
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut telemetry_entries: Vec<(u16, u16, std::ffi::CString)> = Vec::new();
 
         for info in api.device_list() {
-            if info.vendor_id() != AKKO_VID || info.product_id() != AKKO_PID {
+            let vid = info.vendor_id();
+            let pid = info.product_id();
+            if !effective_filters.iter().any(|f| f.vid == vid && f.pid == pid) {
                 continue;
             }
-            if info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == CONFIG_USAGE {
-                config_path = Some(info.path().to_owned());
-                if let Some(p) = info.product_string() {
-                    if !p.trim().is_empty() {
-                        product_name = p.trim().to_string();
-                    }
-                }
-            } else if info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == TELEMETRY_USAGE {
-                telemetry_path = Some(info.path().to_owned());
+            let is_bt_bus = matches!(info.bus_type(), hidapi::BusType::Bluetooth);
+            if is_bt_bus && is_ble_vendor_interface(info.usage_page(), info.usage()) {
+                let name = info
+                    .product_string()
+                    .map(|p| p.trim().to_string())
+                    .unwrap_or_default();
+                candidates.push(Candidate {
+                    path: info.path().to_owned(),
+                    vid,
+                    pid,
+                    interface_number: info.interface_number(),
+                    product_name: name,
+                    connection_type: "bt".to_string(),
+                });
+            } else if !is_bt_bus && info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == CONFIG_USAGE {
+                let name = info
+                    .product_string()
+                    .map(|p| p.trim().to_string())
+                    .unwrap_or_default();
+                let conn = if is_dongle_vid_pid(vid, pid) { "24g" } else { "usb" };
+                candidates.push(Candidate {
+                    path: info.path().to_owned(),
+                    vid,
+                    pid,
+                    interface_number: info.interface_number(),
+                    product_name: name,
+                    connection_type: conn.to_string(),
+                });
+            } else if !is_bt_bus && info.usage_page() == CONFIG_USAGE_PAGE && info.usage() == TELEMETRY_USAGE {
+                telemetry_entries.push((vid, pid, info.path().to_owned()));
             }
         }
 
-        let cfg_path = config_path.ok_or_else(|| {
-            "Could not find Akko MOD007S V3 HE (VID 3151 / PID 5029). Make sure the keyboard is plugged in and the official Akko Cloud Driver is closed.".to_string()
+        if candidates.is_empty() {
+            return Err(
+                "Could not find a supported Akko/Rongyuan keyboard (USB wired, 2.4 GHz dongle, or Bluetooth). Make sure the keyboard is awake/connected and the official Akko Cloud Driver is closed."
+                    .to_string(),
+            );
+        }
+
+        candidates.sort_by_key(|c| match c.connection_type.as_str() {
+            "usb" => if c.interface_number == 2 { 0 } else { 1 },
+            "24g" => 2,
+            _ => 3,
+        });
+
+        if let Some(ref target) = target_path {
+            candidates.retain(|c| c.path.to_string_lossy() == target.as_str());
+            if candidates.is_empty() {
+                return Err("Selected keyboard is no longer connected.".to_string());
+            }
+        }
+
+        let pkt_8f = build_akko_packet(0x8f, &[]);
+        let mut chosen: Option<(HidDevice, Candidate, u32, Option<u8>)> = None;
+        let mut fallback: Option<(HidDevice, Candidate, u32, Option<u8>)> = None;
+        let mut last_open_err: Option<String> = None;
+
+        for cand in candidates {
+            match api.open_path(&cand.path) {
+                Ok(dev) => {
+                    let (dev_id, battery) = if cand.connection_type == "bt" {
+                        probe_ble_dev_id_and_battery(&dev, &pkt_8f)
+                    } else if cand.connection_type == "24g" {
+                        probe_dongle_dev_id_and_battery(&dev, &pkt_8f)
+                    } else {
+                        let id = match transact_one(&dev, 0, &pkt_8f, 10, Some(0x8f)) {
+                            Ok(res) if res.len() >= 5 => {
+                                u32::from_le_bytes([res[1], res[2], res[3], res[4]])
+                            }
+                            _ => 0,
+                        };
+                        (id, None)
+                    };
+                    let matches_allowed = effective_allowed
+                        .as_ref()
+                        .map(|ids| ids.contains(&dev_id))
+                        .unwrap_or(true);
+                    if matches_allowed && dev_id > 0 {
+                        chosen = Some((dev, cand, dev_id, battery));
+                        break;
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((dev, cand, dev_id, battery));
+                    }
+                }
+                Err(e) => {
+                    last_open_err = Some(e.to_string());
+                }
+            }
+        }
+
+        let (cfg_dev, cand, dev_id, initial_battery) = chosen.or(fallback).ok_or_else(|| {
+            format!(
+                "Could not open keyboard config interface ({}). Close the Akko Cloud Driver and try again.",
+                last_open_err.unwrap_or_else(|| "access denied".to_string())
+            )
         })?;
 
-        let cfg_dev = api.open_path(&cfg_path).map_err(|e| {
-            format!("Could not open keyboard config interface ({e}). Close the Akko Cloud Driver and try again.")
-        })?;
+        let vid = cand.vid;
+        let pid = cand.pid;
+        let product_name = cand.product_name;
+        let connection_type = cand.connection_type;
+        let connected_path_c = cand.path.clone();
+        let connected_path_str = cand.path.to_string_lossy().into_owned();
+        let connected_iface = cand.interface_number;
+        let telemetry_path = if connection_type == "usb" {
+            telemetry_entries
+                .into_iter()
+                .find(|(tv, tp, _)| *tv == vid && *tp == pid)
+                .map(|(_, _, path)| path)
+        } else {
+            None
+        };
 
         {
             let mut guard = self
@@ -270,6 +802,9 @@ impl HidManager {
         }
         if let Ok(mut name_g) = self.product_name.lock() {
             *name_g = product_name.clone();
+        }
+        if let Ok(mut meta_g) = self.connected_meta.lock() {
+            *meta_g = (vid, pid, dev_id);
         }
 
         let mut has_telemetry = false;
@@ -284,32 +819,60 @@ impl HidManager {
                     .ok()
                     .and_then(|g| g.clone());
 
+                let is_yc500 = is_yc3121_yc500_dev_id(dev_id);
+                let tel_events = Arc::clone(&events);
+
                 let handle = thread::spawn(move || {
                     let mut buf = [0u8; 65];
+                    let mut last_ui_units = [u16::MAX; 128];
+                    let mut last_ui_emit = [std::time::Instant::now() - Duration::from_secs(1); 128];
                     while !stop_clone.load(Ordering::Relaxed) {
                         match tel_dev.read_timeout(&mut buf, 12) {
                             Ok(n) if n >= 2 => {
                                 let report_id = buf[0];
                                 if report_id == TELEMETRY_REPORT_ID {
                                     let is_travel = n >= 5 && buf[1] == 0x1b;
+                                    let mut should_emit_ui = true;
                                     if is_travel {
-                                        let travel_units = u16::from_le_bytes([buf[2], buf[3]]);
+                                        let travel_units = if is_yc500 {
+                                            buf[2] as u16
+                                        } else {
+                                            u16::from_le_bytes([buf[2], buf[3]])
+                                        };
                                         let key_idx = buf[4];
                                         gamepad.on_travel_sample(key_idx, travel_units);
-                                    } else if n >= 3 && buf[1] == 0x01 && !events.has_clients() {
-                                        let new_profile = buf[2] & 3;
+                                        let idx = key_idx as usize;
+                                        if idx < 128 {
+                                            let now = std::time::Instant::now();
+                                            if last_ui_units[idx] == travel_units {
+                                                should_emit_ui = false;
+                                            } else if travel_units > 0
+                                                && now.duration_since(last_ui_emit[idx]) < Duration::from_millis(4)
+                                            {
+                                                should_emit_ui = false;
+                                            } else {
+                                                last_ui_units[idx] = travel_units;
+                                                last_ui_emit[idx] = now;
+                                            }
+                                        }
+                                    } else if n >= 3 && buf[1] == 0x01 && !tel_events.has_clients() {
+                                        let new_profile = if is_yc500 {
+                                            (buf[2] / 4) & 3
+                                        } else {
+                                            buf[2] & 3
+                                        };
                                         if let Some(ref cb) = hw_profile_cb {
                                             let cb = Arc::clone(cb);
                                             thread::spawn(move || cb(new_profile));
                                         }
                                     }
                                     // Forward telemetry & hardware notifications only when a web tab is attached
-                                    if events.has_clients() {
+                                    if should_emit_ui && tel_events.has_clients() {
                                         let payload = serde_json::json!({
                                             "reportId": report_id,
                                             "data": &buf[1..n],
                                         });
-                                        events.broadcast("hid-input-report", &payload);
+                                        tel_events.broadcast("hid-input-report", &payload);
                                     }
                                 }
                             }
@@ -329,12 +892,79 @@ impl HidManager {
                 }
             }
         }
+        if connection_type == "bt" {
+            if let Ok(bt_reader) = api.open_path(&connected_path_c) {
+                let stop_flag = Arc::new(AtomicBool::new(false));
+                let stop_clone = Arc::clone(&stop_flag);
+                let events_clone = Arc::clone(&events);
+                let handle = thread::spawn(move || {
+                    let mut buf = [0u8; 65];
+                    while !stop_clone.load(Ordering::Relaxed) {
+                        match bt_reader.read_timeout(&mut buf, 25) {
+                            Ok(n) if n >= 2 => {
+                                if events_clone.has_clients() {
+                                    let (report_id, data) = if matches!(buf[0], 0x55 | 0x66 | 0x77 | 0x88) {
+                                        (0u8, &buf[..n])
+                                    } else {
+                                        (buf[0], &buf[1..n])
+                                    };
+                                    let payload = serde_json::json!({
+                                        "reportId": report_id,
+                                        "data": data,
+                                    });
+                                    events_clone.broadcast("hid-input-report", &payload);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => {
+                                thread::sleep(Duration::from_millis(80));
+                            }
+                        }
+                    }
+                });
+                if let Ok(mut g) = self.telemetry_stop.lock() {
+                    *g = Some(stop_flag);
+                }
+                if let Ok(mut g) = self.telemetry_thread.lock() {
+                    *g = Some(handle);
+                }
+            }
+        }
         self.has_telemetry.store(has_telemetry, Ordering::SeqCst);
+        if let Ok(mut info_guard) = self.connected_device_info.lock() {
+            *info_guard = Some(HidDiscoveredDevice {
+                path: connected_path_str,
+                vid,
+                pid,
+                dev_id,
+                product_name: product_name.clone(),
+                interface_number: connected_iface,
+                has_telemetry,
+                connection_type: connection_type.clone(),
+                battery: initial_battery,
+            });
+        }
 
         Ok(HidConnectResult {
             product_name,
             has_telemetry,
+            vid,
+            pid,
+            dev_id,
+            connection_type,
+            battery: initial_battery,
         })
+    }
+
+    pub fn send_output(&self, report_id: u8, data: &[u8]) -> Result<(), String> {
+        let guard = self
+            .config_dev
+            .lock()
+            .map_err(|_| "HID lock poisoned".to_string())?;
+        let dev = guard
+            .as_ref()
+            .ok_or_else(|| "Keyboard not connected".to_string())?;
+        send_output_pkt(dev, report_id, data)
     }
 
     pub fn send_feature(&self, report_id: u8, data: &[u8]) -> Result<(), String> {
@@ -442,9 +1072,14 @@ impl HidManager {
         Ok(())
     }
 
-    /// Autonomous CMD 0x04 profile switch (used from native tray menu even when browser is closed)
+    /// Autonomous profile switch (used from native tray menu even when browser is closed)
     pub fn set_profile(&self, profile: u8) -> Result<(), String> {
-        let pkt = build_akko_packet(0x04, &[profile & 3]);
+        let dev_id = self.connected_meta.lock().map(|g| g.2).unwrap_or(0);
+        let pkt = if is_yc3121_yc500_dev_id(dev_id) {
+            build_akko_packet(0x05, &[(profile & 3) * 4])
+        } else {
+            build_akko_packet(0x04, &[profile & 3])
+        };
         self.send_feature(0, &pkt)?;
         thread::sleep(Duration::from_millis(70));
         Ok(())
@@ -459,6 +1094,8 @@ impl HidManager {
 
     /// Writes the 384-byte per-key RGB table to slot 0 via 7-chunk CMD 0x0C batch
     pub fn write_per_key_rgb(&self, colors: &[[u8; 3]; 90]) -> Result<(), String> {
+        let dev_id = self.connected_meta.lock().map(|g| g.2).unwrap_or(0);
+        let is_yc500 = is_yc3121_yc500_dev_id(dev_id);
         let mut raw = [0u8; 384];
         for (idx, rgb) in colors.iter().enumerate() {
             let off = idx * 3;
@@ -471,7 +1108,11 @@ impl HidManager {
             let start = (chunk as usize) * 56;
             let len: u8 = if chunk == 6 { 48 } else { 56 };
             let commit: u8 = if chunk == 6 { 1 } else { 0 };
-            let mut buf = build_akko_packet(0x0c, &[0, 0xff, chunk, len, commit]);
+            let mut buf = if is_yc500 {
+                build_akko_packet(0x0c, &[0, 0x80, 0x01, chunk])
+            } else {
+                build_akko_packet(0x0c, &[0, 0xff, chunk, len, commit])
+            };
             buf[8..8 + (len as usize)].copy_from_slice(&raw[start..start + (len as usize)]);
             pkts.push(buf.to_vec());
         }

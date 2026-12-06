@@ -166,15 +166,16 @@ export function getDksDeepPointUnits(
   switchTypeId: number,
   bottomDeadzoneUnits: number,
   antiJitter: boolean,
-  stabilizerLevel: number
+  stabilizerLevel: number,
+  unitsPerMm = 200
 ): { maxTravelUnits: number; deepUnits: number } {
   const sw = SWITCH_TYPES.find((s) => s.id === normalizeSwitchTypeId(switchTypeId));
-  const maxTravelUnits = mmToUnits(sw?.maxTravelMm ?? 3.4);
-  const stabilizerFloorUnits = 20 + Math.max(0, stabilizerLevel) * 10;
+  const maxTravelUnits = mmToUnits(sw?.maxTravelMm ?? 3.4, unitsPerMm);
+  const stabilizerFloorUnits = mmToUnits(0.1 + Math.max(0, stabilizerLevel) * 0.05, unitsPerMm);
   const effectiveBotDz = antiJitter ? stabilizerFloorUnits : Math.max(0, bottomDeadzoneUnits);
   const p2ByBotDz = maxTravelUnits - effectiveBotDz;
-  const p2ByFixedMargin = maxTravelUnits - 60; // 0.30 mm above bottom-out
-  const deepUnits = Math.max(80, Math.min(p2ByBotDz, p2ByFixedMargin));
+  const p2ByFixedMargin = maxTravelUnits - mmToUnits(0.3, unitsPerMm); // 0.30 mm above bottom-out
+  const deepUnits = Math.max(mmToUnits(0.4, unitsPerMm), Math.min(p2ByBotDz, p2ByFixedMargin));
   return { maxTravelUnits, deepUnits };
 }
 

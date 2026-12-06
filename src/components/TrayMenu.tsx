@@ -30,6 +30,7 @@ const DEFAULT_SNAP: TraySnapshot = {
   knobActionsLabel: 'Vol - / Vol +',
   gamepadEnabled: false,
   gamepadPresetLabel: 'Analog Movement',
+  hasKnob: true,
   updateAvailableVersion: null,
   profileNames: ['', '', '', ''],
 };
@@ -103,7 +104,9 @@ export const TrayMenu: React.FC = () => {
   const statusText = snap.connected
     ? snap.isSimulator
       ? `Demo · ${snap.pollingLabel}`
-      : `${snap.firmware || 'V509'} · ${snap.pollingLabel}`
+      : snap.firmware
+        ? `${snap.firmware} · ${snap.pollingLabel}`
+        : `Connected · ${snap.pollingLabel}`
     : 'Not Connected';
 
   return (
@@ -206,6 +209,7 @@ export const TrayMenu: React.FC = () => {
         {/* Quick Background Toggles */}
         <div className="space-y-2">
           {/* Rotary Knob 2:1 Filter Toggle */}
+          {snap.hasKnob !== false && (
           <button
             type="button"
             onClick={() => void trayToggleKnobFilter()}
@@ -243,6 +247,7 @@ export const TrayMenu: React.FC = () => {
               />
             </span>
           </button>
+          )}
 
           {/* Analog Gamepad Mode Toggle */}
           <button

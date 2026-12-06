@@ -25,6 +25,10 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
 use updater::{UpdatePhase, UpdateSnapshot, UpdateTarget};
 use web_presence::WebPresenceState;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TraySnapshot {
@@ -35,6 +39,8 @@ pub struct TraySnapshot {
     pub polling_label: String,
     pub knob_filter_enabled: bool,
     pub knob_actions_label: String,
+    #[serde(default = "default_true")]
+    pub has_knob: bool,
     pub gamepad_enabled: bool,
     pub gamepad_preset_label: String,
     #[serde(default)]
@@ -53,6 +59,7 @@ impl Default for TraySnapshot {
             polling_label: "8K".to_string(),
             knob_filter_enabled: false,
             knob_actions_label: "Vol - / Vol +".to_string(),
+            has_knob: true,
             gamepad_enabled: false,
             gamepad_preset_label: "Xbox 360 Analog".to_string(),
             update_available_version: None,
@@ -97,6 +104,7 @@ impl Default for TrayState {
             polling_label: cfg.polling_label.clone(),
             knob_filter_enabled: cfg.knob_filter_enabled,
             knob_actions_label: cfg.knob_actions_label.clone(),
+            has_knob: cfg.has_knob,
             gamepad_enabled: cfg.gamepad_enabled,
             gamepad_preset_label: cfg.gamepad_preset_label.clone(),
             update_available_version: None,
@@ -821,6 +829,7 @@ fn sync_tray_state(
             cfg.polling_label = snapshot.polling_label.clone();
         }
         cfg.knob_filter_enabled = snapshot.knob_filter_enabled;
+        cfg.has_knob = snapshot.has_knob;
         if !snapshot.knob_actions_label.trim().is_empty() {
             cfg.knob_actions_label = snapshot.knob_actions_label.clone();
         }
@@ -1603,7 +1612,7 @@ pub fn run() {
             {
                 let probe_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    if let Ok(found) = hid::hid_probe_connected() {
+                    if let Ok(found) = hid::hid_probe_connected(None) {
                         if let Ok(mut snap) = probe_handle.state::<TrayState>().snapshot.lock() {
                             if !snap.connected {
                                 snap.connected = found;
@@ -1662,9 +1671,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             hid::hid_probe_connected,
+            hid::hid_list_devices,
             hid::hid_connect,
             hid::hid_disconnect,
             hid::hid_send_feature,
+            hid::hid_send_output,
             hid::hid_get_feature,
             hid::hid_transact,
             hid::hid_transact_batch,

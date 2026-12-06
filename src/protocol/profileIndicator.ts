@@ -4,7 +4,11 @@ import {
   loadProfileIndicatorNative,
   saveProfileIndicatorNative,
 } from './desktopHid';
-import { getProfileRgbColor, type LocalProfileLibrary } from './profileLibrary';
+import {
+  getProfileRgbColor,
+  getSlotBindingsForDevice,
+  type LocalProfileLibrary,
+} from './profileLibrary';
 import type { KeymapLayerId, RgbColor, RgbSettings } from './types';
 
 export const PROFILE_INDICATOR_STORAGE_KEY = 'gauss-profile-indicator-v1';
@@ -49,8 +53,22 @@ export interface HelperProfileIndicatorSync {
   baseColors: [number, number, number][];
 }
 
+export const MAX_PER_KEY_INDEX = 128;
+
+export interface IndicatorLayoutKey {
+  keyIdx: number;
+  defaultCode?: number;
+}
+
 /** Default Akko Fn-layer Profile 1..4 key indices: F9, F10, F11, F12 */
 export const DEFAULT_PROFILE_SWITCH_KEYS: readonly [number, number, number, number] = [54, 60, 66, 72];
+
+const DEFAULT_F9_TO_F12_KEYCODES: readonly [number, number, number, number] = [
+  0x00420000, // F9
+  0x00430000, // F10
+  0x00440000, // F11
+  0x00450000, // F12
+];
 
 const PROFILE_KEYCODES: readonly [number, number, number, number] = [
   0x00040008, // Profile 1
@@ -97,7 +115,7 @@ function normalizePerKeyMap(raw: unknown): Record<number, RgbColor> | undefined 
   let count = 0;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const idx = Number(k);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= 90) continue;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= MAX_PER_KEY_INDEX) continue;
     if (!v || typeof v !== 'object') continue;
     const c = v as Partial<RgbColor>;
     out[idx] = {
@@ -142,7 +160,7 @@ export function normalizeProfileIndicatorConfig(
     typeof raw.singleKeyIdx === 'number' &&
     Number.isInteger(raw.singleKeyIdx) &&
     raw.singleKeyIdx >= 0 &&
-    raw.singleKeyIdx < 90
+    raw.singleKeyIdx < MAX_PER_KEY_INDEX
       ? raw.singleKeyIdx
       : def.singleKeyIdx;
 
@@ -228,10 +246,11 @@ export async function persistProfileIndicatorConfig(cfg: ProfileIndicatorConfig)
 
 /**
  * Auto-detects the physical key indices bound to Profile 1..4 across Fn1, Fn2, and Base layers,
- * falling back to F9 (54), F10 (60), F11 (66), F12 (72).
+ * falling back to F9..F12 on the active board layout (or MOD007's F9..F12 indices).
  */
 export function detectProfileSwitchKeys(
-  keymaps?: Record<KeymapLayerId, Record<number, number>> | null
+  keymaps?: Record<KeymapLayerId, Record<number, number>> | null,
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
 ): [number, number, number, number] {
   const result: [number, number, number, number] = [
     DEFAULT_PROFILE_SWITCH_KEYS[0],
@@ -239,6 +258,10 @@ export function detectProfileSwitchKeys(
     DEFAULT_PROFILE_SWITCH_KEYS[2],
     DEFAULT_PROFILE_SWITCH_KEYS[3],
   ];
+  for (let slot = 0; slot < 4; slot++) {
+    const fKey = layoutKeys.find((k) => k.defaultCode === DEFAULT_F9_TO_F12_KEYCODES[slot]);
+    if (fKey) result[slot] = fKey.keyIdx;
+  }
   if (!keymaps) return result;
 
   const layers: KeymapLayerId[] = ['fn1', 'fn2', 'base'];
@@ -251,7 +274,7 @@ export function detectProfileSwitchKeys(
       for (const [kStr, code] of Object.entries(map)) {
         if (code === targetCode) {
           const idx = Number(kStr);
-          if (Number.isInteger(idx) && idx >= 0 && idx < 90) {
+          if (Number.isInteger(idx) && idx >= 0 && idx < MAX_PER_KEY_INDEX) {
             found = idx;
             break;
           }
@@ -277,9 +300,12 @@ export function resolveStaticRgbColor(rgb: RgbSettings): RgbColor {
   return { r: 245, g: 158, b: 11 };
 }
 
-export function buildUniformPerKeyMap(color: RgbColor): Record<number, RgbColor> {
+export function buildUniformPerKeyMap(
+  color: RgbColor,
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
+): Record<number, RgbColor> {
   const out: Record<number, RgbColor> = {};
-  for (const k of UK_ISO_KEYS) {
+  for (const k of layoutKeys) {
     out[k.keyIdx] = { r: color.r, g: color.g, b: color.b };
   }
   return out;
@@ -289,14 +315,15 @@ export function buildUniformPerKeyMap(color: RgbColor): Record<number, RgbColor>
 export function resolveSlotIndicatorColor(
   slot: number,
   config: ProfileIndicatorConfig,
-  library: LocalProfileLibrary
+  library: LocalProfileLibrary,
+  deviceId?: number
 ): { color: RgbColor; fromSavedProfile: boolean; profileName?: string } {
   const p = slot & 3;
   if (config.colorSource === 'static') {
     return { color: { ...config.staticColor }, fromSavedProfile: false };
   }
   if (config.colorSource === 'savedProfiles') {
-    const boundId = library.slotBindings[p];
+    const boundId = getSlotBindingsForDevice(library, deviceId)[p];
     if (boundId) {
       const prof = library.profiles.find((pr) => pr.id === boundId);
       if (prof) {
@@ -320,24 +347,25 @@ export function resolveSlotIndicatorColor(
  */
 export function resolveBasePerKeyMap(
   config: ProfileIndicatorConfig,
-  fallbackPerKeyRgb: Record<number, RgbColor>
+  fallbackPerKeyRgb: Record<number, RgbColor>,
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
 ): Record<number, RgbColor> {
   if (config.backgroundOrigin?.kind === 'staticColor') {
-    return buildUniformPerKeyMap(resolveStaticRgbColor(config.backgroundOrigin.rgb));
+    return buildUniformPerKeyMap(resolveStaticRgbColor(config.backgroundOrigin.rgb), layoutKeys);
   }
   if (config.backgroundOrigin?.kind === 'off') {
-    return buildUniformPerKeyMap({ r: 0, g: 0, b: 0 });
+    return buildUniformPerKeyMap({ r: 0, g: 0, b: 0 }, layoutKeys);
   }
   if (config.savedPerKeyCustom && Object.keys(config.savedPerKeyCustom).length > 0) {
     const out: Record<number, RgbColor> = {};
-    for (const k of UK_ISO_KEYS) {
+    for (const k of layoutKeys) {
       const c = config.savedPerKeyCustom[k.keyIdx] ?? fallbackPerKeyRgb[k.keyIdx] ?? { r: 0, g: 0, b: 0 };
       out[k.keyIdx] = { r: c.r, g: c.g, b: c.b };
     }
     return out;
   }
   const out: Record<number, RgbColor> = {};
-  for (const k of UK_ISO_KEYS) {
+  for (const k of layoutKeys) {
     const c = fallbackPerKeyRgb[k.keyIdx] ?? { r: 0, g: 0, b: 0 };
     out[k.keyIdx] = { r: c.r, g: c.g, b: c.b };
   }
@@ -350,7 +378,8 @@ export function composePerKeyWithIndicator(
   config: ProfileIndicatorConfig,
   activeProfile: number,
   keymaps: Record<KeymapLayerId, Record<number, number>> | null | undefined,
-  library: LocalProfileLibrary
+  library: LocalProfileLibrary,
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
 ): {
   colors: Record<number, RgbColor>;
   activeKeyIdx: number;
@@ -358,12 +387,12 @@ export function composePerKeyWithIndicator(
   profileKeys: [number, number, number, number];
 } {
   const p = activeProfile & 3;
-  const profileKeys = detectProfileSwitchKeys(keymaps);
+  const profileKeys = detectProfileSwitchKeys(keymaps, layoutKeys);
   const activeKeyIdx = config.targetMode === 'singleKey' ? config.singleKeyIdx : profileKeys[p];
   const { color: activeColor } = resolveSlotIndicatorColor(p, config, library);
 
   const colors: Record<number, RgbColor> = {};
-  for (const k of UK_ISO_KEYS) {
+  for (const k of layoutKeys) {
     const c = basePerKeyRgb[k.keyIdx] ?? { r: 0, g: 0, b: 0 };
     colors[k.keyIdx] = { r: c.r, g: c.g, b: c.b };
   }
@@ -378,9 +407,10 @@ export function buildHelperIndicatorSyncPayload(
   config: ProfileIndicatorConfig,
   basePerKeyRgb: Record<number, RgbColor>,
   keymaps: Record<KeymapLayerId, Record<number, number>> | null | undefined,
-  library: LocalProfileLibrary
+  library: LocalProfileLibrary,
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
 ): HelperProfileIndicatorSync {
-  const profileKeys = detectProfileSwitchKeys(keymaps);
+  const profileKeys = detectProfileSwitchKeys(keymaps, layoutKeys);
   const slotColors = [0, 1, 2, 3].map((slot) => {
     const { color } = resolveSlotIndicatorColor(slot, config, library);
     return [color.r & 0xff, color.g & 0xff, color.b & 0xff] as [number, number, number];

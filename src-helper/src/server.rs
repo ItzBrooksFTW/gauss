@@ -601,6 +601,24 @@ struct SendFeatureBody {
     data: Vec<u8>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ConnectHidBody {
+    #[serde(default)]
+    filters: Option<Vec<crate::hid::HidDeviceFilter>>,
+    #[serde(default)]
+    allowed_dev_ids: Option<Vec<u32>>,
+    #[serde(default)]
+    target_path: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ProbeHidBody {
+    #[serde(default)]
+    filters: Option<Vec<crate::hid::HidDeviceFilter>>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GetFeatureBody {
@@ -684,6 +702,7 @@ struct PrefsBody {
     profile: Option<u8>,
     web_live_stream: Option<bool>,
     gamepad_store: Option<GamepadStore>,
+    has_knob: Option<bool>,
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Option<String>, Vec<u8>)> {
@@ -819,11 +838,45 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             write_json(&mut stream, "200 OK", orig_ref, &body);
         }
 
+        ("POST", "/api/hid/probe") => {
+            let req = serde_json::from_slice::<ProbeHidBody>(&body).unwrap_or_default();
+            let connected = state.hid.is_open()
+                || HidManager::probe_connected_with_filters(req.filters.as_deref());
+            let body = serde_json::json!({ "connected": connected }).to_string();
+            write_json(&mut stream, "200 OK", orig_ref, &body);
+        }
+
+        ("GET", "/api/hid/devices") => {
+            match state.hid.list_devices(None) {
+                Ok(devices) => {
+                    let body = serde_json::json!({ "devices": devices }).to_string();
+                    write_json(&mut stream, "200 OK", orig_ref, &body);
+                }
+                Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+            }
+        }
+
+        ("POST", "/api/hid/devices") => {
+            let req = serde_json::from_slice::<ProbeHidBody>(&body).unwrap_or_default();
+            match state.hid.list_devices(req.filters.as_deref()) {
+                Ok(devices) => {
+                    let body = serde_json::json!({ "devices": devices }).to_string();
+                    write_json(&mut stream, "200 OK", orig_ref, &body);
+                }
+                Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+            }
+        }
+
         ("POST", "/api/hid/connect") => {
-            match state
-                .hid
-                .connect(Arc::clone(&state.events), Arc::clone(&state.gamepad), false)
-            {
+            let req = serde_json::from_slice::<ConnectHidBody>(&body).unwrap_or_default();
+            match state.hid.connect_with_filters(
+                Arc::clone(&state.events),
+                Arc::clone(&state.gamepad),
+                false,
+                req.filters,
+                req.allowed_dev_ids,
+                req.target_path,
+            ) {
                 Ok(res) => {
                     let body = serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string());
                     write_json(&mut stream, "200 OK", orig_ref, &body);
@@ -853,6 +906,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                         Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
                     }
                 }
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
+        ("POST", "/api/hid/output") => {
+            match serde_json::from_slice::<SendFeatureBody>(&body) {
+                Ok(req) => match state.hid.send_output(req.report_id, &req.data) {
+                    Ok(()) => write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#),
+                    Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+                },
                 Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
             }
         }
@@ -1081,6 +1144,9 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                             g.resolve_gamepad_for_profile(g.profile);
                         g.gamepad = resolved_cfg;
                         g.preset_name = resolved_preset;
+                    }
+                    if let Some(v) = req.has_knob {
+                        g.has_knob = v;
                     }
                     config::save_config(&g);
                 }

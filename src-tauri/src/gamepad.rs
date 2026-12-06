@@ -53,6 +53,10 @@ impl Default for StickSocdMode {
     }
 }
 
+fn default_units_per_mm() -> f32 {
+    200.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GamepadConfig {
@@ -66,6 +70,8 @@ pub struct GamepadConfig {
     #[serde(default)]
     pub stick_socd_mode: StickSocdMode,
     pub bindings: Vec<GamepadBinding>,
+    #[serde(default = "default_units_per_mm")]
+    pub units_per_mm: f32,
 }
 
 impl Default for GamepadConfig {
@@ -80,6 +86,7 @@ impl Default for GamepadConfig {
             circular_clamp: true,
             stick_socd_mode: StickSocdMode::Classic,
             bindings: Vec::new(),
+            units_per_mm: 200.0,
         }
     }
 }
@@ -106,8 +113,8 @@ pub struct GamepadState {
 
 struct GamepadInner {
     config: GamepadConfig,
-    travel_units: [u16; 96],
-    press_seq: [u64; 96],
+    travel_units: [u16; 128],
+    press_seq: [u64; 128],
     seq_counter: u64,
     driver_installed: bool,
     last_error: Option<String>,
@@ -120,8 +127,8 @@ impl Default for GamepadInner {
     fn default() -> Self {
         Self {
             config: GamepadConfig::default(),
-            travel_units: [0u16; 96],
-            press_seq: [0u64; 96],
+            travel_units: [0u16; 128],
+            press_seq: [0u64; 128],
             seq_counter: 0,
             driver_installed: false,
             last_error: None,
@@ -150,8 +157,8 @@ const BTN_X: u16 = 0x4000;
 const BTN_Y: u16 = 0x8000;
 
 #[inline]
-fn normalize_analog(units: u16, dz_mm: f32, max_mm: f32, gamma: f32) -> f32 {
-    let mm = units as f32 / 200.0;
+fn normalize_analog(units: u16, units_per_mm: f32, dz_mm: f32, max_mm: f32, gamma: f32) -> f32 {
+    let mm = units as f32 / units_per_mm;
     if mm <= dz_mm {
         return 0.0;
     }
@@ -218,9 +225,14 @@ fn resolve_axis(pos: f32, pos_seq: u64, neg: f32, neg_seq: u64, mode: StickSocdM
 impl GamepadInner {
     fn compute_and_push(&mut self) {
         let cfg = &self.config;
+        let units_per_mm = if cfg.units_per_mm.is_finite() && cfg.units_per_mm >= 10.0 {
+            cfg.units_per_mm.clamp(10.0, 2000.0)
+        } else {
+            200.0
+        };
         let dz = cfg.deadzone_mm.clamp(0.05, 2.0);
-        let max_mm = cfg.max_travel_mm.clamp(dz + 0.1, 3.6);
-        let btn_thresh_units = (cfg.button_threshold_mm.clamp(0.1, 3.5) * 200.0) as u16;
+        let max_mm = cfg.max_travel_mm.clamp(dz + 0.1, 4.0);
+        let btn_thresh_units = (cfg.button_threshold_mm.clamp(0.1, 3.8) * units_per_mm).round() as u16;
         let gamma = cfg.curve_gamma.clamp(0.3, 4.0);
 
         let (mut ls_u, mut ls_u_seq) = (0.0f32, 0u64);
@@ -243,16 +255,16 @@ impl GamepadInner {
             let units = self.travel_units[idx];
             let seq = self.press_seq[idx];
             match b.target {
-                GamepadTarget::LsUp => accum_dir(&mut ls_u, &mut ls_u_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::LsDown => accum_dir(&mut ls_d, &mut ls_d_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::LsLeft => accum_dir(&mut ls_l, &mut ls_l_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::LsRight => accum_dir(&mut ls_r, &mut ls_r_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::RsUp => accum_dir(&mut rs_u, &mut rs_u_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::RsDown => accum_dir(&mut rs_d, &mut rs_d_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::RsLeft => accum_dir(&mut rs_l, &mut rs_l_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::RsRight => accum_dir(&mut rs_r, &mut rs_r_seq, normalize_analog(units, dz, max_mm, gamma), seq),
-                GamepadTarget::Lt => lt = lt.max(normalize_analog(units, dz, max_mm, gamma)),
-                GamepadTarget::Rt => rt = rt.max(normalize_analog(units, dz, max_mm, gamma)),
+                GamepadTarget::LsUp => accum_dir(&mut ls_u, &mut ls_u_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::LsDown => accum_dir(&mut ls_d, &mut ls_d_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::LsLeft => accum_dir(&mut ls_l, &mut ls_l_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::LsRight => accum_dir(&mut ls_r, &mut ls_r_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::RsUp => accum_dir(&mut rs_u, &mut rs_u_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::RsDown => accum_dir(&mut rs_d, &mut rs_d_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::RsLeft => accum_dir(&mut rs_l, &mut rs_l_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::RsRight => accum_dir(&mut rs_r, &mut rs_r_seq, normalize_analog(units, units_per_mm, dz, max_mm, gamma), seq),
+                GamepadTarget::Lt => lt = lt.max(normalize_analog(units, units_per_mm, dz, max_mm, gamma)),
+                GamepadTarget::Rt => rt = rt.max(normalize_analog(units, units_per_mm, dz, max_mm, gamma)),
                 GamepadTarget::A => if units >= btn_thresh_units { buttons |= BTN_A; },
                 GamepadTarget::B => if units >= btn_thresh_units { buttons |= BTN_B; },
                 GamepadTarget::X => if units >= btn_thresh_units { buttons |= BTN_X; },
@@ -401,8 +413,8 @@ impl GamepadState {
                     let _ = t.update(&vigem_client::XGamepad::default());
                     let _ = t.unplug();
                 }
-                guard.travel_units = [0u16; 96];
-                guard.press_seq = [0u64; 96];
+                guard.travel_units = [0u16; 128];
+                guard.press_seq = [0u64; 128];
                 guard.last_error = None;
                 crate::knob_filter::set_suppressed_vks(&[]);
             }
@@ -424,7 +436,7 @@ impl GamepadState {
     /// Hot path called directly from the native HID telemetry thread on every CMD 0x1B packet (< 0.5 ms).
     pub fn on_travel_sample(&self, key_idx: u8, travel_units: u16) {
         let idx = key_idx as usize;
-        if idx >= 96 {
+        if idx >= 128 {
             return;
         }
         if let Ok(mut guard) = self.inner.lock() {
@@ -435,7 +447,12 @@ impl GamepadState {
             if prev == travel_units {
                 return;
             }
-            let dz_units = (guard.config.deadzone_mm.clamp(0.05, 2.0) * 200.0) as u16;
+            let units_per_mm = if guard.config.units_per_mm.is_finite() && guard.config.units_per_mm >= 10.0 {
+                guard.config.units_per_mm.clamp(10.0, 2000.0)
+            } else {
+                200.0
+            };
+            let dz_units = (guard.config.deadzone_mm.clamp(0.05, 2.0) * units_per_mm).round() as u16;
             if travel_units <= dz_units {
                 guard.press_seq[idx] = 0;
             } else if prev <= dz_units || guard.press_seq[idx] == 0 {
@@ -465,8 +482,8 @@ impl GamepadState {
     pub fn stop(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.config.enabled = false;
-            guard.travel_units = [0u16; 96];
-            guard.press_seq = [0u64; 96];
+            guard.travel_units = [0u16; 128];
+            guard.press_seq = [0u64; 128];
             #[cfg(windows)]
             {
                 if let Some(mut t) = guard.target.take() {

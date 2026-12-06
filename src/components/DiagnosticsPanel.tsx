@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, Compass, Radio, Sparkles } from 'lucide-react';
-import { KEY_BY_IDX, formatUnitsMm, getSwitchMaxTravelMm, mmToUnits, unitsToMm, type PhysicalLayout } from '../data/ukIsoLayout';
+import { KEY_BY_IDX, formatUnitsMm, getSwitchMaxTravelMm, mmToUnits, unitsToMm, type BoardLayoutDef } from '../data/ukIsoLayout';
 import type { DeviceSettings, KeyHallConfig, KeyboardSnapshot } from '../protocol/types';
 import { CalibrationWizardModal } from './CalibrationWizardModal';
 import { KeyboardHealthAuditor } from './KeyboardHealthAuditor';
@@ -13,9 +13,13 @@ interface DiagnosticsPanelProps {
   selectedKeyIdx?: number;
   lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   liveTravel: Record<number, number>;
+  liveTravelRef?: React.MutableRefObject<Record<number, number>>;
+  subscribeTravelSample?: (
+    cb: (ev: { keyIdx: number; travelUnits: number; ts: number }) => void
+  ) => () => void;
   liveAdc: Record<number, number>;
   osLayoutMap: Map<string, string>;
-  physicalLayout: PhysicalLayout;
+  boardLayout?: BoardLayoutDef;
   streamEnabled: boolean;
   adcPolling: boolean;
   busy: boolean;
@@ -30,7 +34,7 @@ interface DiagnosticsPanelProps {
   onUpdatePollingRate: (code: number) => Promise<void>;
 }
 
-const HISTORY_LEN = 70;
+const SCOPE_WINDOW_MS = 2600;
 
 export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   snapshot,
@@ -38,9 +42,11 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   selectedKeyIdx,
   lastTravelEvent,
   liveTravel,
+  liveTravelRef,
+  subscribeTravelSample,
   liveAdc,
   osLayoutMap,
-  physicalLayout,
+  boardLayout,
   streamEnabled,
   adcPolling,
   busy,
@@ -60,17 +66,31 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     onCalibratingChange(wizardOpen);
     return () => onCalibratingChange(false);
   }, [wizardOpen, onCalibratingChange]);
-  const [autoFollow, setAutoFollow] = useState(true);
-  const [inspectIdx, setInspectIdx] = useState<number>(selectedKeyIdx ?? 14);
-  const [wave, setWave] = useState<number[]>(() => new Array(HISTORY_LEN).fill(0));
-  const [adcStats, setAdcStats] = useState<{ min: number; max: number } | null>(null);
+  const defaultKeyIdx = useMemo(
+    () =>
+      selectedKeyIdx ??
+      boardLayout?.keys.find((k) => k.domCode === 'KeyW')?.keyIdx ??
+      boardLayout?.keys[0]?.keyIdx ??
+      14,
+    [selectedKeyIdx, boardLayout]
+  );
 
-  // Follow clicks on the keyboard showcase
+  const [autoFollow, setAutoFollow] = useState(true);
+  const [inspectIdx, setInspectIdx] = useState<number>(defaultKeyIdx);
+  const [adcStats, setAdcStats] = useState<{ min: number; max: number } | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const samplesRef = useRef<{ t: number; u: number }[]>([]);
+  const preRollRef = useRef<Map<number, { t: number; u: number }[]>>(new Map());
+  const drawFrameRef = useRef<((now: number, sampleLive: boolean) => void) | null>(null);
+
+  // Follow clicks on the keyboard showcase (or valid fallback when switching boards)
   useEffect(() => {
     if (selectedKeyIdx !== undefined) {
       setInspectIdx(selectedKeyIdx);
+    } else if (boardLayout && !boardLayout.keyByIdx.has(inspectIdx)) {
+      setInspectIdx(defaultKeyIdx);
     }
-  }, [selectedKeyIdx]);
+  }, [selectedKeyIdx, boardLayout, defaultKeyIdx, inspectIdx]);
 
   // Auto-follow whichever physical key is currently being pressed during travel streaming
   useEffect(() => {
@@ -79,20 +99,119 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     }
   }, [autoFollow, lastTravelEvent]);
 
-  const keyDef = KEY_BY_IDX.get(inspectIdx);
+  const keyDef = (boardLayout?.keyByIdx ?? KEY_BY_IDX).get(inspectIdx);
   const keyCfg: KeyHallConfig | undefined = snapshot.keys[inspectIdx];
   const travel = liveTravel[inspectIdx] ?? 0;
   const adc = liveAdc[inspectIdx];
-  const travelRef = useRef(travel);
-  travelRef.current = travel;
+  const inspectIdxRef = useRef(inspectIdx);
+  inspectIdxRef.current = inspectIdx;
+  const fallbackTravelRef = useRef(travel);
+  fallbackTravelRef.current = travel;
 
-  // Reset stats on key change (seed last sample with current travel so stroke starts immediately)
+  const unitsPerMm = snapshot.info.travelMultiplier ?? 200;
+  const antiJitter = snapshot.settings.antiJitter;
+  const stabilizerLevel = snapshot.settings.stabilizerLevel ?? 0;
+  const stabFloorMm = 0.1 + 0.05 * Math.max(0, stabilizerLevel);
+  const rawActMm = keyCfg ? unitsToMm(keyCfg.actuationUnits, unitsPerMm) : 1.6;
+  const topDzMm = keyCfg ? unitsToMm(keyCfg.topDeadzoneUnits, unitsPerMm) : 0;
+  const botDzMm = keyCfg ? unitsToMm(keyCfg.bottomDeadzoneUnits, unitsPerMm) : 0;
+  const maxMm = snapshot.info.profileMaxTravelMm ?? getSwitchMaxTravelMm(keyCfg?.switchTypeId);
+  const maxUnits = Math.max(1, mmToUnits(maxMm, unitsPerMm));
+  const configuredActMm = Math.min(maxMm, rawActMm + topDzMm);
+  const effectiveActMm = antiJitter
+    ? Math.min(maxMm, Math.max(0.3, configuredActMm))
+    : configuredActMm;
+  const effectiveBotDzMm = antiJitter ? Math.max(stabFloorMm, botDzMm) : botDzMm;
+  const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
+
+  const scopeMetaRef = useRef({
+    effectiveActMm,
+    topDzMm,
+    effectiveBotDzMm,
+    maxMm,
+    maxUnits,
+    unitsPerMm,
+  });
+  scopeMetaRef.current = {
+    effectiveActMm,
+    topDzMm,
+    effectiveBotDzMm,
+    maxMm,
+    maxUnits,
+    unitsPerMm,
+  };
+
+  // Subscribe directly to incoming telemetry (captures 100% of sub-frame 250 Hz+ packets + 140 ms pre-roll)
   useEffect(() => {
-    const initial = new Array(HISTORY_LEN).fill(0);
-    initial[HISTORY_LEN - 1] = travelRef.current;
-    setWave(initial);
+    if (!subscribeTravelSample || !streamEnabled) return;
+    return subscribeTravelSample((ev) => {
+      if (document.hidden) return;
+      const { maxUnits: curMaxUnits } = scopeMetaRef.current;
+      const clamped = Math.min(curMaxUnits, Math.max(0, ev.travelUnits));
+
+      // Maintain a short per-key pre-roll so Auto-Follow switches preserve the true 0 -> press rising edge
+      let roll = preRollRef.current.get(ev.keyIdx);
+      if (!roll) {
+        roll = [];
+        preRollRef.current.set(ev.keyIdx, roll);
+      }
+      const prevRoll = roll.length > 0 ? roll[roll.length - 1] : null;
+      const rollT = prevRoll ? Math.max(prevRoll.t + 0.25, ev.ts) : ev.ts;
+      roll.push({ t: rollT, u: clamped });
+      const rollCutoff = rollT - 140;
+      while (roll.length > 2 && roll[1].t < rollCutoff) {
+        roll.shift();
+      }
+
+      if (ev.keyIdx !== inspectIdxRef.current) return;
+      const samples = samplesRef.current;
+      const prev = samples.length > 0 ? samples[samples.length - 1] : null;
+      const sampleT = prev ? Math.max(prev.t + 0.25, ev.ts) : ev.ts;
+      // Preserve crisp flat rest/bottom-out holds before a new motion starts
+      if (prev && sampleT - prev.t > 28) {
+        samples.push({ t: sampleT - 12, u: prev.u });
+      }
+      samples.push({ t: sampleT, u: clamped });
+    });
+  }, [subscribeTravelSample, streamEnabled]);
+
+  // Reset waveform buffer & stats on key change (uses pre-roll so Auto-Follow has no diagonal ramp)
+  useEffect(() => {
+    const now = performance.now();
+    const curMaxUnits = scopeMetaRef.current.maxUnits;
+    const recentRoll = (preRollRef.current.get(inspectIdx) ?? []).filter(
+      (s) => s.t >= now - 140
+    );
+    if (recentRoll.length > 0) {
+      const first = recentRoll[0];
+      const baseAnchorT = Math.max(now - SCOPE_WINDOW_MS + 1, first.t - 12);
+      samplesRef.current = [
+        { t: now - SCOPE_WINDOW_MS, u: 0 },
+        { t: baseAnchorT, u: 0 },
+        ...recentRoll.map((s) => ({
+          t: Math.max(baseAnchorT + 0.25, s.t),
+          u: Math.min(curMaxUnits, Math.max(0, s.u)),
+        })),
+      ];
+    } else {
+      const curRaw = liveTravelRef
+        ? (liveTravelRef.current[inspectIdx] ?? 0)
+        : fallbackTravelRef.current;
+      const cur = Math.min(curMaxUnits, Math.max(0, curRaw));
+      samplesRef.current =
+        cur > 0
+          ? [
+              { t: now - SCOPE_WINDOW_MS, u: 0 },
+              { t: now - 16, u: 0 },
+              { t: now, u: cur },
+            ]
+          : [
+              { t: now - SCOPE_WINDOW_MS, u: 0 },
+              { t: now, u: 0 },
+            ];
+    }
     setAdcStats(null);
-  }, [inspectIdx]);
+  }, [inspectIdx, liveTravelRef]);
 
   // Track ADC min/max jitter while polling
   useEffect(() => {
@@ -102,18 +221,307 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     );
   }, [adc]);
 
-  // Rolling oscilloscope waveform at ~25 FPS while stream is on and window is visible
+  // High-FPS DPR-scaled Canvas Oscilloscope (0 React state re-renders, pauses when stopped or hidden)
   useEffect(() => {
-    if (!streamEnabled) return;
-    const id = window.setInterval(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let width = 0;
+    let height = 0;
+    const syncSize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nextW = Math.max(1, Math.round(rect.width));
+      const nextH = Math.max(1, Math.round(rect.height));
+      if (canvas.width !== Math.round(nextW * dpr) || canvas.height !== Math.round(nextH * dpr)) {
+        canvas.width = Math.round(nextW * dpr);
+        canvas.height = Math.round(nextH * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      width = nextW;
+      height = nextH;
+    };
+
+    const drawFrame = (now: number, sampleLive: boolean) => {
+      if (width <= 1 || height <= 1) syncSize();
+      const {
+        effectiveActMm: curActMm,
+        topDzMm: curTopDzMm,
+        effectiveBotDzMm: curBotDzMm,
+        maxMm: curMaxMm,
+        maxUnits: curMaxUnits,
+        unitsPerMm: curUnitsPerMm,
+      } = scopeMetaRef.current;
+      const samples = samplesRef.current;
+
+      if (sampleLive) {
+        // Fallback polling only if subscribeTravelSample wasn't supplied
+        if (!subscribeTravelSample) {
+          const idx = inspectIdxRef.current;
+          const raw = liveTravelRef
+            ? (liveTravelRef.current[idx] ?? 0)
+            : fallbackTravelRef.current;
+          const clamped = Math.min(curMaxUnits, Math.max(0, raw));
+          const prevSample = samples.length > 0 ? samples[samples.length - 1] : null;
+          if (!prevSample || prevSample.u !== clamped) {
+            const sampleT = prevSample ? Math.max(prevSample.t + 0.25, now) : now;
+            if (prevSample && sampleT - prevSample.t > 28) {
+              samples.push({ t: sampleT - 12, u: prevSample.u });
+            }
+            samples.push({ t: sampleT, u: clamped });
+          }
+        }
+
+        const cutoff = now - SCOPE_WINDOW_MS - 180;
+        while (samples.length > 2 && samples[1].t < cutoff) {
+          samples.shift();
+        }
+      }
+
+      const padLeft = 28;
+      const padRight = 10;
+      const padTop = 10;
+      const padBottom = 10;
+      const plotW = Math.max(1, width - padLeft - padRight);
+      const plotH = Math.max(1, height - padTop - padBottom);
+      const yForMm = (mm: number) => padTop + (Math.min(curMaxMm, Math.max(0, mm)) / curMaxMm) * plotH;
+      const yForUnits = (u: number) => padTop + (Math.min(curMaxUnits, Math.max(0, u)) / curMaxUnits) * plotH;
+
+      ctx.clearRect(0, 0, width, height);
+
+      // Subtle top & bottom deadzone bands (matching SwitchVisualizer)
+      if (curTopDzMm > 0) {
+        const topH = Math.max(1, yForMm(curTopDzMm) - padTop);
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.10)';
+        ctx.fillRect(padLeft, padTop, plotW, topH);
+      }
+      if (curBotDzMm > 0) {
+        const botY = yForMm(Math.max(0, curMaxMm - curBotDzMm));
+        const botH = Math.max(1, padTop + plotH - botY);
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.10)';
+        ctx.fillRect(padLeft, botY, plotW, botH);
+      }
+
+      // Horizontal mm gridlines + subtle axis labels (including max-travel bottom-out line)
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      const gridTicks: { mm: number; label: string }[] = [];
+      for (let mm = 0; mm <= Math.floor(curMaxMm); mm++) {
+        gridTicks.push({ mm, label: `${mm}` });
+      }
+      if (curMaxMm - Math.floor(curMaxMm) >= 0.25) {
+        gridTicks.push({ mm: curMaxMm, label: curMaxMm.toFixed(1) });
+      }
+      for (const tick of gridTicks) {
+        const y = Math.round(yForMm(tick.mm)) + 0.5;
+        ctx.strokeStyle = '#181d28';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(width - padRight, y);
+        ctx.stroke();
+
+        ctx.fillStyle = '#525b70';
+        ctx.fillText(tick.label, padLeft - 6, y);
+      }
+
+      // Effective actuation threshold dashed line (includes Top Deadzone & Falsetouch Guard)
+      const actY = yForMm(curActMm);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.8)';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, actY);
+      ctx.lineTo(width - padRight, actY);
+      ctx.stroke();
+      ctx.restore();
+
+      if (samples.length < 2) return;
+
+      const latestSample = samples[samples.length - 1];
+      const tEnd = sampleLive ? Math.max(now, latestSample.t) : latestSample.t;
+      const tStart = tEnd - SCOPE_WINDOW_MS;
+      const rawPts: { x: number; y: number }[] = [];
+      for (let i = 0; i < samples.length; i++) {
+        const s = samples[i];
+        const fracX = (s.t - tStart) / SCOPE_WINDOW_MS;
+        const x = padLeft + fracX * plotW;
+        const y = yForUnits(s.u);
+        rawPts.push({ x, y });
+      }
+      // Extend horizontally to live edge only when holding steady (prevents staircase tails while moving)
+      if (sampleLive && tEnd - latestSample.t > 24) {
+        rawPts.push({ x: padLeft + plotW, y: yForUnits(latestSample.u) });
+      }
+
+      // Peak-preserving screen-space thinning: suppresses ±1 LSB sub-pixel shimmer at 250 Hz while keeping every peak & edge
+      const pts: { x: number; y: number }[] = [rawPts[0]];
+      for (let i = 1; i < rawPts.length - 1; i++) {
+        const lastKept = pts[pts.length - 1];
+        const cur = rawPts[i];
+        const next = rawPts[i + 1];
+        const dxScreen = cur.x - lastKept.x;
+        const dyScreen = Math.abs(cur.y - lastKept.y);
+        const isExtremum = (lastKept.y - cur.y) * (next.y - cur.y) >= 0 && dyScreen >= 0.5;
+        if (dxScreen >= 1.5 || dyScreen >= 1.2 || isExtremum) {
+          pts.push(cur);
+        }
+      }
+      pts.push(rawPts[rawPts.length - 1]);
+
+      // Build Fritsch-Carlson monotone cubic Hermite spline ONCE into a Path2D (reused for fill + stroke)
+      const curvePath = new Path2D();
+      const n = pts.length;
+      curvePath.moveTo(pts[0].x, pts[0].y);
+      if (n === 2) {
+        curvePath.lineTo(pts[1].x, pts[1].y);
+      } else {
+        const dx = new Float64Array(n - 1);
+        const slopes = new Float64Array(n - 1);
+        for (let i = 0; i < n - 1; i++) {
+          dx[i] = Math.max(1e-3, pts[i + 1].x - pts[i].x);
+          slopes[i] = (pts[i + 1].y - pts[i].y) / dx[i];
+        }
+        const tangents = new Float64Array(n);
+        tangents[0] = slopes[0];
+        tangents[n - 1] = slopes[n - 2];
+        for (let i = 1; i < n - 1; i++) {
+          const s0 = slopes[i - 1];
+          const s1 = slopes[i];
+          if (s0 * s1 <= 0) {
+            tangents[i] = 0;
+          } else {
+            const w1 = 2 * dx[i] + dx[i - 1];
+            const w2 = dx[i] + 2 * dx[i - 1];
+            tangents[i] = (w1 + w2) / (w1 / s0 + w2 / s1);
+          }
+        }
+        for (let i = 0; i < n - 1; i++) {
+          const h = dx[i];
+          const cp1x = pts[i].x + h / 3;
+          const cp1y = pts[i].y + (tangents[i] * h) / 3;
+          const cp2x = pts[i + 1].x - h / 3;
+          const cp2y = pts[i + 1].y - (tangents[i + 1] * h) / 3;
+          curvePath.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, pts[i + 1].x, pts[i + 1].y);
+        }
+      }
+
+      const lastPt = pts[n - 1];
+
+      // Clip waveform + area fill cleanly to the plot area
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padLeft, padTop - 4, plotW, plotH + 8);
+      ctx.clip();
+
+      // Subtle vertical area fill under waveform
+      const fillPath = new Path2D(curvePath);
+      fillPath.lineTo(lastPt.x, padTop);
+      fillPath.lineTo(pts[0].x, padTop);
+      fillPath.closePath();
+      const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0.02)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0.22)');
+      ctx.fillStyle = grad;
+      ctx.fill(fillPath);
+
+      // Main crisp oscilloscope trace
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke(curvePath);
+      ctx.restore();
+
+      // Leading-edge live dot (amber when actuated, sky when traveling)
+      const latestUnits = latestSample.u;
+      const latestActuated = latestUnits >= mmToUnits(curActMm, curUnitsPerMm);
+      const dotX = Math.max(padLeft, Math.min(padLeft + plotW, lastPt.x));
+      ctx.beginPath();
+      ctx.arc(dotX, lastPt.y, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = latestActuated ? '#fbbf24' : '#7dd3fc';
+      ctx.fill();
+    };
+
+    drawFrameRef.current = drawFrame;
+    syncSize();
+    const ro = new ResizeObserver(() => {
+      syncSize();
+      if (!streamEnabled) drawFrame(performance.now(), false);
+    });
+    ro.observe(canvas);
+
+    if (!streamEnabled) {
+      drawFrame(performance.now(), false);
+      return () => {
+        drawFrameRef.current = null;
+        ro.disconnect();
+      };
+    }
+
+    let rafId: number | null = null;
+    const tick = () => {
+      rafId = null;
       if (document.hidden) return;
-      setWave((prev) => [...prev.slice(1), travelRef.current]);
-    }, 40);
-    return () => window.clearInterval(id);
-  }, [streamEnabled]);
+      drawFrame(performance.now(), true);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const startLoop = () => {
+      if (rafId === null && !document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else {
+        // Rebase cleanly on tab restore so stale pre-hide samples don't draw a diagonal artifact
+        const now = performance.now();
+        const curRaw = liveTravelRef
+          ? (liveTravelRef.current[inspectIdxRef.current] ?? 0)
+          : fallbackTravelRef.current;
+        const cur = Math.min(scopeMetaRef.current.maxUnits, Math.max(0, curRaw));
+        samplesRef.current = [
+          { t: now - SCOPE_WINDOW_MS, u: cur },
+          { t: now, u: cur },
+        ];
+        preRollRef.current.clear();
+        startLoop();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    startLoop();
+
+    return () => {
+      drawFrameRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibility);
+      ro.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [streamEnabled, liveTravelRef, subscribeTravelSample]);
+
+  // Redraw frozen oscilloscope immediately when switching keys or tuning actuation/deadzones while paused
+  useEffect(() => {
+    if (!streamEnabled) {
+      drawFrameRef.current?.(performance.now(), false);
+    }
+  }, [streamEnabled, inspectIdx, effectiveActMm, topDzMm, effectiveBotDzMm, maxMm]);
 
   const keyLabel = (() => {
-    if (!keyDef) return 'Key';
+    const fallbackSlot = snapshot.slots?.find((s) => s.keyIdx === inspectIdx);
+    if (fallbackSlot) return fallbackSlot.label;
+    if (!keyDef) return `k${inspectIdx}`;
     if (keyDef.domCode && osLayoutMap.has(keyDef.domCode)) {
       const ch = osLayoutMap.get(keyDef.domCode);
       if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
@@ -121,27 +529,13 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     return keyDef.label;
   })();
 
-  const actMm = keyCfg ? unitsToMm(keyCfg.actuationUnits) : 1.6;
-  const maxMm = getSwitchMaxTravelMm(keyCfg?.switchTypeId);
-  const maxUnits = mmToUnits(maxMm);
-  const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
-
-  const polyPoints = wave
-    .map((u, i) => {
-      const x = (i / (HISTORY_LEN - 1)) * 320;
-      const y = 8 + (Math.min(maxUnits, Math.max(0, u)) / maxUnits) * 104;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-  const actLineY = 8 + (Math.min(maxMm, actMm) / maxMm) * 104;
-
   return (
     <div className="space-y-4">
       {/* Top Automated Performance Health Auditor */}
       <KeyboardHealthAuditor
         snapshot={snapshot}
         osLayoutMap={osLayoutMap}
-        physicalLayout={physicalLayout}
+        boardLayout={boardLayout}
         busy={busy}
         onReadAdcSnapshot={onReadAdcSnapshot}
         onReadTravelSnapshot={onReadTravelSnapshot}
@@ -209,34 +603,9 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           </div>
         </div>
 
-        {/* SVG Oscilloscope */}
-        <div className="rounded-xl border border-zinc-800 bg-[#07090d] p-3">
-          <svg viewBox="0 0 320 120" className="h-36 w-full">
-            {[0, 1, 2, 3].map((mm) => {
-              const y = 8 + (mm / maxMm) * 104;
-              return (
-                <line key={mm} x1="0" y1={y} x2="320" y2={y} stroke="#181c26" strokeWidth="1" />
-              );
-            })}
-            {/* Actuation threshold */}
-            <line
-              x1="0"
-              y1={actLineY}
-              x2="320"
-              y2={actLineY}
-              stroke="#f59e0b"
-              strokeWidth="1.2"
-              strokeDasharray="4 3"
-            />
-            {/* Waveform */}
-            <polyline
-              fill="none"
-              stroke="#38bdf8"
-              strokeWidth="2"
-              strokeLinejoin="round"
-              points={polyPoints}
-            />
-          </svg>
+        {/* High-FPS DPR Canvas Oscilloscope */}
+        <div className="rounded-xl border border-zinc-800 bg-[#07090d] p-2">
+          <canvas ref={canvasRef} className="block h-36 w-full" />
         </div>
 
         {/* Live Telemetry Metrics */}
@@ -244,9 +613,9 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
             <div className="text-[10px] uppercase tracking-wider text-zinc-500">Travel Depth</div>
             <div className="mt-0.5 flex items-baseline gap-1.5 font-mono text-sm font-bold text-sky-300">
-              <span>{formatUnitsMm(clampedTravel)} mm</span>
+              <span>{formatUnitsMm(clampedTravel, false, unitsPerMm)} mm</span>
               {travel > maxUnits && (
-                <Tooltip content={`Raw firmware telemetry: ${formatUnitsMm(travel)} mm (clamped to ${maxMm.toFixed(2)} mm switch travel)`}>
+                <Tooltip content={`Raw firmware telemetry: ${formatUnitsMm(travel, false, unitsPerMm)} mm (clamped to ${maxMm.toFixed(2)} mm switch travel)`}>
                   <span className="cursor-help text-[10px] font-medium text-zinc-500 underline decoration-zinc-700 decoration-dotted underline-offset-2">
                     max
                   </span>
@@ -269,7 +638,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
             <div className="text-[10px] uppercase tracking-wider text-zinc-500">Actuation</div>
             <div className="mt-0.5 font-mono text-sm font-bold text-zinc-200">
-              {keyCfg ? formatUnitsMm(keyCfg.actuationUnits) : '1.60'} mm
+              {keyCfg ? formatUnitsMm(keyCfg.actuationUnits, false, unitsPerMm) : '1.60'} mm
             </div>
           </div>
         </div>
@@ -323,7 +692,11 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
         open={wizardOpen}
         isSimulator={isSimulator}
         osLayoutMap={osLayoutMap}
-        physicalLayout={physicalLayout}
+        boardLayout={boardLayout}
+        requiresCalibrationWarning={snapshot.info.capabilities?.requiresCalibrationWarning ?? false}
+        slots={snapshot.slots}
+        keys={snapshot.keys}
+        unitsPerMm={unitsPerMm}
         onClose={() => setWizardOpen(false)}
         onTopCal={onTopCal}
         onBottomCal={onBottomCal}

@@ -15,6 +15,8 @@ import {
   KEY_BY_IDX,
   UK_ISO_KEYS,
   getFilteredRemapKeycodes,
+  isMechanicalSwitch,
+  type BoardLayoutDef,
   type RemapGroup,
 } from '../data/ukIsoLayout';
 import type { DeviceSettings, KeyActionMode, KeyHallConfig } from '../protocol/types';
@@ -37,7 +39,11 @@ interface AdvancedKeysPanelProps {
   settings: DeviceSettings;
   travelStepUnits: number;
   travelShiftMultiplier: number;
+  unitsPerMm?: number;
   osLayoutMap: Map<string, string>;
+  boardLayout?: BoardLayoutDef;
+  supportsSnapKey?: boolean;
+  firmwareVersion?: string;
   busy: boolean;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
@@ -80,7 +86,11 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   settings,
   travelStepUnits,
   travelShiftMultiplier,
+  unitsPerMm = 200,
   osLayoutMap,
+  boardLayout,
+  supportsSnapKey = true,
+  firmwareVersion,
   busy,
   onUpdateKeys,
   onWriteActionSlot,
@@ -103,17 +113,20 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   const subTabPill = useSlidingIndicator(subTab);
   const pickerGroupPill = useSlidingIndicator(pickerGroup, [pickerPresence.mounted]);
 
+  const layoutKeys = boardLayout?.keys ?? UK_ISO_KEYS;
+  const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
+
   const selectedList = Array.from(selectedKeys);
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
-  const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
+  const primaryDef = primaryIdx !== undefined ? layoutKeyByIdx.get(primaryIdx) : undefined;
 
   useEffect(() => {
     setDraftMtDelay(null);
   }, [primaryIdx, primaryCfg?.modTapDelay]);
 
   const labelFor = (idx: number) => {
-    const def = KEY_BY_IDX.get(idx);
+    const def = layoutKeyByIdx.get(idx);
     if (!def) return `k${idx}`;
     if (def.domCode && osLayoutMap.has(def.domCode)) {
       const ch = osLayoutMap.get(def.domCode);
@@ -132,7 +145,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   // Existing SOCD pairs
   const socdPairs: [number, number][] = [];
   const seen = new Set<number>();
-  for (const k of UK_ISO_KEYS) {
+  for (const k of layoutKeys) {
     const c = keys[k.keyIdx];
     if (c?.mode === 7 && c.socdPartnerIdx !== 0xff && !seen.has(k.keyIdx)) {
       seen.add(k.keyIdx);
@@ -176,7 +189,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
       for (const idx of selectedList) {
         const existingTap = actionSlots[1]?.[idx] ?? 0;
         if (existingTap === 0) {
-          const baseCode = actionSlots[0]?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
+          const baseCode = actionSlots[0]?.[idx] ?? layoutKeyByIdx.get(idx)?.defaultCode ?? 0;
           if (baseCode !== 0) {
             await onWriteActionSlot([idx], 1, baseCode);
           }
@@ -193,6 +206,12 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   };
 
   const filteredPickerKeys = getFilteredRemapKeycodes(pickerGroup, pickerSearch, osLayoutMap);
+
+  useEffect(() => {
+    if (!supportsSnapKey && subTab === 'socd') {
+      onSubTabChange('dks');
+    }
+  }, [supportsSnapKey, subTab, onSubTabChange]);
 
   const renderSlotButton = (
     slot: 0 | 1 | 2 | 3,
@@ -240,13 +259,17 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
         />
         {(
           [
-            {
-              id: 'socd',
-              label: 'SOCD Snap Key',
-              icon: Link2,
-              badge: `${socdPairs.length}`,
-              tip: 'Pair two opposing keys with last-input priority (zero counter-strafe overlap)',
-            },
+            ...(supportsSnapKey
+              ? [
+                  {
+                    id: 'socd' as const,
+                    label: 'SOCD Snap Key',
+                    icon: Link2,
+                    badge: `${socdPairs.length}`,
+                    tip: 'Pair two opposing keys with last-input priority (zero counter-strafe overlap)',
+                  },
+                ]
+              : []),
             {
               id: 'dks',
               label: 'DKS (Dynamic Keystroke)',
@@ -294,6 +317,16 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
           );
         })}
       </div>
+
+      {!supportsSnapKey && (
+        <div className="animate-panel-in flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2 text-[11px] text-amber-200/90">
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span>
+            <strong>SOCD / Snap Key</strong> is hidden on this keyboard&apos;s current firmware
+            {firmwareVersion ? ` (${firmwareVersion})` : ''} — requires firmware <span className="font-mono">V300+</span> on legacy YC3121 boards.
+          </span>
+        </div>
+      )}
 
       {/* SOCD */}
       {subTab === 'socd' && (
@@ -382,26 +415,34 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
       {/* DKS (Dynamic Keystroke · Mode 2) */}
       {subTab === 'dks' && (
-        <DksEditor
-          selectedList={selectedList}
-          primaryIdx={primaryIdx}
-          primaryCfg={primaryCfg}
-          keys={keys}
-          liveTravel={liveTravel}
-          settings={settings}
-          travelStepUnits={travelStepUnits}
-          travelShiftMultiplier={travelShiftMultiplier}
-          osLayoutMap={osLayoutMap}
-          busy={busy}
-          labelFor={labelFor}
-          getSlotCode={getSlotCode}
-          onOpenPicker={openKeyPicker}
-          onUpdateKeys={onUpdateKeys}
-          onWriteActionSlot={onWriteActionSlot}
-          onHydrateDksKey={onHydrateDksKey}
-          onRestoreDefaultBaseKeys={onRestoreDefaultBaseKeys}
-          onHoverFeature={onHoverFeature}
-        />
+        <div className="space-y-3">
+          {primaryCfg && isMechanicalSwitch(primaryCfg.switchTypeId) && (
+            <div className="animate-panel-in rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              <strong>Mechanical Switch detected:</strong> Dynamic Keystroke (DKS) requires continuous analog travel from a magnetic switch. Switch this key back to a magnetic profile in the <strong>Performance</strong> tab to use DKS.
+            </div>
+          )}
+          <DksEditor
+            selectedList={selectedList}
+            primaryIdx={primaryIdx}
+            primaryCfg={primaryCfg}
+            keys={keys}
+            liveTravel={liveTravel}
+            settings={settings}
+            travelStepUnits={travelStepUnits}
+            travelShiftMultiplier={travelShiftMultiplier}
+            unitsPerMm={unitsPerMm}
+            osLayoutMap={osLayoutMap}
+            busy={busy}
+            labelFor={labelFor}
+            getSlotCode={getSlotCode}
+            onOpenPicker={openKeyPicker}
+            onUpdateKeys={onUpdateKeys}
+            onWriteActionSlot={onWriteActionSlot}
+            onHydrateDksKey={onHydrateDksKey}
+            onRestoreDefaultBaseKeys={onRestoreDefaultBaseKeys}
+            onHoverFeature={onHoverFeature}
+          />
+        </div>
       )}
 
       {/* Mod-Tap (Mode 3) */}

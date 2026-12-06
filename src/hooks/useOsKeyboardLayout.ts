@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { PhysicalLayout } from '../data/ukIsoLayout';
 
 export type LayoutOverride = 'auto' | 'uk' | 'us' | 'de' | 'fr' | 'nordic';
 
@@ -170,8 +169,8 @@ const SHIFTED_TABLES: Record<DetectedLayoutId, Record<string, string>> = {
 };
 
 const DETECTED_LABELS: Record<DetectedLayoutId, string> = {
-  uk: 'OS: UK ISO',
-  us: 'OS: US / Intl',
+  uk: 'OS: UK (QWERTY)',
+  us: 'OS: US (QWERTY)',
   de: 'OS: German (QWERTZ)',
   ch: 'OS: Swiss',
   hu: 'OS: Hungarian',
@@ -197,7 +196,6 @@ export interface OsLayoutState {
   apiSupported: boolean;
   override: LayoutOverride;
   setOverride: (o: LayoutOverride) => void;
-  physicalLayout: PhysicalLayout;
 }
 
 function detectLayoutId(map: Map<string, string>): DetectedLayoutId {
@@ -306,7 +304,6 @@ export function useOsKeyboardLayout(): OsLayoutState {
   return useMemo<OsLayoutState>(() => {
     if (override !== 'auto') {
       const shiftedKey: DetectedLayoutId = override === 'nordic' ? 'sv' : override;
-      const physicalLayout: PhysicalLayout = override === 'us' ? 'ansi' : 'iso';
       return {
         layoutMap: new Map<string, string>(Object.entries(PRESET_MAPS[override])),
         shiftedMap: new Map<string, string>(Object.entries(SHIFTED_TABLES[shiftedKey])),
@@ -314,12 +311,10 @@ export function useOsKeyboardLayout(): OsLayoutState {
         apiSupported,
         override,
         setOverride,
-        physicalLayout,
       };
     }
 
     const detectedId: DetectedLayoutId = osMap.size > 0 ? detectLayoutId(osMap) : 'uk';
-    const physicalLayout: PhysicalLayout = detectedId === 'us' ? 'ansi' : 'iso';
     const mergedShifted = new Map<string, string>(Object.entries(SHIFTED_TABLES[detectedId]));
     for (const [code, ch] of Object.entries(learnedShifted)) {
       mergedShifted.set(code, ch);
@@ -328,11 +323,10 @@ export function useOsKeyboardLayout(): OsLayoutState {
     return {
       layoutMap: osMap,
       shiftedMap: mergedShifted,
-      detectedName: osMap.size > 0 ? guessLayoutLabel(osMap, detectedId) : 'UK ISO (Default)',
+      detectedName: osMap.size > 0 ? guessLayoutLabel(osMap, detectedId) : 'UK (Default)',
       apiSupported,
       override,
       setOverride,
-      physicalLayout,
     };
   }, [override, osMap, learnedShifted, apiSupported]);
 }

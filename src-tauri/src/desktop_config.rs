@@ -76,6 +76,8 @@ pub struct DesktopRuntimeConfig {
     pub knob_reset_window_ms: u32,
     #[serde(default = "default_knob_label")]
     pub knob_actions_label: String,
+    #[serde(default = "default_true")]
+    pub has_knob: bool,
     #[serde(default)]
     pub gamepad_enabled: bool,
     #[serde(default = "default_gamepad_scope")]
@@ -115,6 +117,7 @@ impl Default for DesktopRuntimeConfig {
             knob_vks: default_knob_vks(),
             knob_reset_window_ms: default_knob_window(),
             knob_actions_label: default_knob_label(),
+            has_knob: true,
             gamepad_enabled: false,
             gamepad_scope: default_gamepad_scope(),
             gamepad_per_profile_enabled: [false; 4],

@@ -67,6 +67,7 @@ const DT_END_ELLIPSIS: u32 = 0x8000;
 // Layout in logical pixels @ 96 DPI (scaled per-monitor at paint time)
 const W: f32 = 304.0;
 const H_BASE: f32 = 352.0;
+const KNOB_ROW_H: f32 = 48.0;
 const UPDATE_EXTRA_H: f32 = 58.0;
 const BTN_Y_BASE: f32 = 302.0;
 const QUIT_W: f32 = 104.0;
@@ -300,6 +301,7 @@ static DWM_ROUNDED: AtomicBool = AtomicBool::new(false);
 static GDIP_TOKEN: AtomicUsize = AtomicUsize::new(0);
 static ICON_HANDLE: AtomicUsize = AtomicUsize::new(0);
 static ICON_PX: AtomicI32 = AtomicI32::new(0);
+static LAST_SHOWN_KNOB_CARD: AtomicBool = AtomicBool::new(true);
 static LAST_SHOWN_UPDATE_CARD: AtomicBool = AtomicBool::new(false);
 
 fn wide(s: &str) -> Vec<u16> {
@@ -351,12 +353,22 @@ fn has_update_card() -> bool {
         .unwrap_or(false)
 }
 
-fn popup_h(show_update: bool) -> f32 {
-    if show_update {
-        H_BASE + UPDATE_EXTRA_H
-    } else {
-        H_BASE
+fn has_knob_card() -> bool {
+    crate::GLOBAL_STATE
+        .get()
+        .and_then(|st| st.config.lock().ok().map(|g| g.has_knob))
+        .unwrap_or(true)
+}
+
+fn popup_h(show_knob: bool, show_update: bool) -> f32 {
+    let mut h = H_BASE;
+    if !show_knob {
+        h -= KNOB_ROW_H;
     }
+    if show_update {
+        h += UPDATE_EXTRA_H;
+    }
+    h
 }
 
 fn seg_rect(i: usize) -> R {
@@ -368,32 +380,39 @@ fn row_rect(i: usize) -> R {
     R::new(8.0, 142.0 + i as f32 * 48.0, W - 16.0, 46.0)
 }
 
-fn update_card_rect() -> R {
-    R::new(14.0, 294.0, W - 28.0, 48.0)
+fn update_card_rect(show_knob: bool) -> R {
+    let y = if show_knob { 294.0 } else { 294.0 - KNOB_ROW_H };
+    R::new(14.0, y, W - 28.0, 48.0)
 }
 
-fn footer_divider_y(show_update: bool) -> f32 {
-    if show_update {
-        292.0 + UPDATE_EXTRA_H
-    } else {
-        292.0
+fn footer_divider_y(show_knob: bool, show_update: bool) -> f32 {
+    let mut y = 292.0;
+    if !show_knob {
+        y -= KNOB_ROW_H;
     }
-}
-
-fn btn_y(show_update: bool) -> f32 {
     if show_update {
-        BTN_Y_BASE + UPDATE_EXTRA_H
-    } else {
-        BTN_Y_BASE
+        y += UPDATE_EXTRA_H;
     }
+    y
 }
 
-fn open_rect(show_update: bool) -> R {
-    R::new(14.0, btn_y(show_update), W - 28.0 - QUIT_W - 8.0, 36.0)
+fn btn_y(show_knob: bool, show_update: bool) -> f32 {
+    let mut y = BTN_Y_BASE;
+    if !show_knob {
+        y -= KNOB_ROW_H;
+    }
+    if show_update {
+        y += UPDATE_EXTRA_H;
+    }
+    y
 }
 
-fn quit_rect(show_update: bool) -> R {
-    R::new(W - 14.0 - QUIT_W, btn_y(show_update), QUIT_W, 36.0)
+fn open_rect(show_knob: bool, show_update: bool) -> R {
+    R::new(14.0, btn_y(show_knob, show_update), W - 28.0 - QUIT_W - 8.0, 36.0)
+}
+
+fn quit_rect(show_knob: bool, show_update: bool) -> R {
+    R::new(W - 14.0 - QUIT_W, btn_y(show_knob, show_update), QUIT_W, 36.0)
 }
 
 fn badge_rect() -> R {
@@ -401,25 +420,30 @@ fn badge_rect() -> R {
 }
 
 fn hit_test(lx: f32, ly: f32) -> i32 {
+    let show_knob = LAST_SHOWN_KNOB_CARD.load(Ordering::Relaxed);
     let show_update = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
     for i in 0..4 {
         if seg_rect(i).contains(lx, ly) {
             return (ID_PROFILE_0 + i) as i32;
         }
     }
-    let rows = [ID_TOGGLE_KNOB, ID_TOGGLE_GAMEPAD, ID_TOGGLE_AUTOSTART];
+    let rows: &[usize] = if show_knob {
+        &[ID_TOGGLE_KNOB, ID_TOGGLE_GAMEPAD, ID_TOGGLE_AUTOSTART]
+    } else {
+        &[ID_TOGGLE_GAMEPAD, ID_TOGGLE_AUTOSTART]
+    };
     for (i, id) in rows.iter().enumerate() {
         if row_rect(i).contains(lx, ly) {
             return *id as i32;
         }
     }
-    if show_update && update_card_rect().contains(lx, ly) {
+    if show_update && update_card_rect(show_knob).contains(lx, ly) {
         return ID_INSTALL_UPDATE as i32;
     }
-    if open_rect(show_update).contains(lx, ly) {
+    if open_rect(show_knob, show_update).contains(lx, ly) {
         return ID_OPEN_WEB as i32;
     }
-    if quit_rect(show_update).contains(lx, ly) {
+    if quit_rect(show_knob, show_update).contains(lx, ly) {
         return ID_QUIT as i32;
     }
     -1
@@ -644,6 +668,7 @@ unsafe fn paint(hwnd: *mut c_void) {
     // Snapshot live state
     let mut profile = 0u8;
     let mut knob_on = false;
+    let mut show_knob = true;
     let mut gp_on = false;
     let mut driver_ok = true;
     let mut preset = String::from("Analog Movement");
@@ -651,6 +676,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         if let Ok(g) = st.config.lock() {
             profile = g.profile & 3;
             preset = g.preset_name.clone();
+            show_knob = g.has_knob;
         }
         knob_on = st.knob.is_enabled();
         gp_on = st.gamepad.is_enabled();
@@ -661,10 +687,11 @@ unsafe fn paint(hwnd: *mut c_void) {
     let hover = HOVER.load(Ordering::Relaxed);
     let upd_snap = current_update_snapshot();
     let show_update = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-    let h_log = popup_h(show_update);
+    let h_log = popup_h(show_knob, show_update);
 
-    let rows = [
-        RowSpec {
+    let mut rows = Vec::with_capacity(3);
+    if show_knob {
+        rows.push(RowSpec {
             id: ID_TOGGLE_KNOB,
             glyph: GLYPH_KNOB,
             title: "Knob 2:1 Filter",
@@ -673,32 +700,32 @@ unsafe fn paint(hwnd: *mut c_void) {
             on: knob_on,
             accent: 0xFF2D_D4BF,
             accent_txt: cref(94, 234, 212),
+        });
+    }
+    rows.push(RowSpec {
+        id: ID_TOGGLE_GAMEPAD,
+        glyph: GLYPH_GAMEPAD,
+        title: "Gamepad Mode",
+        sub: if driver_ok {
+            format!("{preset} · Xbox 360")
+        } else {
+            "ViGEmBus driver not installed".to_string()
         },
-        RowSpec {
-            id: ID_TOGGLE_GAMEPAD,
-            glyph: GLYPH_GAMEPAD,
-            title: "Gamepad Mode",
-            sub: if driver_ok {
-                format!("{preset} · Xbox 360")
-            } else {
-                "ViGEmBus driver not installed".to_string()
-            },
-            sub_warn: !driver_ok,
-            on: gp_on,
-            accent: 0xFF34_D399,
-            accent_txt: cref(110, 231, 183),
-        },
-        RowSpec {
-            id: ID_TOGGLE_AUTOSTART,
-            glyph: GLYPH_AUTOSTART,
-            title: "Start with Windows",
-            sub: "Launch quietly on sign-in".to_string(),
-            sub_warn: false,
-            on: auto_on,
-            accent: 0xFFF5_9E0B,
-            accent_txt: cref(252, 211, 77),
-        },
-    ];
+        sub_warn: !driver_ok,
+        on: gp_on,
+        accent: 0xFF34_D399,
+        accent_txt: cref(110, 231, 183),
+    });
+    rows.push(RowSpec {
+        id: ID_TOGGLE_AUTOSTART,
+        glyph: GLYPH_AUTOSTART,
+        title: "Start with Windows",
+        sub: "Launch quietly on sign-in".to_string(),
+        sub_warn: false,
+        on: auto_on,
+        accent: 0xFFF5_9E0B,
+        accent_txt: cref(252, 211, 77),
+    });
 
     // Background
     let bg = CreateSolidBrush(cref(13, 16, 23));
@@ -737,7 +764,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         // Dividers
         p.fill_rect(R::new(14.0, 64.0, W - 28.0, 1.0), 0xFF1C_2028);
         p.fill_rect(
-            R::new(14.0, footer_divider_y(show_update), W - 28.0, 1.0),
+            R::new(14.0, footer_divider_y(show_knob, show_update), W - 28.0, 1.0),
             0xFF1C_2028,
         );
 
@@ -785,7 +812,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         // Update Available / Progress Card (shown only when a newer Helper release exists)
         if show_update {
             if let Some(ref u) = upd_snap {
-                let ur = update_card_rect();
+                let ur = update_card_rect(show_knob);
                 let is_err = u.phase == UpdatePhase::Error;
                 let is_busy = u.is_busy();
                 let uh = hover == ID_INSTALL_UPDATE as i32 && !is_busy;
@@ -832,13 +859,13 @@ unsafe fn paint(hwnd: *mut c_void) {
         }
 
         // Footer buttons
-        let o = open_rect(show_update);
+        let o = open_rect(show_knob, show_update);
         p.fill_round(
             o,
             10.0,
             if hover == ID_OPEN_WEB as i32 { 0xFFFB_BF24 } else { 0xFFF5_9E0B },
         );
-        let q = quit_rect(show_update);
+        let q = quit_rect(show_knob, show_update);
         let qh = hover == ID_QUIT as i32;
         p.fill_round(q, 10.0, if qh { 0x1FEF_4444 } else { 0xFF0F_1218 });
         p.stroke_round(q, 10.0, if qh { 0x80EF_4444 } else { 0xFF2A_2D35 }, 1.0);
@@ -873,7 +900,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         mem,
         f_status,
         if kb { cref(52, 211, 153) } else { cref(113, 113, 122) },
-        if kb { "MOD007S V3 HE · Ready" } else { "Waiting for keyboard" },
+        if kb { "Keyboard · Ready" } else { "Waiting for keyboard" },
         R::new(76.0, 33.0, W - 76.0 - 62.0, 17.0),
         s,
         DT_LEFT,
@@ -927,7 +954,7 @@ unsafe fn paint(hwnd: *mut c_void) {
 
     if show_update {
         if let Some(ref u) = upd_snap {
-            let ur = update_card_rect();
+            let ur = update_card_rect(show_knob);
             let tile = R::new(ur.x + 10.0, ur.y + 9.0, 28.0, 28.0);
             let is_err = u.phase == UpdatePhase::Error;
             let ver = u.latest_version.as_deref().unwrap_or("new");
@@ -1001,7 +1028,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         }
     }
 
-    draw_button_content(mem, f_icon_sm, f_btn, GLYPH_GLOBE, "Open Gauss", cref(11, 14, 20), open_rect(show_update), s);
+    draw_button_content(mem, f_icon_sm, f_btn, GLYPH_GLOBE, "Open Gauss", cref(11, 14, 20), open_rect(show_knob, show_update), s);
     draw_button_content(
         mem,
         f_icon_sm,
@@ -1009,7 +1036,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         GLYPH_POWER,
         "Quit",
         if hover == ID_QUIT as i32 { cref(252, 165, 165) } else { cref(161, 161, 170) },
-        quit_rect(show_update),
+        quit_rect(show_knob, show_update),
         s,
     );
 
@@ -1281,13 +1308,15 @@ pub fn refresh() {
     }
     let hwnd = POPUP_HWND.load(Ordering::Relaxed) as *mut c_void;
     if !hwnd.is_null() && is_visible() {
+        let want_knob = has_knob_card();
         let want_update = has_update_card();
+        let prev_knob = LAST_SHOWN_KNOB_CARD.swap(want_knob, Ordering::SeqCst);
         let prev_update = LAST_SHOWN_UPDATE_CARD.swap(want_update, Ordering::SeqCst);
         unsafe {
-            if prev_update != want_update {
+            if prev_knob != want_knob || prev_update != want_update {
                 let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
                 let w = (W * s).round() as i32;
-                let h = (popup_h(want_update) * s).round() as i32;
+                let h = (popup_h(want_knob, want_update) * s).round() as i32;
                 let mut wr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
                 GetWindowRect(hwnd, &mut wr);
                 let new_y = (wr.bottom - h).max(8);
@@ -1321,7 +1350,9 @@ fn show_at_cursor() {
     if let Some(st) = crate::GLOBAL_STATE.get() {
         st.check_update_async(false);
     }
+    let show_knob = has_knob_card();
     let show_update = has_update_card();
+    LAST_SHOWN_KNOB_CARD.store(show_knob, Ordering::SeqCst);
     LAST_SHOWN_UPDATE_CARD.store(show_update, Ordering::SeqCst);
 
     unsafe {
@@ -1340,7 +1371,7 @@ fn show_at_cursor() {
         let s = dpi as f32 / 96.0;
 
         let w = (W * s).round() as i32;
-        let h = (popup_h(show_update) * s).round() as i32;
+        let h = (popup_h(show_knob, show_update) * s).round() as i32;
         let pad = (8.0 * s).round() as i32;
         let gap = (12.0 * s).round() as i32;
 

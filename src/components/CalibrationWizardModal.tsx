@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
-import { getBoardKeys, type PhysicalLayout } from '../data/ukIsoLayout';
+import { AlertTriangle, Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
+import { UK_ISO_KEYS, isMechanicalSwitch, type BoardLayoutDef } from '../data/ukIsoLayout';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
+import type { KeyHallConfig } from '../protocol/types';
 import { Tooltip } from './Tooltip';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
@@ -9,7 +11,11 @@ interface CalibrationWizardModalProps {
   open: boolean;
   isSimulator: boolean;
   osLayoutMap: Map<string, string>;
-  physicalLayout: PhysicalLayout;
+  boardLayout?: BoardLayoutDef;
+  requiresCalibrationWarning?: boolean;
+  slots?: RongyuanMatrixSlot[];
+  keys?: Record<number, KeyHallConfig>;
+  unitsPerMm?: number;
   onClose: () => void;
   onTopCal: (active: boolean) => Promise<void>;
   onBottomCal: (active: boolean) => Promise<void>;
@@ -47,16 +53,26 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   open,
   isSimulator,
   osLayoutMap,
-  physicalLayout,
+  boardLayout,
+  requiresCalibrationWarning = false,
+  slots,
+  keys,
+  unitsPerMm = 200,
   onClose,
   onTopCal,
   onBottomCal,
   onReadAdcSnapshot,
 }) => {
-  const boardKeys = getBoardKeys(physicalLayout);
+  const boardKeys = boardLayout?.keys ?? UK_ISO_KEYS;
   const boardKeysRef = useRef(boardKeys);
   boardKeysRef.current = boardKeys;
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
+  const isMatrixFallback = Boolean(slots && slots.length > 0);
   const [step, setStep] = useState<WizardStep>('intro');
+  const [warningConfirmed, setWarningConfirmed] = useState(false);
   const [topProgress, setTopProgress] = useState(0);
   const [topAdc, setTopAdc] = useState<Record<number, number>>({});
   const [liveAdc, setLiveAdc] = useState<Record<number, number>>({});
@@ -74,6 +90,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   useEffect(() => {
     if (open) {
       setStep('intro');
+      setWarningConfirmed(false);
       setTopProgress(0);
       setTopAdc({});
       setLiveAdc({});
@@ -86,6 +103,38 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
 
   const recordAdcSample = useCallback((sample: Record<number, number>) => {
     setLiveAdc(sample);
+    const activeSlots = slotsRef.current;
+    if (activeSlots && activeSlots.length > 0) {
+      // Rongyuan subOp=254 returns live calibration travel units (0..maxTravelUnits)
+      const thresholdUnits = Math.max(10, Math.round(2.0 * unitsPerMm));
+      let bestDelta = 0;
+      let bestIdx: number | null = null;
+      const newlyCal: number[] = [];
+      for (const s of activeSlots) {
+        if (isMechanicalSwitch(keysRef.current?.[s.keyIdx]?.switchTypeId)) continue;
+        const cur = sample[s.keyIdx] ?? 0;
+        if (cur > bestDelta) {
+          bestDelta = cur;
+          bestIdx = s.keyIdx;
+        }
+        if (cur >= thresholdUnits) {
+          newlyCal.push(s.keyIdx);
+        }
+      }
+      if (bestIdx !== null && bestDelta > 0) {
+        setLastActiveKey({ idx: bestIdx, delta: bestDelta });
+      }
+      if (newlyCal.length > 0) {
+        setCalibratedKeys((prevSet) => {
+          if (newlyCal.every((i) => prevSet.has(i))) return prevSet;
+          const updated = new Set(prevSet);
+          for (const i of newlyCal) updated.add(i);
+          return updated;
+        });
+      }
+      return;
+    }
+
     const baseline = topAdcRef.current;
     setMinAdc((prev) => {
       const next = { ...prev };
@@ -122,7 +171,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
       }
       return next;
     });
-  }, []);
+  }, [unitsPerMm]);
 
   // Sequential non-overlapping ADC polling loop during Step 2 (~30-40 FPS, zero USB queue pile-up)
   useEffect(() => {
@@ -173,10 +222,11 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
     setStep('top');
     setTopProgress(15);
     try {
-      // Step 1: Capture resting top baseline via CMD 0x1C
+      // Step 1: Capture resting top baseline via CMD 0x1C (28)
+      // Rongyuan protocol spec requires 2000ms dwell for top calibration
       await onTopCal(true);
       setTopProgress(45);
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, requiresCalibrationWarning ? 2000 : 300));
       setTopProgress(75);
       await onTopCal(false);
       await new Promise((r) => setTimeout(r, 120));
@@ -243,9 +293,15 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
     return k.label;
   };
 
-  const totalKeys = boardKeys.length;
+  const mechanicalCount = isMatrixFallback
+    ? slots!.filter((s) => isMechanicalSwitch(keys?.[s.keyIdx]?.switchTypeId)).length
+    : boardKeys.filter((k) => isMechanicalSwitch(keys?.[k.keyIdx]?.switchTypeId)).length;
+  const totalKeys = Math.max(
+    0,
+    (isMatrixFallback ? slots!.length : boardKeys.length) - mechanicalCount
+  );
   const doneCount = calibratedKeys.size;
-  const pct = Math.round((doneCount / totalKeys) * 100);
+  const pct = totalKeys > 0 ? Math.round((doneCount / totalKeys) * 100) : 0;
   const boardW = 16.1 * UNIT_PX;
   const boardH = 6.25 * UNIT_PX;
 
@@ -335,9 +391,30 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-zinc-400">
                 When you start, the wizard will automatically sample every switch&apos;s resting top reading first,
                 then display the full keyboard so you can firmly bottom-out each key until it turns green. You can
-                calibrate all 83 keys or just newly swapped switches.
+                calibrate all {totalKeys} keys or just newly swapped switches.
               </p>
             </div>
+            {requiresCalibrationWarning && (
+              <div className="mx-auto max-w-lg rounded-xl border border-amber-500/45 bg-amber-500/10 p-3.5 text-left text-xs text-amber-200">
+                <div className="mb-2 flex items-center gap-2 font-semibold text-amber-300">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  Rongyuan Hall-Effect Calibration Warning (CMD 28 / 30)
+                </div>
+                <p className="mb-2.5 text-[11px] leading-relaxed text-amber-200/85">
+                  Calibrating overwrites onboard Hall sensor endpoints in keyboard flash. Keep your hands completely off
+                  all switches during Step 1 (2.0 s top capture) and press keys cleanly to bottom-out during Step 2.
+                </p>
+                <label className="flex cursor-pointer items-start gap-2 text-[11px] font-medium text-amber-100">
+                  <input
+                    type="checkbox"
+                    checked={warningConfirmed}
+                    onChange={(e) => setWarningConfirmed(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-amber-400"
+                  />
+                  <span>I understand this overwrites onboard Hall endpoints and my hands are off the keyboard.</span>
+                </label>
+              </div>
+            )}
             <div className="flex justify-center gap-3 pt-2">
               <button
                 type="button"
@@ -348,8 +425,9 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               </button>
               <button
                 type="button"
+                disabled={requiresCalibrationWarning && !warningConfirmed}
                 onClick={handleStartWizard}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Sparkles className="h-3.5 w-3.5" /> Start Calibration
               </button>
@@ -410,7 +488,35 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               />
             </div>
 
-            {/* Full Visual 83-Key Calibration Keyboard */}
+            {/* Full Visual Calibration View (Physical 83-key or Matrix Fallback Grid) */}
+            {isMatrixFallback ? (
+              <div className="max-h-72 overflow-y-auto rounded-xl border border-zinc-800/90 bg-[#07090e] p-3">
+                <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-9 md:grid-cols-12">
+                  {slots!.map((s) => {
+                    const isCalibrated = calibratedKeys.has(s.keyIdx);
+                    const cur = liveAdc[s.keyIdx] ?? 0;
+                    const isPressing = cur > 0 && !isCalibrated;
+                    return (
+                      <button
+                        key={s.keyIdx}
+                        type="button"
+                        onClick={() => handleSimClickKey(s.keyIdx)}
+                        className={`flex h-10 flex-col justify-between rounded-md border px-1.5 py-1 text-left transition ${
+                          isCalibrated
+                            ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100'
+                            : isPressing
+                              ? 'border-sky-400 bg-sky-500/25 text-sky-100'
+                              : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-600'
+                        }`}
+                      >
+                        <span className="truncate text-[9.5px] font-bold leading-tight">{s.label}</span>
+                        <span className="font-mono text-[8px] opacity-70">k{s.keyIdx}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
             <div className="overflow-x-auto rounded-xl border border-zinc-800/90 bg-[#07090e] p-3">
               <div className="relative mx-auto" style={{ width: boardW, height: boardH }}>
                 {boardKeys.map((k) => {
@@ -511,6 +617,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                 })}
               </div>
             </div>
+            )}
 
             {/* Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -522,10 +629,13 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const all = new Set(boardKeys.map((k) => k.keyIdx));
+                      const allIds = isMatrixFallback
+                        ? slots!.map((s) => s.keyIdx)
+                        : boardKeys.map((k) => k.keyIdx);
+                      const all = new Set(allIds);
                       const nextMin: Record<number, number> = {};
-                      for (const k of boardKeys) {
-                        nextMin[k.keyIdx] = (topAdc[k.keyIdx] ?? 2750) - 650;
+                      for (const id of allIds) {
+                        nextMin[id] = (topAdc[id] ?? 2750) - 650;
                       }
                       setMinAdc(nextMin);
                       setCalibratedKeys(all);
