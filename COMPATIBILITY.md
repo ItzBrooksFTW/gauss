@@ -14,10 +14,7 @@ Tracks real-hardware test status for every keyboard in Gauss (**118** total boar
 | ⬜ **Untested** | Protocol/layout metadata is staged from the Rongyuan catalog, but has **not** been tested on physical hardware yet. |
 | ❌ **Incompatible** | Known not to work or uses an unsupported transport/protocol. |
 
-### How to Update
-1. Find the keyboard by `dev_id` (shown in Gauss on the Connect screen, **About**, or `GET_USB_VERSION`).
-2. Update its **Status** cell (`⬜ Untested` → `✅ Proven`, `🟡 Partial`, or `❌ Incompatible`) and add firmware/notes in **Notes**.
-3. If a board moves to **Proven**, move its row into the **Proven & Tested** table below and update the summary counts.
+Tested a board? Open an issue on GitHub with your `dev_id` (shown on the Connect screen or **About**), firmware version, and which features worked or failed.
 
 **Summary:** `1` Proven · `0` Partial · `117` Untested · `0` Incompatible (`118` Total)
 
