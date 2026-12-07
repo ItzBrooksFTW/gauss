@@ -353,6 +353,39 @@ pub fn profile_indicator_path() -> PathBuf {
     base.join("Gauss").join("profile-indicator.json")
 }
 
+pub fn lighting_gallery_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("lighting-gallery.json")
+}
+
+pub fn load_lighting_gallery() -> Result<Option<String>, String> {
+    let path = lighting_gallery_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read lighting gallery: {e}")),
+    }
+}
+
+pub fn save_lighting_gallery(json: &str) -> Result<(), String> {
+    let path = lighting_gallery_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create lighting gallery directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary lighting gallery: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save lighting gallery: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
 pub fn load_profile_indicator() -> Result<Option<String>, String> {
     let path = profile_indicator_path();
     match std::fs::read_to_string(&path) {

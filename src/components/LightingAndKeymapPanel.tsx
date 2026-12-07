@@ -7,24 +7,25 @@ import {
   HelpCircle,
   Keyboard,
   Layers,
+  LayoutGrid,
   Lightbulb,
   Lock,
   Paintbrush,
   Redo2,
   RotateCcw,
+  Save,
+  SlidersHorizontal,
   Sparkles,
   Undo2,
 } from 'lucide-react';
 import {
   DEFAULT_MAC_FN_LAYER,
   DEFAULT_WIN_FN_LAYER,
-  FPS_CLUSTER_INDICES,
   KEY_BY_IDX,
   KNOB_BY_IDX,
   RGB_COLOR_PRESETS,
   RGB_EFFECTS,
   UK_ISO_KEYS,
-  WASD_INDICES,
   formatAkkoKeycode,
   getFilteredRemapKeycodes,
   type BoardLayoutDef,
@@ -38,10 +39,12 @@ import {
   type ProfileIndicatorConfig,
   type ProfileIndicatorTargetMode,
 } from '../protocol/profileIndicator';
+import type { LightingGalleryStore, SavedLightingLayout } from '../protocol/lightingGallery';
 import type { LocalProfileLibrary } from '../protocol/profileLibrary';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
+import { LightingGalleryPanel, type SaveLightingLayoutMeta } from './LightingGalleryPanel';
 import { SlidingPill } from './SlidingPill';
 import { StudioColorPicker } from './StudioColorPicker';
 import { StudioSelect } from './StudioSelect';
@@ -49,7 +52,11 @@ import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
+export type LightingSubTab = 'edit' | 'gallery';
+
 interface LightingPanelProps {
+  subTab: LightingSubTab;
+  onSubTabChange: (tab: LightingSubTab) => void;
   rgb: RgbSettings;
   ledPowerOff: boolean;
   perKeyRgb: Record<number, RgbColor>;
@@ -89,6 +96,16 @@ interface LightingPanelProps {
   supportsSideLed?: boolean;
   sideRgb?: RgbSettings;
   onUpdateSideRgb?: (next: RgbSettings) => Promise<void>;
+  lightingGallery: LightingGalleryStore;
+  onSaveCurrentLightingLayout: (meta: SaveLightingLayoutMeta, overwriteId?: string) => void;
+  onUpdateLightingLayoutMeta: (id: string, meta: SaveLightingLayoutMeta) => void;
+  onOverwriteLightingLayoutColors: (id: string) => void;
+  onDuplicateLightingLayout: (id: string) => void;
+  onDeleteLightingLayout: (id: string) => void;
+  onImportLightingLayout: (layout: SavedLightingLayout, applyImmediately: boolean) => Promise<void>;
+  onExportLightingLayout: (layout: SavedLightingLayout) => Promise<void>;
+  onApplyLightingLayout: (layout: SavedLightingLayout) => Promise<void>;
+  onNotify: (msg: string) => void;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -113,6 +130,8 @@ const BRUSH_SWATCHES: { name: string; color: RgbColor }[] = [
 ];
 
 export const LightingPanel: React.FC<LightingPanelProps> = ({
+  subTab: lightingSubTab,
+  onSubTabChange: setLightingSubTab,
   rgb,
   ledPowerOff,
   perKeyRgb,
@@ -145,11 +164,21 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   supportsSideLed = false,
   sideRgb,
   onUpdateSideRgb,
+  lightingGallery,
+  onSaveCurrentLightingLayout,
+  onUpdateLightingLayoutMeta,
+  onOverwriteLightingLayoutColors,
+  onDuplicateLightingLayout,
+  onDeleteLightingLayout,
+  onImportLightingLayout,
+  onExportLightingLayout,
+  onApplyLightingLayout,
+  onNotify,
 }) => {
   const layoutKeys = boardLayout?.keys ?? UK_ISO_KEYS;
   const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
-  const layoutWasd = boardLayout?.wasdIndices ?? WASD_INDICES;
-  const layoutFps = boardLayout?.fpsIndices ?? FPS_CLUSTER_INDICES;
+  const [autoOpenSaveModal, setAutoOpenSaveModal] = useState(false);
+  const lightingSubTabPill = useSlidingIndicator(lightingSubTab, [lightingGallery.items.length]);
   // Stock V509 speed byte is a delay divisor: 0 = fastest (delay 1), 4 = slowest (delay 5).
   // Map to intuitive UI scale where 0/4 = slowest and 4/4 = fastest.
   const uiSpeedFromHw = (hw: number) => Math.max(0, Math.min(4, 4 - Math.round(hw)));
@@ -158,13 +187,26 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const [draftSideBr, setDraftSideBr] = useState(sideRgb?.brightness ?? 3);
   const [draftSideSpd, setDraftSideSpd] = useState(() => uiSpeedFromHw(sideRgb?.speed ?? 2));
   const lastBrightnessRef = useRef(rgb.brightness > 0 ? rgb.brightness : 3);
-  const dirPill = useSlidingIndicator(ledPowerOff ? null : (rgb.direction ?? 0), [rgb.mode, ledPowerOff]);
-  const sideColorPill = useSlidingIndicator(
-    sideRgb && sideRgb.mode !== 0 ? (sideRgb.colorPreset === 7 ? 'rainbow' : 'custom') : null,
-    [sideRgb?.mode, sideRgb?.colorPreset]
+  const dirPill = useSlidingIndicator(
+    lightingSubTab === 'edit' && !ledPowerOff ? (rgb.direction ?? 0) : null,
+    [rgb.mode, ledPowerOff, lightingSubTab]
   );
-  const targetModePill = useSlidingIndicator(profileIndicator.targetMode, [profileIndicator.enabled]);
-  const colorSourcePill = useSlidingIndicator(profileIndicator.colorSource, [profileIndicator.enabled]);
+  const sideColorPill = useSlidingIndicator(
+    lightingSubTab === 'edit' && sideRgb && sideRgb.mode !== 0
+      ? sideRgb.colorPreset === 7
+        ? 'rainbow'
+        : 'custom'
+      : null,
+    [sideRgb?.mode, sideRgb?.colorPreset, lightingSubTab]
+  );
+  const targetModePill = useSlidingIndicator(profileIndicator.targetMode, [
+    profileIndicator.enabled,
+    lightingSubTab,
+  ]);
+  const colorSourcePill = useSlidingIndicator(profileIndicator.colorSource, [
+    profileIndicator.enabled,
+    lightingSubTab,
+  ]);
 
   useEffect(() => {
     if (sideRgb) {
@@ -207,23 +249,13 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
     await onApplyPerKeyColors(next, true);
   };
 
-  const applyFpsZones = async () => {
-    const next: Record<number, RgbColor> = {};
-    for (const k of layoutKeys) {
-      if (layoutWasd.includes(k.keyIdx)) {
-        next[k.keyIdx] = { r: 245, g: 158, b: 11 }; // Amber WASD
-      } else if (layoutFps.includes(k.keyIdx)) {
-        next[k.keyIdx] = { r: 56, g: 189, b: 248 }; // Cyan FPS keys
-      } else if (k.keyIdx === 0) {
-        next[k.keyIdx] = { r: 239, g: 68, b: 68 }; // Red Esc
-      } else if (k.category === 'nav') {
-        next[k.keyIdx] = { r: 168, g: 85, b: 247 }; // Violet Arrows/Nav
-      } else {
-        next[k.keyIdx] = { r: 18, g: 22, b: 30 }; // Subtle neutral
-      }
-    }
-    await onApplyPerKeyColors(next, true);
-  };
+  const basePerKeyRgb = useMemo(
+    () =>
+      profileIndicator.enabled
+        ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys)
+        : perKeyRgb,
+    [profileIndicator, perKeyRgb, layoutKeys]
+  );
 
   const isIndicatorStaticBackdrop =
     profileIndicator.enabled &&
@@ -262,6 +294,86 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Lighting Sub-Tab Switcher (Edit / Gallery) */}
+      <div ref={lightingSubTabPill.containerRef} className="relative flex flex-wrap gap-2">
+        <SlidingPill
+          above
+          rect={lightingSubTabPill.rect}
+          className="rounded-xl border border-amber-400/70 bg-amber-500/15"
+        />
+        {(
+          [
+            {
+              id: 'edit' as const,
+              label: 'Edit Lighting',
+              icon: SlidersHorizontal,
+              badge: undefined,
+              tip: 'Configure lighting modes, brightness, speed, per-key painter, and indicator LED',
+            },
+            {
+              id: 'gallery' as const,
+              label: 'Gallery',
+              icon: LayoutGrid,
+              badge: lightingGallery.items.length > 0 ? `${lightingGallery.items.length}` : undefined,
+              tip: 'Browse, save, apply, and share per-key custom RGB lighting layouts',
+            },
+          ] as const
+        ).map((t) => {
+          const Icon = t.icon;
+          const active = lightingSubTab === t.id;
+          return (
+            <Tooltip key={t.id} content={t.tip}>
+              <button
+                type="button"
+                data-sliding-active={active ? 'true' : undefined}
+                onClick={() => setLightingSubTab(t.id)}
+                className={`relative z-10 inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition active:scale-[0.98] ${
+                  active
+                    ? 'border-transparent text-amber-200'
+                    : 'border-zinc-800 bg-[#0d1017]/80 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-900/70 hover:text-zinc-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+                {t.badge && (
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                      active
+                        ? 'bg-amber-500/25 text-amber-200'
+                        : 'bg-zinc-800/90 text-zinc-400'
+                    }`}
+                  >
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+          );
+        })}
+      </div>
+
+      {lightingSubTab === 'gallery' ? (
+        <div className="animate-panel-in">
+          <LightingGalleryPanel
+            gallery={lightingGallery}
+            currentPerKeyRgb={basePerKeyRgb}
+            boardLayout={boardLayout}
+            busy={busy}
+            autoOpenSaveModal={autoOpenSaveModal}
+            onConsumeAutoOpenSaveModal={() => setAutoOpenSaveModal(false)}
+            onSaveCurrentLayout={onSaveCurrentLightingLayout}
+            onUpdateLayoutMeta={onUpdateLightingLayoutMeta}
+            onOverwriteLayoutColors={onOverwriteLightingLayoutColors}
+            onDuplicateLayout={onDuplicateLightingLayout}
+            onDeleteLayout={onDeleteLightingLayout}
+            onImportLayout={onImportLightingLayout}
+            onExportLayout={onExportLightingLayout}
+            onApplyLayout={onApplyLightingLayout}
+            onNotify={onNotify}
+          />
+        </div>
+      ) : (
+        <div className="animate-panel-in space-y-4">
       {/* Global Effects + Brightness/Speed */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
@@ -555,14 +667,17 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 </button>
               </Tooltip>
 
-              <Tooltip content="Highlight WASD, FPS cluster, Esc & Nav keys in distinct zone colors">
+              <Tooltip content="Save this custom per-key RGB paint to your Lighting Gallery">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={applyFpsZones}
+                  onClick={() => {
+                    setAutoOpenSaveModal(true);
+                    setLightingSubTab('gallery');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5" /> FPS Zones Preset
+                  <Save className="h-3.5 w-3.5" /> Save to Gallery
                 </button>
               </Tooltip>
             </div>
@@ -640,6 +755,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
           </div>
         </div>
       )}
+
+
 
       {/* Profile Indicator LED Card */}
       <div
@@ -1141,6 +1258,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
         </div>
       )}
     </div>

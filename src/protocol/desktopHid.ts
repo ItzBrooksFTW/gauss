@@ -1589,3 +1589,44 @@ export async function syncHelperProfileIndicator(payload: unknown): Promise<bool
     return false;
   }
 }
+
+export async function loadLightingGalleryNative(): Promise<string | null> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<string | null>('lighting_gallery_load');
+    } catch {
+      return null;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      const res = await helperGet<{ json: string | null }>('/api/lighting-gallery');
+      return res?.json ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function saveLightingGalleryNative(json: string): Promise<boolean> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lighting_gallery_save', { json });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/lighting-gallery', { json });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}

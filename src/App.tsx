@@ -43,7 +43,7 @@ import {
   type KeyboardHighlightFeature,
   type StudioTab,
 } from './components/KeyboardVisual';
-import { KeymapPanel, LightingPanel } from './components/LightingAndKeymapPanel';
+import { KeymapPanel, LightingPanel, type LightingSubTab } from './components/LightingAndKeymapPanel';
 import { ScreenPanel } from './components/ScreenPanel';
 import {
   getKeycodeVisual,
@@ -112,6 +112,21 @@ import {
   type IndicatorLayoutKey,
   type ProfileIndicatorConfig,
 } from './protocol/profileIndicator';
+import {
+  captureLightingLayoutFromBoard,
+  loadLightingGallery,
+  loadLightingGalleryFromCache,
+  makeLightingLayoutId,
+  persistLightingGallery,
+  resolveLightingLayoutForBoard,
+  sanitizeLightingAuthor,
+  sanitizeLightingName,
+  sanitizeLightingTags,
+  serializeLightingLayoutToJson,
+  type LightingGalleryStore,
+  type SavedLightingLayout,
+} from './protocol/lightingGallery';
+import type { SaveLightingLayoutMeta } from './components/LightingGalleryPanel';
 import {
   adaptKeyHallConfigForTarget,
   analyzeProfileCompatibility,
@@ -479,6 +494,7 @@ function GaussApp() {
   const autoProfileConfigRef = useRef<AutoProfileConfig>(autoProfileConfig);
   autoProfileConfigRef.current = autoProfileConfig;
   const [advSubTab, setAdvSubTab] = useState<AdvSubTab>('socd');
+  const [lightingSubTab, setLightingSubTab] = useState<LightingSubTab>('edit');
   const [activeLayer, setActiveLayer] = useState<KeymapLayerId>('base');
   const [selectedKeys, setSelectedKeys] = useState<Set<number>>(new Set());
   const [hoveredFeature, setHoveredFeature] = useState<KeyboardHighlightFeature>(null);
@@ -740,6 +756,12 @@ function GaussApp() {
   const profileLibraryRef = useRef(profileLibrary);
   profileLibraryRef.current = profileLibrary;
 
+  const [lightingGallery, setLightingGalleryState] = useState<LightingGalleryStore>(
+    loadLightingGalleryFromCache
+  );
+  const lightingGalleryRef = useRef(lightingGallery);
+  lightingGalleryRef.current = lightingGallery;
+
   const [profileIndicator, setProfileIndicatorState] = useState<ProfileIndicatorConfig>(
     loadProfileIndicatorConfigFromCache
   );
@@ -764,6 +786,16 @@ function GaussApp() {
       profileLibraryRef.current = next;
       setProfileLibraryState(next);
       void persistLocalProfileLibrary(next);
+    },
+    []
+  );
+
+  const commitLightingGallery = useCallback(
+    (updater: (prev: LightingGalleryStore) => LightingGalleryStore) => {
+      const next = updater(lightingGalleryRef.current);
+      lightingGalleryRef.current = next;
+      setLightingGalleryState(next);
+      void persistLightingGallery(next);
     },
     []
   );
@@ -3739,6 +3771,11 @@ function GaussApp() {
       profileIndicatorRef.current = loaded;
       setProfileIndicatorState(loaded);
     });
+    void loadLightingGallery().then((loaded) => {
+      if (cancelled) return;
+      lightingGalleryRef.current = loaded;
+      setLightingGalleryState(loaded);
+    });
     return () => {
       cancelled = true;
     };
@@ -5113,6 +5150,171 @@ function GaussApp() {
     );
   }
 
+  const handleSaveCurrentLightingLayout = (
+    meta: SaveLightingLayoutMeta,
+    overwriteId?: string
+  ) => {
+    if (!snapshot) return;
+    const baseColors = profileIndicatorRef.current.enabled
+      ? resolveBasePerKeyMap(profileIndicatorRef.current, snapshot.perKeyRgb, activeBoardLayout.keys)
+      : snapshot.perKeyRgb;
+
+    if (overwriteId) {
+      const existing = lightingGalleryRef.current.items.find((i) => i.id === overwriteId);
+      const updated = captureLightingLayoutFromBoard(baseColors, activeBoardLayout, {
+        id: overwriteId,
+        name: meta.name,
+        author: meta.author,
+        notes: meta.notes,
+        tags: meta.tags,
+        createdAt: existing?.createdAt,
+      });
+      commitLightingGallery((prev) => ({
+        ...prev,
+        items: prev.items.map((item) => (item.id === overwriteId ? updated : item)),
+      }));
+      flashStatus(`Updated lighting layout "${updated.name}"`);
+      return;
+    }
+
+    const created = captureLightingLayoutFromBoard(baseColors, activeBoardLayout, meta);
+    commitLightingGallery((prev) => ({
+      ...prev,
+      items: [created, ...prev.items],
+    }));
+    flashStatus(`Saved "${created.name}" to Lighting Gallery`);
+  };
+
+  const handleUpdateLightingLayoutMeta = (id: string, meta: SaveLightingLayoutMeta) => {
+    commitLightingGallery((prev) => ({
+      ...prev,
+      items: prev.items.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              name: sanitizeLightingName(meta.name, item.name),
+              author: sanitizeLightingAuthor(meta.author),
+              notes: meta.notes.trim().slice(0, 240),
+              tags: sanitizeLightingTags(meta.tags),
+              updatedAt: Date.now(),
+            }
+          : item
+      ),
+    }));
+    flashStatus(`Updated "${meta.name}"`);
+  };
+
+  const handleOverwriteLightingLayoutColors = (id: string) => {
+    if (!snapshot) return;
+    const existing = lightingGalleryRef.current.items.find((i) => i.id === id);
+    if (!existing) return;
+    const baseColors = profileIndicatorRef.current.enabled
+      ? resolveBasePerKeyMap(profileIndicatorRef.current, snapshot.perKeyRgb, activeBoardLayout.keys)
+      : snapshot.perKeyRgb;
+    const updated = captureLightingLayoutFromBoard(baseColors, activeBoardLayout, {
+      id: existing.id,
+      name: existing.name,
+      author: existing.author,
+      notes: existing.notes,
+      tags: existing.tags,
+      createdAt: existing.createdAt,
+    });
+    commitLightingGallery((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => (item.id === id ? updated : item)),
+    }));
+    flashStatus(`Updated colors in "${existing.name}" from current keyboard`);
+  };
+
+  const handleDuplicateLightingLayout = (id: string) => {
+    const existing = lightingGalleryRef.current.items.find((i) => i.id === id);
+    if (!existing) return;
+    const now = Date.now();
+    const copy: SavedLightingLayout = {
+      ...existing,
+      id: makeLightingLayoutId(),
+      name: sanitizeLightingName(`${existing.name} Copy`),
+      colors: { ...existing.colors },
+      ...(existing.posColors ? { posColors: { ...existing.posColors } } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    commitLightingGallery((prev) => ({
+      ...prev,
+      items: [copy, ...prev.items],
+    }));
+    flashStatus(`Duplicated "${existing.name}"`);
+  };
+
+  const handleDeleteLightingLayout = (id: string) => {
+    const existing = lightingGalleryRef.current.items.find((i) => i.id === id);
+    commitLightingGallery((prev) => ({
+      ...prev,
+      items: prev.items.filter((i) => i.id !== id),
+    }));
+    if (existing) flashStatus(`Deleted lighting layout "${existing.name}"`);
+  };
+
+  const handleApplyLightingLayout = async (layout: SavedLightingLayout) => {
+    if (!snapshot) return;
+    const resolved = resolveLightingLayoutForBoard(layout, activeBoardLayout);
+    await handleApplyPerKeyColors(resolved.perKeyRgb, true);
+    if (resolved.compatibility === 'partial') {
+      flashStatus(
+        `Applied "${layout.name}" (${resolved.matchedCount}/${resolved.totalKeys} keys matched)`
+      );
+    } else {
+      flashStatus(`Applied lighting layout "${layout.name}"`);
+    }
+  };
+
+  const handleImportLightingLayout = async (
+    layout: SavedLightingLayout,
+    applyImmediately: boolean
+  ) => {
+    const item: SavedLightingLayout = {
+      ...layout,
+      id: makeLightingLayoutId(),
+      builtIn: undefined,
+      updatedAt: Date.now(),
+    };
+    commitLightingGallery((prev) => ({
+      ...prev,
+      items: [item, ...prev.items],
+    }));
+    if (applyImmediately) {
+      await handleApplyLightingLayout(item);
+    } else {
+      flashStatus(`Imported "${item.name}" to Lighting Gallery`);
+    }
+  };
+
+  const handleExportLightingLayout = async (layout: SavedLightingLayout) => {
+    const slug =
+      layout.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'lighting-layout';
+    const defaultName = `${slug}.gauss-lighting.json`;
+    const jsonText = serializeLightingLayoutToJson(layout);
+    try {
+      const result = await saveJsonFileDialog(defaultName, jsonText);
+      if (result === 'cancelled') return;
+      if (result === 'unsupported') {
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = defaultName;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      flashStatus(`Exported "${layout.name}" (${defaultName})`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <div className="flex h-screen flex-col overflow-hidden">
       <DesktopTitlebar
@@ -5581,7 +5783,7 @@ function GaussApp() {
             )}
 
             {/* Dimmed backdrop when picking a Profile Indicator key */}
-            {activeTab === 'lighting' && pickingIndicatorKey && (
+            {activeTab === 'lighting' && lightingSubTab === 'edit' && pickingIndicatorKey && (
               <div
                 onClick={() => setPickingIndicatorKey(false)}
                 className="fixed inset-0 z-30 bg-black/70 backdrop-blur-[2px] transition-opacity duration-150"
@@ -5589,8 +5791,11 @@ function GaussApp() {
               />
             )}
 
-            {/* Sculpted 75% + Knob Showcase (hidden on Profiles / App Settings / About for clean focused views) */}
-            {activeTab !== 'about' && activeTab !== 'appSettings' && activeTab !== 'profiles' && (
+            {/* Sculpted Keyboard Showcase (hidden on Lighting Gallery / Profiles / App Settings / About for clean focused views) */}
+            {activeTab !== 'about' &&
+              activeTab !== 'appSettings' &&
+              activeTab !== 'profiles' &&
+              !(activeTab === 'lighting' && lightingSubTab === 'gallery') && (
               <div
                 className={
                   activeTab === 'lighting' && pickingIndicatorKey
@@ -5809,6 +6014,14 @@ function GaussApp() {
 
               {activeTab === 'lighting' && (
                 <LightingPanel
+                  subTab={lightingSubTab}
+                  onSubTabChange={(nextTab) => {
+                    if (nextTab === 'gallery') {
+                      setPickingIndicatorKey(false);
+                      setPaintBrushActive(false);
+                    }
+                    setLightingSubTab(nextTab);
+                  }}
                   rgb={snapshot.rgb}
                   ledPowerOff={snapshot.settings.ledPowerOff}
                   perKeyRgb={snapshot.perKeyRgb}
@@ -5846,6 +6059,16 @@ function GaussApp() {
                   supportsSideLed={snapshot.info.capabilities?.supportsSideLed ?? false}
                   sideRgb={snapshot.sideRgb}
                   onUpdateSideRgb={handleUpdateSideRgb}
+                  lightingGallery={lightingGallery}
+                  onSaveCurrentLightingLayout={handleSaveCurrentLightingLayout}
+                  onUpdateLightingLayoutMeta={handleUpdateLightingLayoutMeta}
+                  onOverwriteLightingLayoutColors={handleOverwriteLightingLayoutColors}
+                  onDuplicateLightingLayout={handleDuplicateLightingLayout}
+                  onDeleteLightingLayout={handleDeleteLightingLayout}
+                  onImportLightingLayout={handleImportLightingLayout}
+                  onExportLightingLayout={handleExportLightingLayout}
+                  onApplyLightingLayout={handleApplyLightingLayout}
+                  onNotify={flashStatus}
                 />
               )}
 

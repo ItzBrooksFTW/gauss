@@ -752,3 +752,151 @@ export function resolveRongyuanBoardLayout(
   if (boundKeys.length === 0) return null;
   return buildBoardLayoutDef(tpl.id, boundKeys, tpl.physicalLayout, knobDef, tpl.screen);
 }
+
+// ---------------------------------------------------------------------------
+// Canonical Layout Metadata & Preview Geometry (used by Per-Key Lighting Gallery)
+// ---------------------------------------------------------------------------
+
+export type LightingFormFactor = '60%' | '65%' | '75%' | 'TKL' | '98%' | '100%' | 'Alice';
+
+export interface CanonicalLayoutInfo {
+  layoutId: string;
+  layoutLabel: string;
+  formFactor: LightingFormFactor;
+  physicalLayout: PhysicalLayout;
+}
+
+export interface PreviewLayoutGeometry {
+  layoutId: string;
+  physicalLayout: PhysicalLayout;
+  keys: PhysicalKeyDef[];
+  knob?: { x: number; y: number };
+  screen?: ScreenDef;
+}
+
+/**
+ * Normalizes board-specific layout IDs (like `mod007-v509-iso`) into the shared
+ * canonical template ID so lighting layouts transfer seamlessly across all boards
+ * sharing the same physical layout.
+ */
+export function normalizeCanonicalLayoutId(rawId: string | undefined): string {
+  const id = (rawId ?? '').trim().toLowerCase();
+  if (!id || id === 'mod007-v509-iso') return '75-iso-knob';
+  return id;
+}
+
+export function describeBoardLayout(
+  rawId: string | undefined,
+  fallbackPhysical: PhysicalLayout = 'iso'
+): CanonicalLayoutInfo {
+  const layoutId = normalizeCanonicalLayoutId(rawId);
+  const physicalLayout: PhysicalLayout = layoutId.includes('-jis')
+    ? 'jis'
+    : layoutId.includes('-iso')
+      ? 'iso'
+      : layoutId.includes('-ansi')
+        ? 'ansi'
+        : fallbackPhysical;
+
+  let formFactor: LightingFormFactor = '75%';
+  if (layoutId.includes('alice')) formFactor = 'Alice';
+  else if (layoutId.startsWith('60-')) formFactor = '60%';
+  else if (layoutId.startsWith('65-')) formFactor = '65%';
+  else if (layoutId.startsWith('75-')) formFactor = '75%';
+  else if (layoutId.startsWith('tkl-')) formFactor = 'TKL';
+  else if (layoutId.startsWith('98-')) formFactor = '98%';
+  else if (layoutId.startsWith('100-')) formFactor = '100%';
+
+  const stdLabel = physicalLayout.toUpperCase();
+  const layoutLabel = formFactor === 'Alice' ? '65% Alice' : `${formFactor} ${stdLabel}`;
+  return { layoutId, layoutLabel, formFactor, physicalLayout };
+}
+
+const previewGeometryCache = new Map<string, PreviewLayoutGeometry>();
+
+function templateByCanonicalId(layoutId: string): PhysicalTemplate | null {
+  switch (layoutId) {
+    case '60-ansi':
+      return make60('ansi');
+    case '60-iso':
+      return make60('iso');
+    case '60-jis':
+      return make60Jis();
+    case '65-ansi':
+      return make65('ansi', false);
+    case '65-iso':
+      return make65('iso', false);
+    case '65-double-nav':
+      return make65('ansi', true);
+    case '65-alice':
+      return make65Alice();
+    case '75-ansi':
+      return make75('ansi', false, false);
+    case '75-iso':
+      return make75('iso', false, false);
+    case '75-ansi-knob':
+      return make75('ansi', true, false);
+    case '75-iso-knob':
+      return make75('iso', true, false);
+    case '75-ansi-knob-2nav':
+      return make75('ansi', true, true);
+    case '75-iso-knob-2nav':
+      return make75('iso', true, true);
+    case 'tkl-ansi':
+      return makeTkl('ansi');
+    case 'tkl-iso':
+      return makeTkl('iso');
+    case 'tkl-jis':
+      return makeTkl('jis');
+    case '98-ansi':
+      return make98('ansi', false);
+    case '98-iso':
+      return make98('iso', false);
+    case '98-5098':
+      return make98('ansi', true);
+    case '100-102':
+      return make100FullSize(false);
+    case '100-108':
+      return make100FullSize(true);
+    default:
+      return null;
+  }
+}
+
+/**
+ * Returns synthetic template key geometry for any canonical `layoutId` so gallery
+ * thumbnails can accurately render layouts saved for other keyboards.
+ */
+export function getPreviewLayoutGeometry(rawId: string | undefined): PreviewLayoutGeometry | null {
+  const layoutId = normalizeCanonicalLayoutId(rawId);
+  const cached = previewGeometryCache.get(layoutId);
+  if (cached) return cached;
+  const tpl = templateByCanonicalId(layoutId);
+  if (!tpl) return null;
+  const keys: PhysicalKeyDef[] = tpl.keys.map((tk, i) => ({
+    keyIdx: i,
+    col: i,
+    row: 0,
+    ledIdx: i,
+    defaultCode: tk.matchCode,
+    domCode: tk.domCode,
+    label: tk.label,
+    subLabel: tk.subLabel,
+    x: tk.x,
+    y: tk.y,
+    w: tk.w,
+    h: tk.h,
+    isIsoEnter: tk.isIsoEnter,
+    angle: tk.angle,
+    category: tk.category,
+  }));
+  const geom: PreviewLayoutGeometry = {
+    layoutId: tpl.id,
+    physicalLayout: tpl.physicalLayout,
+    keys,
+    knob: tpl.knob,
+    screen: tpl.screen,
+  };
+  previewGeometryCache.set(layoutId, geom);
+  return geom;
+}

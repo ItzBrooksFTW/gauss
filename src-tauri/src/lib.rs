@@ -1340,6 +1340,41 @@ fn profile_indicator_path() -> std::path::PathBuf {
     base.join("Gauss").join("profile-indicator.json")
 }
 
+fn lighting_gallery_path() -> std::path::PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("lighting-gallery.json")
+}
+
+#[tauri::command]
+fn lighting_gallery_load() -> Result<Option<String>, String> {
+    let path = lighting_gallery_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read lighting gallery: {e}")),
+    }
+}
+
+#[tauri::command]
+fn lighting_gallery_save(json: String) -> Result<(), String> {
+    let path = lighting_gallery_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create lighting gallery directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary lighting gallery: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save lighting gallery: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn profile_indicator_load() -> Result<Option<String>, String> {
     let path = profile_indicator_path();
@@ -1714,6 +1749,8 @@ pub fn run() {
             profile_library_save,
             profile_indicator_load,
             profile_indicator_save,
+            lighting_gallery_load,
+            lighting_gallery_save,
             web_presence::get_web_app_active,
             auto_profile_set_config,
             auto_profile_get_status,

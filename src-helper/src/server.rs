@@ -1300,6 +1300,28 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             }
         }
 
+        ("GET", "/api/lighting-gallery") => match config::load_lighting_gallery() {
+            Ok(json) => {
+                let out = serde_json::json!({ "json": json }).to_string();
+                write_json(&mut stream, "200 OK", orig_ref, &out);
+            }
+            Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+        },
+
+        ("POST", "/api/lighting-gallery") => {
+            #[derive(Deserialize)]
+            struct SaveGalleryBody {
+                json: String,
+            }
+            match serde_json::from_slice::<SaveGalleryBody>(&body) {
+                Ok(req) => match config::save_lighting_gallery(&req.json) {
+                    Ok(()) => write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#),
+                    Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+                },
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
         ("POST", "/api/profile-indicator-sync") => {
             match serde_json::from_slice::<config::ProfileIndicatorSync>(&body) {
                 Ok(sync) => {
