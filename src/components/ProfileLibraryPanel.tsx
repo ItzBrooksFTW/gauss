@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   FolderKanban,
+  FolderPlus,
   Gamepad2,
   HardDrive,
   Info,
@@ -18,10 +19,12 @@ import {
   RefreshCw,
   Save,
   Search,
+  Share2,
   Sparkles,
   Tag,
   Trash2,
   Upload,
+  User,
   X,
   Zap,
 } from 'lucide-react';
@@ -30,10 +33,14 @@ import {
   PRESET_PROFILE_TAGS,
   PROFILE_ACCENT_COLORS,
   analyzeProfileCompatibility,
+  decodeProfileShareCode,
+  encodeProfileShareCode,
   getProfileHexColor,
   getProfileRgbColor,
   getSlotBindingsForDevice,
+  parseImportedLocalProfile,
   rgbColorToHex,
+  sanitizeProfileAuthor,
   sanitizeProfileName,
   sanitizeProfileTags,
   summarizeLocalProfile,
@@ -59,6 +66,7 @@ import { Tooltip } from './Tooltip';
 
 export interface SaveProfileMetaInput {
   name: string;
+  author: string;
   notes: string;
   tags: string[];
   color: ProfileAccentColor;
@@ -95,12 +103,12 @@ interface ProfileLibraryPanelProps {
   onOverwriteProfileFromCurrent: (id: string) => void;
   onUpdateProfileMeta: (
     id: string,
-    patch: Pick<LocalProfile, 'name' | 'notes' | 'tags' | 'color' | 'customColor'>
+    patch: Pick<LocalProfile, 'name' | 'author' | 'notes' | 'tags' | 'color' | 'customColor'>
   ) => void;
   onDuplicateProfile: (id: string) => void;
   onDeleteProfile: (id: string) => void;
   onExportProfile: (id: string) => Promise<void>;
-  onImportProfileFile: (file: File) => Promise<void>;
+  onImportProfile: (profile: LocalProfile) => LocalProfile;
   onApplyProfileToSlot: (profile: LocalProfile, opts: ApplyProfileOptions) => Promise<void>;
   onChangeAutoProfileConfig: (next: AutoProfileConfig) => void;
   onNotify: (msg: string) => void;
@@ -207,7 +215,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   onDuplicateProfile,
   onDeleteProfile,
   onExportProfile,
-  onImportProfileFile,
+  onImportProfile,
   onApplyProfileToSlot,
   onChangeAutoProfileConfig,
   onNotify,
@@ -236,11 +244,13 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   // Inline card confirmations
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmOverwriteId, setConfirmOverwriteId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Save / Edit Modal state
   const [metaModalMode, setMetaModalMode] = useState<'save' | 'edit' | null>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [draftAuthor, setDraftAuthor] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
@@ -249,6 +259,24 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const [draftIncludeGamepad, setDraftIncludeGamepad] = useState(true);
   const metaModalPresence = useAnimatedPresence(metaModalMode !== null, 150);
   const backdropPointerDownRef = useRef(false);
+
+  // Share Modal state (fallback when clipboard isn't available directly)
+  const [shareProfile, setShareProfile] = useState<LocalProfile | null>(null);
+  const lastShareProfileRef = useRef<LocalProfile | null>(null);
+  if (shareProfile) lastShareProfileRef.current = shareProfile;
+  const displayedShareProfile = shareProfile ?? lastShareProfileRef.current;
+  const [shareCode, setShareCode] = useState('');
+  const [shareCodeCopied, setShareCodeCopied] = useState(false);
+  const shareModalPresence = useAnimatedPresence(shareProfile !== null, 150);
+
+  // Import Modal state (Share Code OR JSON File)
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importPreview, setImportPreview] = useState<LocalProfile | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importDragActive, setImportDragActive] = useState(false);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importModalPresence = useAnimatedPresence(importOpen, 150);
 
   // Apply to Slot Modal state
   const [applyTargetProfile, setApplyTargetProfile] = useState<LocalProfile | null>(null);
@@ -358,6 +386,65 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     return counts;
   }, [autoProfileConfig.rules]);
 
+  // Generate share code whenever Share modal opens
+  useEffect(() => {
+    if (!shareProfile) {
+      setShareCode('');
+      setShareCodeCopied(false);
+      return;
+    }
+    let cancelled = false;
+    setShareCode('');
+    setShareCodeCopied(false);
+    void encodeProfileShareCode(shareProfile).then((code) => {
+      if (!cancelled) setShareCode(code);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shareProfile]);
+
+  // Live-decode pasted share code / JSON inside Import modal
+  useEffect(() => {
+    if (!importOpen) return;
+    const raw = importText.trim();
+    if (!raw) {
+      setImportPreview(null);
+      setImportError(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void decodeProfileShareCode(raw)
+        .then((decoded) => {
+          if (!cancelled) {
+            setImportPreview(decoded);
+            setImportError(null);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setImportPreview(null);
+            setImportError(err instanceof Error ? err.message : 'Invalid Gauss profile');
+          }
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [importText, importOpen]);
+
+  const importPreviewSummary = useMemo(
+    () => (importPreview ? summarizeLocalProfile(importPreview) : null),
+    [importPreview]
+  );
+
+  const importPreviewCompat = useMemo(
+    () => (importPreview ? analyzeProfileCompatibility(importPreview.snapshot, currentSnapshot) : null),
+    [importPreview, currentSnapshot]
+  );
+
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = library.profiles.filter((p) => {
@@ -371,6 +458,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
+        (p.author ?? '').toLowerCase().includes(q) ||
         p.notes.toLowerCase().includes(q) ||
         (p.snapshot.info?.productName ?? '').toLowerCase().includes(q) ||
         p.tags.some((t) => t.toLowerCase().includes(q))
@@ -381,6 +469,40 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
       return b.updatedAt - a.updatedAt;
     });
   }, [library.profiles, search, selectedTag, sortMode, boardFilter, currentDeviceId]);
+
+  const openImportModal = () => {
+    setImportOpen(true);
+    setImportText('');
+    setImportPreview(null);
+    setImportError(null);
+  };
+
+  const handleQuickCopyShareCode = async (prof: LocalProfile) => {
+    try {
+      const code = await encodeProfileShareCode(prof);
+      await navigator.clipboard.writeText(code);
+      setCopiedId(prof.id);
+      onNotify(`Copied share code for "${prof.name}"`);
+      window.setTimeout(() => {
+        setCopiedId((cur) => (cur === prof.id ? null : cur));
+      }, 1800);
+    } catch {
+      setShareProfile(prof);
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = parseImportedLocalProfile(text, file.name);
+      setImportPreview(parsed);
+      setImportError(null);
+      setImportText(text);
+    } catch (err) {
+      setImportPreview(null);
+      setImportError(err instanceof Error ? err.message : 'Failed to parse profile JSON file');
+    }
+  };
 
   const openSaveModal = () => {
     const activeNick = autoProfileConfig.profileNames[activeProfile]?.trim();
@@ -398,6 +520,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const openEditModal = (prof: LocalProfile) => {
     setEditingProfileId(prof.id);
     setDraftName(prof.name);
+    setDraftAuthor(prof.author ?? '');
     setDraftNotes(prof.notes);
     setDraftTags([...prof.tags]);
     setCustomTagInput('');
@@ -430,6 +553,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const handleSubmitMetaModal = (e: React.FormEvent) => {
     e.preventDefault();
     const finalName = sanitizeProfileName(draftName, `Profile P${activeProfile + 1}`);
+    const finalAuthor = sanitizeProfileAuthor(draftAuthor);
     const finalTags = customTagInput.trim()
       ? sanitizeProfileTags([...draftTags, customTagInput.trim()])
       : sanitizeProfileTags(draftTags);
@@ -438,6 +562,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     if (metaModalMode === 'save') {
       onSaveCurrentProfile({
         name: finalName,
+        author: finalAuthor,
         notes: finalNotes,
         tags: finalTags,
         color: draftColor,
@@ -447,6 +572,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     } else if (metaModalMode === 'edit' && editingProfileId) {
       onUpdateProfileMeta(editingProfileId, {
         name: finalName,
+        author: finalAuthor || undefined,
         notes: finalNotes,
         tags: finalTags,
         color: draftColor,
@@ -670,21 +796,16 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Tooltip content="Import a Gauss profile .json file into your local library (does not flash immediately)">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:bg-zinc-800 hover:text-sky-200 active:scale-95">
+            <Tooltip content="Import a Gauss profile via Share Code (GAUSS-PROF1:...) or .json file">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openImportModal}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:bg-zinc-800 hover:text-sky-200 active:scale-95 disabled:opacity-40"
+              >
                 <Upload className="h-3.5 w-3.5" />
-                Import .json
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void onImportProfileFile(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+                Import / Code
+              </button>
             </Tooltip>
             <button
               type="button"
@@ -707,7 +828,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search profiles, tags, or notes…"
+                placeholder="Search profiles, author, tags, or notes…"
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-8 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
               />
               {search && (
@@ -851,20 +972,15 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 <Save className="h-3.5 w-3.5" />
                 Save Current Profile (P{activeProfile + 1})
               </button>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:text-sky-200 active:scale-95">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openImportModal}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:text-sky-200 active:scale-95 disabled:opacity-40"
+              >
                 <Upload className="h-3.5 w-3.5" />
-                Import .json Backup
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void onImportProfileFile(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+                Import / Share Code
+              </button>
             </div>
           </div>
         ) : filteredProfiles.length === 0 ? (
@@ -920,6 +1036,12 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                           </h3>
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-zinc-500">
+                          {prof.author && (
+                            <span className="inline-flex max-w-[140px] items-center gap-1 font-sans text-[10.5px] text-zinc-400">
+                              <User className="h-2.5 w-2.5 shrink-0 text-zinc-500" />
+                              <span className="truncate">{prof.author}</span>
+                            </span>
+                          )}
                           <span>Updated {formatRelativeTime(prof.updatedAt)}</span>
                           {(hasOtherBoardProfiles ||
                             (prof.snapshot.info?.deviceId ?? 2704) !== currentDeviceId) && (
@@ -1141,11 +1263,25 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                             <Copy className="h-3.5 w-3.5" />
                           </button>
                         </Tooltip>
+                        <Tooltip content="Copy compact share code (for Discord, Reddit, chat)">
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickCopyShareCode(prof)}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-sky-500/45 hover:text-sky-300 active:scale-95"
+                            aria-label="Copy share code"
+                          >
+                            {copiedId === prof.id ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Share2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </Tooltip>
                         <Tooltip content="Export profile as .json">
                           <button
                             type="button"
                             onClick={() => void onExportProfile(prof.id)}
-                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-sky-500/45 hover:text-sky-300 active:scale-95"
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
                             aria-label="Export JSON"
                           >
                             <Download className="h-3.5 w-3.5" />
@@ -1238,6 +1374,21 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
                   placeholder="e.g. Valorant Competitive"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+                />
+              </div>
+
+              {/* Author */}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Author / Creator <span className="text-zinc-500">(optional, shown when shared)</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={draftAuthor}
+                  onChange={(e) => setDraftAuthor(e.target.value)}
+                  placeholder="Your name or handle"
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
                 />
               </div>
@@ -1939,6 +2090,333 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
             </div>
           </div>
         </div>,
+          document.body
+        )}
+
+      {/* Share Modal (fallback when clipboard isn't available directly) */}
+      {shareModalPresence.mounted &&
+        displayedShareProfile &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm ${
+              shareModalPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            }`}
+            onPointerDown={(e) => {
+              backdropPointerDownRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+                setShareProfile(null);
+              }
+              backdropPointerDownRef.current = false;
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-md rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+                shareModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Share2 className="h-4 w-4 text-sky-400" />
+                  <h3 className="truncate text-sm font-semibold text-zinc-100">
+                    Share "{displayedShareProfile.name}"
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareProfile(null)}
+                  className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <textarea
+                readOnly
+                rows={4}
+                value={shareCode}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mb-3 w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-300 outline-none"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onExportProfile(displayedShareProfile.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 active:scale-95"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download JSON
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!shareCode}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(shareCode);
+                      setShareCodeCopied(true);
+                      onNotify(`Copied share code for "${displayedShareProfile.name}"`);
+                    } catch {
+                      // user can still copy from selected textarea
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  {shareCodeCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {shareCodeCopied ? 'Copied!' : 'Copy Share Code'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Import Profile Modal (Share Code OR JSON File) */}
+      {importModalPresence.mounted &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm ${
+              importModalPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            }`}
+            onPointerDown={(e) => {
+              backdropPointerDownRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+                setImportOpen(false);
+              }
+              backdropPointerDownRef.current = false;
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+                importModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <FolderPlus className="h-4 w-4 text-sky-400" />
+                  <h3 className="text-sm font-semibold text-zinc-100">Import Profile</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* File Drop Zone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setImportDragActive(true);
+                }}
+                onDragLeave={() => setImportDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setImportDragActive(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleImportFile(file);
+                }}
+                className={`mb-3 flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-4 text-center transition ${
+                  importDragActive
+                    ? 'border-sky-400 bg-sky-500/10'
+                    : 'border-zinc-700/80 bg-zinc-950/60 hover:border-zinc-600'
+                }`}
+              >
+                <input
+                  ref={importFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImportFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <p className="text-xs text-zinc-300">
+                  Drop a Gauss profile <span className="font-mono text-sky-300">.json</span> file here, or{' '}
+                  <button
+                    type="button"
+                    onClick={() => importFileInputRef.current?.click()}
+                    className="font-semibold text-amber-400 underline-offset-2 hover:underline"
+                  >
+                    browse files
+                  </button>
+                </p>
+              </div>
+
+              {/* Or Paste Share Code */}
+              <div className="mb-3">
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Or paste a Share Code (<span className="font-mono">GAUSS-PROF1:...</span>) or JSON
+                </label>
+                <textarea
+                  rows={3}
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder="GAUSS-PROF1:..."
+                  className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-200 placeholder-zinc-600 outline-none focus:border-sky-400/70"
+                />
+              </div>
+
+              {importError && (
+                <div className="animate-panel-in mb-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {importError}
+                </div>
+              )}
+
+              {/* Live Preview of Decoded Profile */}
+              {importPreview && importPreviewSummary && importPreviewCompat && (
+                <div className="animate-panel-in mb-4 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            importPreview.customColor
+                              ? ''
+                              : (ACCENT_STYLES[importPreview.color] ?? ACCENT_STYLES.amber).dot
+                          }`}
+                          style={
+                            importPreview.customColor
+                              ? { backgroundColor: importPreview.customColor }
+                              : undefined
+                          }
+                        />
+                        <div className="truncate text-xs font-semibold text-zinc-100">
+                          {importPreview.name}
+                        </div>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
+                        {importPreview.author && <span>by {importPreview.author}</span>}
+                        <span className="font-mono text-zinc-500">
+                          {importPreviewCompat.sourceBoardName}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                        importPreviewCompat.isSameBoard
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                          : 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                      }`}
+                    >
+                      {importPreviewCompat.isSameBoard
+                        ? 'Same Board'
+                        : `Cross-Board · ${importPreviewCompat.matchedCount}/${importPreviewCompat.targetTotalKeys} keys`}
+                    </span>
+                  </div>
+
+                  {importPreview.notes && (
+                    <p className="mb-2 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                      {importPreview.notes}
+                    </p>
+                  )}
+
+                  {importPreview.tags.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-1">
+                      {importPreview.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-1.5 border-t border-zinc-800/70 pt-2 font-mono text-[10px]">
+                    <span className="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-zinc-300">
+                      Act {importPreviewSummary.actuationLabel}
+                    </span>
+                    <span className="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-sky-300">
+                      {importPreviewSummary.pollingShort}
+                    </span>
+                    {importPreviewSummary.rtCount > 0 && (
+                      <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                        RT {importPreviewSummary.rtCount === importPreviewSummary.totalKeys ? 'All' : `${importPreviewSummary.rtCount}k`}
+                      </span>
+                    )}
+                    {importPreviewSummary.socdCount > 0 && (
+                      <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+                        SOCD {importPreviewSummary.socdCount}
+                      </span>
+                    )}
+                    {importPreviewSummary.dksCount > 0 && (
+                      <span className="rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-violet-300">
+                        DKS {importPreviewSummary.dksCount}
+                      </span>
+                    )}
+                    {importPreviewSummary.modTapCount > 0 && (
+                      <span className="rounded-lg border border-teal-500/35 bg-teal-500/10 px-2 py-0.5 text-teal-300">
+                        MT {importPreviewSummary.modTapCount}
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-zinc-400">
+                      {!importPreviewSummary.ledOff && (
+                        <span
+                          className="h-2 w-2 rounded-full border border-white/25"
+                          style={{ backgroundColor: importPreviewSummary.rgbHex }}
+                        />
+                      )}
+                      {importPreviewSummary.rgbLabel}
+                    </span>
+                    {importPreviewSummary.hasGamepad && (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-purple-500/40 bg-purple-500/15 px-2 py-0.5 text-purple-300">
+                        <Gamepad2 className="h-2.5 w-2.5" />
+                        Gamepad
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!importPreview || busy}
+                  onClick={() => {
+                    if (!importPreview) return;
+                    onImportProfile(importPreview);
+                    setImportOpen(false);
+                  }}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-100 transition hover:border-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  Save to Library
+                </button>
+                <button
+                  type="button"
+                  disabled={!importPreview || busy}
+                  onClick={() => {
+                    if (!importPreview) return;
+                    const saved = onImportProfile(importPreview);
+                    setImportOpen(false);
+                    openApplyModal(saved);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  <Layers className="h-3.5 w-3.5" /> Save &amp; Flash…
+                </button>
+              </div>
+            </div>
+          </div>,
           document.body
         )}
     </div>

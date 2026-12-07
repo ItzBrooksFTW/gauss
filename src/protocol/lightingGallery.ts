@@ -1,5 +1,6 @@
 import {
   describeBoardLayout,
+  getPreviewLayoutGeometry,
   normalizeCanonicalLayoutId,
   type LightingFormFactor,
 } from '../data/keyboardLayouts';
@@ -10,6 +11,14 @@ import {
   saveLightingGalleryNative,
 } from './desktopHid';
 import { hexToRgbColor, normalizeHexColor, rgbColorToHex } from './profileLibrary';
+import {
+  BinReader,
+  BinWriter,
+  base64UrlToBytes,
+  bytesToBase64Url,
+  deflateBytes,
+  inflateBytes,
+} from './shareCodec';
 import type { RgbColor } from './types';
 
 export const LIGHTING_GALLERY_STORAGE_KEY = 'gauss-lighting-gallery-v1';
@@ -450,50 +459,6 @@ export function parseLightingLayoutFromJson(
   return normalized;
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function base64UrlToBytes(b64: string): Uint8Array {
-  const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64.length % 4)) % 4);
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
-async function deflateBytes(input: Uint8Array): Promise<Uint8Array | null> {
-  if (typeof CompressionStream === 'undefined') return null;
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    await writer.write(new Uint8Array(input));
-    await writer.close();
-    const buf = await new Response(cs.readable).arrayBuffer();
-    return new Uint8Array(buf);
-  } catch {
-    return null;
-  }
-}
-
-async function inflateBytes(input: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Browser does not support decompressing share codes');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  await writer.write(new Uint8Array(input));
-  await writer.close();
-  const buf = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(buf);
-}
-
 interface CompactSharePayload {
   v: 1;
   n: string;
@@ -507,51 +472,294 @@ interface CompactSharePayload {
   c: Record<string, number>;
 }
 
-/**
- * Encodes a lighting layout into a compact, paste-friendly share code (`GAUSS-RGB1:...`).
- * Uses palette indexing + deflate-raw compression so even a 108-key layout stays short.
- */
-export async function encodeLightingShareCode(layout: SavedLightingLayout): Promise<string> {
-  const palette: string[] = [];
-  const palIdx = new Map<string, number>();
-  const indexedColors: Record<string, number> = {};
+const LIGHTING_BIN_V2 = 0x02;
 
-  for (const [token, rawHex] of Object.entries(layout.colors)) {
-    const hex = normalizeHexColor(rawHex);
-    if (!hex) continue;
-    const short = hex.slice(1);
-    let idx = palIdx.get(short);
-    if (idx === undefined) {
-      idx = palette.length;
-      palette.push(short);
-      palIdx.set(short, idx);
-    }
-    indexedColors[token] = idx;
+function writeLightingHeaderV2(
+  w: BinWriter,
+  layout: SavedLightingLayout,
+  mode: 0 | 1 | 2 | 3,
+  hasExtra: boolean
+): void {
+  const phys = layout.physicalLayout === 'ansi' ? 1 : layout.physicalLayout === 'jis' ? 2 : 0;
+  w.u8(LIGHTING_BIN_V2);
+  w.u8(phys | (mode << 2) | (hasExtra ? 16 : 0));
+  w.str(layout.layoutId);
+  w.str(layout.name);
+  w.str(layout.author ?? '');
+  w.str(layout.notes ?? '');
+  w.u8(Math.min(255, layout.tags.length));
+  for (const tag of layout.tags) w.str(tag);
+}
+
+function writeExtraTokensV2(w: BinWriter, extra: [string, RgbColor][]): void {
+  w.varint(extra.length);
+  for (const [tok, rgb] of extra) {
+    w.str(tok);
+    w.u8(rgb.r);
+    w.u8(rgb.g);
+    w.u8(rgb.b);
   }
-
-  const compact: CompactSharePayload = {
-    v: 1,
-    n: layout.name,
-    ...(layout.author ? { a: layout.author } : {}),
-    ...(layout.notes ? { d: layout.notes } : {}),
-    ...(layout.tags.length > 0 ? { t: layout.tags } : {}),
-    l: layout.layoutId,
-    p: layout.physicalLayout,
-    pal: palette,
-    c: indexedColors,
-  };
-
-  const utf8 = new TextEncoder().encode(JSON.stringify(compact));
-  const compressed = await deflateBytes(utf8);
-  if (compressed && compressed.length < utf8.length) {
-    return `GAUSS-RGB1:${bytesToBase64Url(compressed)}`;
-  }
-  return `GAUSS-RGB1U:${bytesToBase64Url(utf8)}`;
 }
 
 /**
- * Decodes a `GAUSS-RGB1:...` / `GAUSS-RGB1U:...` share code (or raw exported JSON)
- * into a ready-to-preview `SavedLightingLayout`.
+ * Encodes a lighting layout into a compact, paste-friendly share code (`GAUSS-RGB1:...`).
+ * Uses v2 binary encoding (auto-selecting the smallest of Planar Delta-RGB, 4/8-bit Packed
+ * Palette, or Sparse Majority Palette) + deflate-raw compression.
+ */
+export async function encodeLightingShareCode(layout: SavedLightingLayout): Promise<string> {
+  const geom = getPreviewLayoutGeometry(layout.layoutId);
+  const candidates: Uint8Array[] = [];
+
+  if (geom && geom.keys.length > 0 && geom.keys.length <= 255) {
+    const tokenMap = buildCanonicalKeyTokens(geom.keys);
+    const templateTokens: string[] = [];
+    const templateSet = new Set<string>();
+    for (const k of geom.keys) {
+      const tok = tokenMap.get(k.keyIdx);
+      if (tok) {
+        templateTokens.push(tok);
+        templateSet.add(tok);
+      }
+    }
+
+    const rgbList: RgbColor[] = templateTokens.map((tok) => {
+      const parsed = layout.colors[tok] ? hexToRgbColor(layout.colors[tok]) : null;
+      return parsed ?? { r: 0, g: 0, b: 0 };
+    });
+
+    const extra: [string, RgbColor][] = [];
+    for (const [tok, rawHex] of Object.entries(layout.colors)) {
+      if (templateSet.has(tok)) continue;
+      const parsed = hexToRgbColor(rawHex);
+      if (parsed) extra.push([tok, parsed]);
+    }
+    const hasExtra = extra.length > 0;
+
+    // Mode 0: Planar Delta-RGB (optimal for gradients)
+    {
+      const w = new BinWriter();
+      writeLightingHeaderV2(w, layout, 0, hasExtra);
+      const channels: ('r' | 'g' | 'b')[] = ['r', 'g', 'b'];
+      for (const ch of channels) {
+        let prev = 0;
+        for (const rgb of rgbList) {
+          w.u8((rgb[ch] - prev) & 0xff);
+          prev = rgb[ch];
+        }
+      }
+      if (hasExtra) writeExtraTokensV2(w, extra);
+      candidates.push(w.finish());
+    }
+
+    // Build frequency-sorted palette for Modes 1 & 2
+    const counts = new Map<number, number>();
+    for (const rgb of rgbList) {
+      const key = (rgb.r << 16) | (rgb.g << 8) | rgb.b;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const pal = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+
+    if (pal.length <= 255) {
+      const palMap = new Map<number, number>(pal.map((k, i) => [k, i]));
+      const indices = rgbList.map((rgb) => palMap.get((rgb.r << 16) | (rgb.g << 8) | rgb.b) ?? 0);
+
+      // Mode 1: Packed Palette (4-bit if <=16 colors, else 8-bit)
+      {
+        const w = new BinWriter();
+        writeLightingHeaderV2(w, layout, 1, hasExtra);
+        w.u8(pal.length);
+        for (const c of pal) {
+          w.u8((c >>> 16) & 0xff);
+          w.u8((c >>> 8) & 0xff);
+          w.u8(c & 0xff);
+        }
+        if (pal.length <= 16) {
+          for (let i = 0; i < indices.length; i += 2) {
+            w.u8(((indices[i] & 0x0f) << 4) | ((indices[i + 1] ?? 0) & 0x0f));
+          }
+        } else {
+          for (const idx of indices) w.u8(idx);
+        }
+        if (hasExtra) writeExtraTokensV2(w, extra);
+        candidates.push(w.finish());
+      }
+
+      // Mode 2: Sparse Majority Palette (pal[0] baseline + [slotIdx, palIdx] deltas)
+      {
+        const sparse: [number, number][] = [];
+        for (let i = 0; i < indices.length; i++) {
+          if (indices[i] !== 0) sparse.push([i, indices[i]]);
+        }
+        const w = new BinWriter();
+        writeLightingHeaderV2(w, layout, 2, hasExtra);
+        w.u8(pal.length);
+        for (const c of pal) {
+          w.u8((c >>> 16) & 0xff);
+          w.u8((c >>> 8) & 0xff);
+          w.u8(c & 0xff);
+        }
+        w.varint(sparse.length);
+        for (const [slotIdx, palIdx] of sparse) {
+          w.u8(slotIdx);
+          w.u8(palIdx);
+        }
+        if (hasExtra) writeExtraTokensV2(w, extra);
+        candidates.push(w.finish());
+      }
+    }
+  } else {
+    // Fallback Mode 3: Token-keyed binary for unknown custom layoutIds
+    const w = new BinWriter();
+    const entries: [string, RgbColor][] = [];
+    for (const [tok, rawHex] of Object.entries(layout.colors)) {
+      const parsed = hexToRgbColor(rawHex);
+      if (parsed) entries.push([tok, parsed]);
+    }
+    writeLightingHeaderV2(w, layout, 3, false);
+    writeExtraTokensV2(w, entries);
+    candidates.push(w.finish());
+  }
+
+  let bestBytes: Uint8Array | null = null;
+  let bestCompressed = false;
+  for (const raw of candidates) {
+    const compressed = await deflateBytes(raw);
+    const useComp = Boolean(compressed && compressed.length < raw.length);
+    const chosen = useComp ? compressed! : raw;
+    if (!bestBytes || chosen.length < bestBytes.length) {
+      bestBytes = chosen;
+      bestCompressed = useComp;
+    }
+  }
+
+  return `${bestCompressed ? 'GAUSS-RGB1:' : 'GAUSS-RGB1U:'}${bytesToBase64Url(bestBytes!)}`;
+}
+
+function decodeLightingBinaryV2(bytes: Uint8Array): SavedLightingLayout {
+  const r = new BinReader(bytes);
+  const ver = r.u8();
+  if (ver !== LIGHTING_BIN_V2) {
+    throw new Error('Corrupted Gauss lighting share code');
+  }
+  const flags = r.u8();
+  const physCode = flags & 0x03;
+  const physicalLayout: PhysicalLayout =
+    physCode === 1 ? 'ansi' : physCode === 2 ? 'jis' : 'iso';
+  const mode = (flags >>> 2) & 0x03;
+  const hasExtra = (flags & 16) !== 0;
+
+  const layoutId = r.str();
+  const name = r.str();
+  const author = r.str();
+  const notes = r.str();
+  const tagCount = r.u8();
+  const tags: string[] = [];
+  for (let i = 0; i < tagCount; i++) tags.push(r.str());
+
+  const colors: Record<string, string> = {};
+
+  if (mode === 3) {
+    const count = r.varint();
+    for (let i = 0; i < count; i++) {
+      const tok = r.str();
+      const rgb = { r: r.u8(), g: r.u8(), b: r.u8() };
+      colors[tok] = rgbColorToHex(rgb);
+    }
+  } else {
+    const geom = getPreviewLayoutGeometry(layoutId);
+    if (!geom || geom.keys.length === 0) {
+      throw new Error(`Unknown lighting layout "${layoutId}" in share code`);
+    }
+    const tokenMap = buildCanonicalKeyTokens(geom.keys);
+    const templateTokens: string[] = [];
+    for (const k of geom.keys) {
+      const tok = tokenMap.get(k.keyIdx);
+      if (tok) templateTokens.push(tok);
+    }
+    const n = templateTokens.length;
+
+    if (mode === 0) {
+      const chData: [number[], number[], number[]] = [[], [], []];
+      for (let ch = 0; ch < 3; ch++) {
+        let prev = 0;
+        for (let i = 0; i < n; i++) {
+          prev = (prev + r.u8()) & 0xff;
+          chData[ch].push(prev);
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        colors[templateTokens[i]] = rgbColorToHex({
+          r: chData[0][i],
+          g: chData[1][i],
+          b: chData[2][i],
+        });
+      }
+    } else if (mode === 1 || mode === 2) {
+      const palLen = r.u8();
+      const pal: string[] = [];
+      for (let i = 0; i < palLen; i++) {
+        pal.push(rgbColorToHex({ r: r.u8(), g: r.u8(), b: r.u8() }));
+      }
+      if (mode === 1) {
+        if (palLen <= 16) {
+          for (let i = 0; i < n; i += 2) {
+            const packed = r.u8();
+            const hi = (packed >>> 4) & 0x0f;
+            const lo = packed & 0x0f;
+            colors[templateTokens[i]] = pal[hi] ?? '#000000';
+            if (i + 1 < n) {
+              colors[templateTokens[i + 1]] = pal[lo] ?? '#000000';
+            }
+          }
+        } else {
+          for (let i = 0; i < n; i++) {
+            colors[templateTokens[i]] = pal[r.u8()] ?? '#000000';
+          }
+        }
+      } else {
+        const baseHex = pal[0] ?? '#000000';
+        for (let i = 0; i < n; i++) colors[templateTokens[i]] = baseHex;
+        const deltaCount = r.varint();
+        for (let i = 0; i < deltaCount; i++) {
+          const slotIdx = r.u8();
+          const palIdx = r.u8();
+          if (slotIdx < n && pal[palIdx]) {
+            colors[templateTokens[slotIdx]] = pal[palIdx];
+          }
+        }
+      }
+    }
+
+    if (hasExtra) {
+      const extraCount = r.varint();
+      for (let i = 0; i < extraCount; i++) {
+        const tok = r.str();
+        colors[tok] = rgbColorToHex({ r: r.u8(), g: r.u8(), b: r.u8() });
+      }
+    }
+  }
+
+  const normalized = normalizeSavedLightingLayout({
+    id: makeLightingLayoutId(),
+    name: name || 'Shared Lighting',
+    author,
+    notes,
+    tags,
+    layoutId,
+    physicalLayout,
+    colors,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  if (!normalized) {
+    throw new Error('Share code contains no valid key colors');
+  }
+  return normalized;
+}
+
+/**
+ * Decodes a `GAUSS-RGB1:...` / `GAUSS-RGB1U:...` share code (v2 binary, v1 JSON,
+ * or raw exported JSON) into a ready-to-preview `SavedLightingLayout`.
  */
 export async function decodeLightingShareCode(rawInput: string): Promise<SavedLightingLayout> {
   const trimmed = rawInput.trim();
@@ -561,18 +769,26 @@ export async function decodeLightingShareCode(rawInput: string): Promise<SavedLi
     return parseLightingLayoutFromJson(trimmed);
   }
 
-  let jsonStr: string;
+  if (trimmed.startsWith('GAUSS-PROF1:') || trimmed.startsWith('GAUSS-PROF1U:')) {
+    throw new Error('This is a Profile Library share code (GAUSS-PROF1). Paste it in Profiles → Import / Code instead.');
+  }
+
+  let payloadBytes: Uint8Array;
   if (trimmed.startsWith('GAUSS-RGB1:')) {
     const b64 = trimmed.slice('GAUSS-RGB1:'.length).replace(/\s+/g, '');
-    const inflated = await inflateBytes(base64UrlToBytes(b64));
-    jsonStr = new TextDecoder().decode(inflated);
+    payloadBytes = await inflateBytes(base64UrlToBytes(b64));
   } else if (trimmed.startsWith('GAUSS-RGB1U:')) {
     const b64 = trimmed.slice('GAUSS-RGB1U:'.length).replace(/\s+/g, '');
-    jsonStr = new TextDecoder().decode(base64UrlToBytes(b64));
+    payloadBytes = base64UrlToBytes(b64);
   } else {
     throw new Error('Unrecognized share code format (expected GAUSS-RGB1:...)');
   }
 
+  if (payloadBytes.length > 0 && payloadBytes[0] === LIGHTING_BIN_V2) {
+    return decodeLightingBinaryV2(payloadBytes);
+  }
+
+  const jsonStr = new TextDecoder().decode(payloadBytes);
   const compact = JSON.parse(jsonStr) as Partial<CompactSharePayload>;
   if (
     !compact ||

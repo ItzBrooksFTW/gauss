@@ -134,9 +134,9 @@ import {
   loadLocalProfileLibrary,
   loadLocalProfileLibraryFromCache,
   makeProfileId,
-  parseImportedLocalProfile,
   persistLocalProfileLibrary,
   removeProfileFromSlotBindings,
+  sanitizeProfileAuthor,
   sanitizeProfileName,
   sanitizeProfileTags,
   serializeLocalProfileForExport,
@@ -3160,9 +3160,11 @@ function GaussApp() {
     const gpSlot = meta.includeGamepad
       ? (JSON.parse(JSON.stringify(gamepadStoreRef.current.profiles[p])) as GamepadProfileSlot)
       : undefined;
+    const cleanAuthor = sanitizeProfileAuthor(meta.author);
     const newProfile: LocalProfile = {
       id: makeProfileId(),
       name: sanitizeProfileName(meta.name, `Profile P${p + 1}`),
+      ...(cleanAuthor ? { author: cleanAuthor } : {}),
       notes: meta.notes.trim().slice(0, 240),
       tags: sanitizeProfileTags(meta.tags),
       color: meta.color,
@@ -3214,8 +3216,9 @@ function GaussApp() {
 
   const handleUpdateLibraryProfileMeta = (
     id: string,
-    patch: Pick<LocalProfile, 'name' | 'notes' | 'tags' | 'color' | 'customColor'>
+    patch: Pick<LocalProfile, 'name' | 'author' | 'notes' | 'tags' | 'color' | 'customColor'>
   ) => {
+    const cleanAuthor = sanitizeProfileAuthor(patch.author ?? '');
     commitProfileLibrary((prev) => ({
       ...prev,
       profiles: prev.profiles.map((pr) =>
@@ -3223,6 +3226,7 @@ function GaussApp() {
           ? {
               ...pr,
               name: sanitizeProfileName(patch.name, pr.name),
+              author: cleanAuthor || undefined,
               notes: patch.notes.trim().slice(0, 240),
               tags: sanitizeProfileTags(patch.tags),
               color: patch.color,
@@ -3294,18 +3298,18 @@ function GaussApp() {
     }
   };
 
-  const handleImportLibraryProfileFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const imported = parseImportedLocalProfile(text, file.name);
-      commitProfileLibrary((prev) => ({
-        ...prev,
-        profiles: [imported, ...prev.profiles],
-      }));
-      flashStatus(`Imported "${imported.name}" into Local Profile Library`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  const handleImportLibraryProfile = (profile: LocalProfile): LocalProfile => {
+    const item: LocalProfile = {
+      ...profile,
+      id: makeProfileId(),
+      updatedAt: Date.now(),
+    };
+    commitProfileLibrary((prev) => ({
+      ...prev,
+      profiles: [item, ...prev.profiles],
+    }));
+    flashStatus(`Imported "${item.name}" into Local Profile Library`);
+    return item;
   };
 
   const handleApplyLibraryProfile = async (profile: LocalProfile, opts: ApplyProfileOptions) => {
@@ -6126,7 +6130,7 @@ function GaussApp() {
                   onDuplicateProfile={handleDuplicateLibraryProfile}
                   onDeleteProfile={handleDeleteLibraryProfile}
                   onExportProfile={handleExportLibraryProfile}
-                  onImportProfileFile={handleImportLibraryProfileFile}
+                  onImportProfile={handleImportLibraryProfile}
                   onApplyProfileToSlot={handleApplyLibraryProfile}
                   onChangeAutoProfileConfig={handleChangeAutoProfileConfig}
                   onNotify={flashStatus}

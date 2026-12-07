@@ -5,7 +5,18 @@ import {
   saveProfileLibraryNative,
   type GamepadProfileSlot,
 } from './desktopHid';
-import type { KeyHallConfig, KeyboardSnapshot, RgbSettings } from './types';
+import { buildSlotsFromDefaultMatrix } from './rongyuan/matrix';
+import { resolveRongyuanProfileByDevId } from './rongyuan/registry';
+import type { RongyuanMatrixSlot } from './rongyuan/types';
+import {
+  BinReader,
+  BinWriter,
+  base64UrlToBytes,
+  bytesToBase64Url,
+  deflateBytes,
+  inflateBytes,
+} from './shareCodec';
+import type { DeviceInfo, KeyHallConfig, KeyboardSnapshot, RgbColor, RgbSettings } from './types';
 
 export const PROFILE_LIBRARY_STORAGE_KEY = 'gauss-profile-library-v1';
 
@@ -84,6 +95,8 @@ export function getProfileHexColor(profile: Pick<LocalProfile, 'color' | 'custom
 export interface LocalProfile {
   id: string;
   name: string;
+  /** Optional creator/author name shown when shared */
+  author?: string;
   notes: string;
   tags: string[];
   color: ProfileAccentColor;
@@ -195,6 +208,10 @@ export function makeEmptyProfileLibrary(): LocalProfileLibrary {
 export function sanitizeProfileName(raw: string, fallback = 'Untitled Profile'): string {
   const clean = raw.trim().slice(0, 40);
   return clean || fallback;
+}
+
+export function sanitizeProfileAuthor(raw: string): string {
+  return raw.trim().slice(0, 32);
 }
 
 export function sanitizeProfileTags(tags: string[]): string[] {
@@ -394,9 +411,11 @@ export function normalizeLocalProfile(raw: Partial<LocalProfile> | null | undefi
   };
 
   const now = Date.now();
+  const cleanAuthor = typeof raw.author === 'string' ? sanitizeProfileAuthor(raw.author) : '';
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : makeProfileId(),
     name: sanitizeProfileName(typeof raw.name === 'string' ? raw.name : '', 'Saved Profile'),
+    ...(cleanAuthor ? { author: cleanAuthor } : {}),
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 240) : '',
     tags: Array.isArray(raw.tags)
       ? sanitizeProfileTags(raw.tags.filter((t): t is string => typeof t === 'string'))
@@ -580,6 +599,7 @@ export function serializeLocalProfileForExport(profile: LocalProfile): string {
     gaussLocalProfile: {
       schemaVersion: 1,
       name: profile.name,
+      ...(profile.author ? { author: profile.author } : {}),
       notes: profile.notes,
       tags: profile.tags,
       color: profile.color,
@@ -600,6 +620,7 @@ export function parseImportedLocalProfile(jsonText: string, fileName?: string): 
     gamepadProfile?: GamepadProfileSlot;
     gaussLocalProfile?: {
       name?: string;
+      author?: string;
       notes?: string;
       tags?: string[];
       color?: ProfileAccentColor;
@@ -641,6 +662,7 @@ export function parseImportedLocalProfile(jsonText: string, fileName?: string): 
   const normalized = normalizeLocalProfile({
     id: makeProfileId(),
     name: meta?.name || fallbackName || 'Imported Profile',
+    author: meta?.author ?? '',
     notes: meta?.notes ?? '',
     tags: meta?.tags ?? [],
     color: meta?.color ?? 'sky',
@@ -654,6 +676,1218 @@ export function parseImportedLocalProfile(jsonText: string, fileName?: string): 
 
   if (!normalized) {
     throw new Error('Could not normalize imported profile');
+  }
+  return normalized;
+}
+
+// ============================================================================
+// Compact Shareable Profile Codes (GAUSS-PROF1:... / GAUSS-PROF1U:...)
+// ============================================================================
+
+type CompactRgbTuple = [number, number, number, number, number, number, number, number];
+/**
+ * Compact Hall config tuple:
+ * - 5 elements: [act, rel, rtP, rtR, rtEn] (mode=0, topDz=0, botDz=0, default socd/dks/mt/switch)
+ * - 8 elements: [act, rel, rtP, rtR, rtEn, mode, topDz, botDz] (mode=0, default socd/dks/mt/switch)
+ * - 13 elements: full tuple [act, rel, rtP, rtR, rtEn, mode, topDz, botDz, socd, dksAct, dksActions, mtDelay, swId]
+ */
+type CompactHallTuple =
+  | [number, number, number, number, 0 | 1]
+  | [number, number, number, number, 0 | 1, number, number, number]
+  | [
+      number,
+      number,
+      number,
+      number,
+      0 | 1,
+      number,
+      number,
+      number,
+      number,
+      number,
+      [number, number, number, number],
+      number,
+      number,
+    ];
+type CompactSlotTuple = [number, number, number, number, number];
+type CompactCodeMap = Record<string, number | string>;
+
+interface CompactProfileSharePayload {
+  v: 1 | 2;
+  n: string;
+  a?: string;
+  d?: string;
+  t?: string[];
+  col?: ProfileAccentColor;
+  cc?: string;
+  i: {
+    id: number;
+    fw: string;
+    pt: DeviceInfo['protocolType'];
+    pn: string;
+    tm?: number;
+    mt?: number;
+    kl?: string;
+  };
+  s: [number, number, 0 | 1, 0 | 1, 0 | 1, number, 0 | 1, 0 | 1, 0 | 1, number];
+  rgb: CompactRgbTuple;
+  srgb?: CompactRgbTuple;
+  /** Per-key RGB palette (6-char hex). In v2, pal[0] is majority baseline and pk stores deltas only. */
+  pal?: string[];
+  pk?: Record<string, number>;
+  /** Hall config palette. In v2, hpal[0] is majority baseline and hk stores deltas only. */
+  hpal: CompactHallTuple[];
+  hk?: Record<string, number>;
+  /** v2 optional run-length keyIdx ranges [[start, end], ...] when differing from catalog board defaults */
+  kr?: [number, number][];
+  /** Keymaps: v1 uses `b`, v2 uses `bd` (delta against board defaults) or `b` fallback */
+  km?: {
+    b?: CompactCodeMap;
+    bd?: CompactCodeMap;
+    f1?: CompactCodeMap;
+    f2?: CompactCodeMap;
+  };
+  as?: Partial<Record<'0' | '1' | '2' | '3', CompactCodeMap>>;
+  sl?: CompactSlotTuple[];
+  gp?: GamepadProfileSlot;
+}
+
+interface DefaultBoardMatrixInfo {
+  keyIndices: number[];
+  defaultCodes: Record<number, number>;
+  slots?: RongyuanMatrixSlot[];
+  productName: string;
+  protocolType: DeviceInfo['protocolType'];
+  profileMaxTravelMm: number;
+  keyLayout?: string;
+}
+
+async function resolveDefaultBoardMatrix(deviceId: number): Promise<DefaultBoardMatrixInfo | null> {
+  if (deviceId === 2704) {
+    const keyIndices: number[] = [];
+    const defaultCodes: Record<number, number> = {};
+    for (const k of UK_ISO_KEYS) {
+      keyIndices.push(k.keyIdx);
+      defaultCodes[k.keyIdx] = k.defaultCode >>> 0;
+    }
+    keyIndices.sort((a, b) => a - b);
+    return {
+      keyIndices,
+      defaultCodes,
+      productName: 'Akko MOD007S V3 HE / YOTD V2',
+      protocolType: 'akko-v509',
+      profileMaxTravelMm: 3.3,
+    };
+  }
+  const boardProfile = await resolveRongyuanProfileByDevId(deviceId, true);
+  if (!boardProfile) return null;
+  const slots = buildSlotsFromDefaultMatrix(boardProfile.defaultMatrix);
+  const keyIndices: number[] = [];
+  const defaultCodes: Record<number, number> = {};
+  for (const s of slots) {
+    keyIndices.push(s.keyIdx);
+    defaultCodes[s.keyIdx] = s.defaultCode >>> 0;
+  }
+  keyIndices.sort((a, b) => a - b);
+  return {
+    keyIndices,
+    defaultCodes,
+    slots,
+    productName: boardProfile.displayName,
+    protocolType: 'rongyuan-config',
+    profileMaxTravelMm: boardProfile.travelSetting.maxTravelMm || 4.0,
+    keyLayout: boardProfile.keyLayout,
+  };
+}
+
+function encodeKeyRanges(sortedIndices: number[]): [number, number][] {
+  if (sortedIndices.length === 0) return [];
+  const ranges: [number, number][] = [];
+  let start = sortedIndices[0];
+  let prev = sortedIndices[0];
+  for (let i = 1; i < sortedIndices.length; i++) {
+    const cur = sortedIndices[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push([start, prev]);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push([start, prev]);
+  return ranges;
+}
+
+function decodeKeyRanges(ranges: unknown): number[] {
+  if (!Array.isArray(ranges)) return [];
+  const out: number[] = [];
+  for (const r of ranges) {
+    if (!Array.isArray(r) || r.length < 2) continue;
+    const a = Number(r[0]);
+    const b = Number(r[1]);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a > b || b - a > 256) continue;
+    for (let k = a; k <= b; k++) out.push(k);
+  }
+  return out;
+}
+
+function sameSortedNumbers(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameSlotsAsDefault(
+  snapSlots: RongyuanMatrixSlot[],
+  defaultSlots: RongyuanMatrixSlot[]
+): boolean {
+  if (snapSlots.length !== defaultSlots.length) return false;
+  for (let i = 0; i < snapSlots.length; i++) {
+    const a = snapSlots[i];
+    const b = defaultSlots[i];
+    if (a.keyIdx !== b.keyIdx || (a.defaultCode >>> 0) !== (b.defaultCode >>> 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function packHallTuple(cfg: KeyHallConfig): CompactHallTuple {
+  const dksAct = Array.isArray(cfg.dksActions) ? cfg.dksActions : [0, 0, 0, 0];
+  const d0 = dksAct[0] ?? 0;
+  const d1 = dksAct[1] ?? 0;
+  const d2 = dksAct[2] ?? 0;
+  const d3 = dksAct[3] ?? 0;
+  const isNormalDefaults =
+    cfg.mode === 0 &&
+    cfg.socdPartnerIdx === 0xff &&
+    d0 === 0 &&
+    d1 === 0 &&
+    d2 === 0 &&
+    d3 === 0 &&
+    cfg.modTapDelay === 40 &&
+    cfg.switchTypeId === 0x3f;
+  if (isNormalDefaults) {
+    if (cfg.topDeadzoneUnits === 0 && cfg.bottomDeadzoneUnits === 0) {
+      return [
+        cfg.actuationUnits,
+        cfg.releaseUnits,
+        cfg.rtPressUnits,
+        cfg.rtReleaseUnits,
+        cfg.rtEnabled ? 1 : 0,
+      ];
+    }
+    return [
+      cfg.actuationUnits,
+      cfg.releaseUnits,
+      cfg.rtPressUnits,
+      cfg.rtReleaseUnits,
+      cfg.rtEnabled ? 1 : 0,
+      0,
+      cfg.topDeadzoneUnits,
+      cfg.bottomDeadzoneUnits,
+    ];
+  }
+  return [
+    cfg.actuationUnits,
+    cfg.releaseUnits,
+    cfg.rtPressUnits,
+    cfg.rtReleaseUnits,
+    cfg.rtEnabled ? 1 : 0,
+    cfg.mode,
+    cfg.topDeadzoneUnits,
+    cfg.bottomDeadzoneUnits,
+    cfg.socdPartnerIdx,
+    cfg.dksActuationUnits,
+    [d0, d1, d2, d3],
+    cfg.modTapDelay,
+    cfg.switchTypeId,
+  ];
+}
+
+function unpackHallTuple(keyIdx: number, tuple: unknown, defaultDksUnits: number): KeyHallConfig | null {
+  if (!Array.isArray(tuple) || tuple.length < 5) return null;
+  const dksAct = tuple.length >= 11 && Array.isArray(tuple[10]) ? tuple[10] : [0, 0, 0, 0];
+  return {
+    keyIdx,
+    actuationUnits: Number(tuple[0]) || 400,
+    releaseUnits: Number(tuple[1]) || 400,
+    rtPressUnits: Number(tuple[2]) || 40,
+    rtReleaseUnits: Number(tuple[3]) || 40,
+    rtEnabled: Boolean(tuple[4]),
+    mode: (tuple.length >= 6 ? Number(tuple[5]) : 0) as KeyHallConfig['mode'],
+    topDeadzoneUnits: tuple.length >= 7 ? Number(tuple[6]) || 0 : 0,
+    bottomDeadzoneUnits: tuple.length >= 8 ? Number(tuple[7]) || 0 : 0,
+    socdPartnerIdx: tuple.length >= 9 ? Number(tuple[8]) : 0xff,
+    dksActuationUnits: tuple.length >= 10 ? Number(tuple[9]) || defaultDksUnits : defaultDksUnits,
+    dksActions: [
+      Number(dksAct[0]) || 0,
+      Number(dksAct[1]) || 0,
+      Number(dksAct[2]) || 0,
+      Number(dksAct[3]) || 0,
+    ],
+    modTapDelay: tuple.length >= 12 ? Number(tuple[11]) || 40 : 40,
+    switchTypeId: tuple.length >= 13 ? Number(tuple[12]) : 0x3f,
+  };
+}
+
+function unpackRgbTuple(t: unknown): Partial<RgbSettings> | undefined {
+  if (!Array.isArray(t) || t.length < 8) return undefined;
+  return {
+    mode: Number(t[0]) || 0,
+    brightness: Number(t[1]) || 0,
+    speed: Number(t[2]) || 0,
+    colorPreset: Number(t[3]) || 0,
+    direction: Number(t[4]) || 0,
+    r: Number(t[5]) || 0,
+    g: Number(t[6]) || 0,
+    b: Number(t[7]) || 0,
+  };
+}
+
+function recordsEqualNum(
+  a: Record<number, number> | undefined,
+  b: Record<number, number> | undefined
+): boolean {
+  const keysA = a ? Object.keys(a) : [];
+  const keysB = b ? Object.keys(b) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if ((a as Record<string, number>)[k] !== (b as Record<string, number>)[k]) return false;
+  }
+  return true;
+}
+
+function decodeCodeVal(raw: number | string): number {
+  if (typeof raw === 'string') return parseInt(raw, 16) >>> 0;
+  return Number(raw) >>> 0;
+}
+
+function decodeCodeMap(raw: CompactCodeMap | undefined): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const numK = Number(k);
+    if (Number.isFinite(numK)) out[numK] = decodeCodeVal(v);
+  }
+  return out;
+}
+
+const PROFILE_BIN_V3 = 0x03;
+const PROTOCOL_TYPES: readonly DeviceInfo['protocolType'][] = [
+  'akko-v509',
+  'rongyuan-config',
+  'custom-v1',
+  'simulator',
+];
+const STANDARD_TRAVEL_MULTS = [200, 1000, 100, 10] as const;
+
+function writeRgbBin(w: BinWriter, rgb: RgbSettings): void {
+  w.u8(rgb.mode);
+  w.u8((rgb.brightness & 0x0f) | ((rgb.speed & 0x0f) << 4));
+  w.u8((rgb.colorPreset & 0x0f) | ((rgb.direction & 0x0f) << 4));
+  w.u8(rgb.r);
+  w.u8(rgb.g);
+  w.u8(rgb.b);
+}
+
+function readRgbBin(r: BinReader): RgbSettings {
+  const mode = r.u8();
+  const bs = r.u8();
+  const cd = r.u8();
+  return normalizeRgbSettings({
+    mode,
+    brightness: bs & 0x0f,
+    speed: (bs >>> 4) & 0x0f,
+    colorPreset: cd & 0x0f,
+    direction: (cd >>> 4) & 0x0f,
+    r: r.u8(),
+    g: r.u8(),
+    b: r.u8(),
+  });
+}
+
+function writeHallConfigBin(w: BinWriter, cfg: KeyHallConfig): void {
+  const dksAct = Array.isArray(cfg.dksActions) ? cfg.dksActions : [0, 0, 0, 0];
+  const d0 = dksAct[0] ?? 0;
+  const d1 = dksAct[1] ?? 0;
+  const d2 = dksAct[2] ?? 0;
+  const d3 = dksAct[3] ?? 0;
+  const hasDeadzones = cfg.topDeadzoneUnits !== 0 || cfg.bottomDeadzoneUnits !== 0;
+  const hasNonNormal =
+    cfg.mode !== 0 ||
+    cfg.socdPartnerIdx !== 0xff ||
+    d0 !== 0 ||
+    d1 !== 0 ||
+    d2 !== 0 ||
+    d3 !== 0 ||
+    cfg.modTapDelay !== 40 ||
+    cfg.switchTypeId !== 0x3f;
+  const sameActRel = cfg.releaseUnits === cfg.actuationUnits;
+  const sameRtPR = cfg.rtReleaseUnits === cfg.rtPressUnits;
+
+  const hFlags =
+    (cfg.rtEnabled ? 1 : 0) |
+    (hasDeadzones ? 2 : 0) |
+    (hasNonNormal ? 4 : 0) |
+    (sameActRel ? 8 : 0) |
+    (sameRtPR ? 16 : 0);
+
+  w.u8(hFlags);
+  w.varint(cfg.actuationUnits);
+  if (!sameActRel) w.varint(cfg.releaseUnits);
+  w.varint(cfg.rtPressUnits);
+  if (!sameRtPR) w.varint(cfg.rtReleaseUnits);
+  if (hasDeadzones) {
+    w.varint(cfg.topDeadzoneUnits);
+    w.varint(cfg.bottomDeadzoneUnits);
+  }
+  if (hasNonNormal) {
+    w.u8(cfg.mode);
+    w.u8(cfg.socdPartnerIdx);
+    w.varint(cfg.dksActuationUnits);
+    w.u8((d0 & 3) | ((d1 & 3) << 2) | ((d2 & 3) << 4) | ((d3 & 3) << 6));
+    w.u8(cfg.modTapDelay);
+    w.u8(cfg.switchTypeId);
+  }
+}
+
+function readHallConfigBin(r: BinReader, defaultDksUnits: number): Omit<KeyHallConfig, 'keyIdx'> {
+  const hFlags = r.u8();
+  const rtEnabled = (hFlags & 1) !== 0;
+  const hasDeadzones = (hFlags & 2) !== 0;
+  const hasNonNormal = (hFlags & 4) !== 0;
+  const sameActRel = (hFlags & 8) !== 0;
+  const sameRtPR = (hFlags & 16) !== 0;
+
+  const actuationUnits = r.varint();
+  const releaseUnits = sameActRel ? actuationUnits : r.varint();
+  const rtPressUnits = r.varint();
+  const rtReleaseUnits = sameRtPR ? rtPressUnits : r.varint();
+  const topDeadzoneUnits = hasDeadzones ? r.varint() : 0;
+  const bottomDeadzoneUnits = hasDeadzones ? r.varint() : 0;
+
+  let mode: KeyHallConfig['mode'] = 0;
+  let socdPartnerIdx = 0xff;
+  let dksActuationUnits = defaultDksUnits;
+  let dksActions: [number, number, number, number] = [0, 0, 0, 0];
+  let modTapDelay = 40;
+  let switchTypeId = 0x3f;
+
+  if (hasNonNormal) {
+    mode = r.u8() as KeyHallConfig['mode'];
+    socdPartnerIdx = r.u8();
+    dksActuationUnits = r.varint();
+    const packedDks = r.u8();
+    dksActions = [
+      packedDks & 3,
+      (packedDks >>> 2) & 3,
+      (packedDks >>> 4) & 3,
+      (packedDks >>> 6) & 3,
+    ];
+    modTapDelay = r.u8();
+    switchTypeId = r.u8();
+  }
+
+  return {
+    actuationUnits,
+    releaseUnits,
+    rtPressUnits,
+    rtReleaseUnits,
+    rtEnabled,
+    mode,
+    topDeadzoneUnits,
+    bottomDeadzoneUnits,
+    socdPartnerIdx,
+    dksActuationUnits,
+    dksActions,
+    modTapDelay,
+    switchTypeId,
+  };
+}
+
+function writeCodeMapBin(w: BinWriter, entries: [number, number][]): void {
+  w.varint(entries.length);
+  for (const [keyIdx, code] of entries) {
+    w.u8(keyIdx);
+    w.varint(code >>> 0);
+  }
+}
+
+function readCodeMapBin(r: BinReader): Record<number, number> {
+  const count = r.varint();
+  const out: Record<number, number> = {};
+  for (let i = 0; i < count; i++) {
+    const keyIdx = r.u8();
+    out[keyIdx] = r.varint() >>> 0;
+  }
+  return out;
+}
+
+function writePerKeyRgbBin(w: BinWriter, keyIndices: number[], perKeyRgb: Record<number, RgbColor>): void {
+  const rgbList: RgbColor[] = keyIndices.map((k) => perKeyRgb[k] ?? { r: 0, g: 0, b: 0 });
+  const counts = new Map<number, number>();
+  for (const c of rgbList) {
+    const k = (c.r << 16) | (c.g << 8) | c.b;
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const pal = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  const palMap = new Map<number, number>(pal.map((k, i) => [k, i]));
+  const indices = rgbList.map((c) => palMap.get((c.r << 16) | (c.g << 8) | c.b) ?? 0);
+
+  // Pick smallest raw encoding: 0=sparse majority, 1=packed 4/8-bit, 2=planar delta RGB
+  const sparsePairs: [number, number][] = [];
+  for (let i = 0; i < indices.length; i++) {
+    if (indices[i] !== 0) sparsePairs.push([i, indices[i]]);
+  }
+  const canPalette = pal.length <= 255;
+  const sparseBytes = canPalette ? 2 + pal.length * 3 + sparsePairs.length * 2 : Infinity;
+  const packedBytes = canPalette
+    ? 2 + pal.length * 3 + (pal.length <= 16 ? Math.ceil(indices.length / 2) : indices.length)
+    : Infinity;
+  const planarBytes = 1 + rgbList.length * 3;
+
+  if (sparseBytes <= packedBytes && sparseBytes <= planarBytes) {
+    w.u8(0);
+    w.u8(pal.length);
+    for (const c of pal) {
+      w.u8((c >>> 16) & 0xff);
+      w.u8((c >>> 8) & 0xff);
+      w.u8(c & 0xff);
+    }
+    w.varint(sparsePairs.length);
+    for (const [slotPos, palIdx] of sparsePairs) {
+      w.u8(slotPos);
+      w.u8(palIdx);
+    }
+  } else if (packedBytes <= planarBytes) {
+    w.u8(1);
+    w.u8(pal.length);
+    for (const c of pal) {
+      w.u8((c >>> 16) & 0xff);
+      w.u8((c >>> 8) & 0xff);
+      w.u8(c & 0xff);
+    }
+    if (pal.length <= 16) {
+      for (let i = 0; i < indices.length; i += 2) {
+        w.u8(((indices[i] & 0x0f) << 4) | ((indices[i + 1] ?? 0) & 0x0f));
+      }
+    } else {
+      for (const idx of indices) w.u8(idx);
+    }
+  } else {
+    w.u8(2);
+    const channels: ('r' | 'g' | 'b')[] = ['r', 'g', 'b'];
+    for (const ch of channels) {
+      let prev = 0;
+      for (const rgb of rgbList) {
+        w.u8((rgb[ch] - prev) & 0xff);
+        prev = rgb[ch];
+      }
+    }
+  }
+}
+
+function readPerKeyRgbBin(r: BinReader, keyIndices: number[]): Record<number, RgbColor> {
+  const mode = r.u8();
+  const out: Record<number, RgbColor> = {};
+  const n = keyIndices.length;
+
+  if (mode === 0 || mode === 1) {
+    const palLen = r.u8();
+    const pal: RgbColor[] = [];
+    for (let i = 0; i < palLen; i++) {
+      pal.push({ r: r.u8(), g: r.u8(), b: r.u8() });
+    }
+    if (mode === 0) {
+      const base = pal[0] ?? { r: 0, g: 0, b: 0 };
+      for (const k of keyIndices) out[k] = { ...base };
+      const count = r.varint();
+      for (let i = 0; i < count; i++) {
+        const pos = r.u8();
+        const palIdx = r.u8();
+        if (pos < n && pal[palIdx]) {
+          out[keyIndices[pos]] = { ...pal[palIdx] };
+        }
+      }
+    } else if (palLen <= 16) {
+      for (let i = 0; i < n; i += 2) {
+        const packed = r.u8();
+        out[keyIndices[i]] = { ...(pal[(packed >>> 4) & 0x0f] ?? { r: 0, g: 0, b: 0 }) };
+        if (i + 1 < n) {
+          out[keyIndices[i + 1]] = { ...(pal[packed & 0x0f] ?? { r: 0, g: 0, b: 0 }) };
+        }
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        out[keyIndices[i]] = { ...(pal[r.u8()] ?? { r: 0, g: 0, b: 0 }) };
+      }
+    }
+  } else if (mode === 2) {
+    const chData: [number[], number[], number[]] = [[], [], []];
+    for (let ch = 0; ch < 3; ch++) {
+      let prev = 0;
+      for (let i = 0; i < n; i++) {
+        prev = (prev + r.u8()) & 0xff;
+        chData[ch].push(prev);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      out[keyIndices[i]] = { r: chData[0][i], g: chData[1][i], b: chData[2][i] };
+    }
+  }
+  return out;
+}
+
+/**
+ * Encodes a LocalProfile into an ultra-compact, paste-friendly share code (`GAUSS-PROF1:...`).
+ * Uses v3 binary encoding with catalog board reconstruction, delta-encoded base keymaps,
+ * majority-baseline Hall & per-key RGB palettes, and deflate-raw compression.
+ */
+export async function encodeProfileShareCode(profile: LocalProfile): Promise<string> {
+  const snap = profile.snapshot;
+  const deviceId = snap.info.deviceId ?? 2704;
+  const boardDefaults = await resolveDefaultBoardMatrix(deviceId);
+
+  // Deduplicate Hall key configs via frequency-sorted palette (hpal[0] = majority baseline)
+  const rawHallEntries: { keyIdx: number; sig: string; cfg: KeyHallConfig }[] = [];
+  const hallCounts = new Map<string, { cfg: KeyHallConfig; count: number }>();
+  for (const cfg of Object.values(snap.keys ?? {})) {
+    const sig = JSON.stringify(packHallTuple(cfg));
+    rawHallEntries.push({ keyIdx: cfg.keyIdx, sig, cfg });
+    const prev = hallCounts.get(sig);
+    if (prev) prev.count += 1;
+    else hallCounts.set(sig, { cfg, count: 1 });
+  }
+  const sortedHallPalette = [...hallCounts.entries()].sort((a, b) => b[1].count - a[1].count);
+  const hpalCfgs = sortedHallPalette.map(([, v]) => v.cfg);
+  const hpalIdx = new Map<string, number>(sortedHallPalette.map(([sig], idx) => [sig, idx]));
+
+  const hkDeltas: [number, number][] = [];
+  const keyIndices = rawHallEntries.map((e) => e.keyIdx).sort((a, b) => a - b);
+  for (const entry of rawHallEntries) {
+    const idx = hpalIdx.get(entry.sig) ?? 0;
+    if (idx !== 0) hkDeltas.push([entry.keyIdx, idx]);
+  }
+  const kr =
+    !boardDefaults || !sameSortedNumbers(keyIndices, boardDefaults.keyIndices)
+      ? encodeKeyRanges(keyIndices)
+      : undefined;
+
+  // Check if perKeyRgb has any non-black color
+  let hasPerKeyRgb = false;
+  for (const c of Object.values(snap.perKeyRgb ?? {})) {
+    if (c && typeof c === 'object' && (c.r > 0 || c.g > 0 || c.b > 0)) {
+      hasPerKeyRgb = true;
+      break;
+    }
+  }
+
+  // Delta-encode base keymap against board defaults when available
+  const kmFullBase: [number, number][] = [];
+  const kmDeltaBase: [number, number][] = [];
+  if (boardDefaults) {
+    for (const [k, v] of Object.entries(snap.keymaps?.base ?? {})) {
+      const keyIdx = Number(k);
+      const code = Number(v) >>> 0;
+      if (boardDefaults.defaultCodes[keyIdx] !== code) {
+        kmDeltaBase.push([keyIdx, code]);
+      }
+    }
+  } else {
+    for (const [k, v] of Object.entries(snap.keymaps?.base ?? {})) {
+      kmFullBase.push([Number(k), Number(v) >>> 0]);
+    }
+  }
+  const nonZeroPairs = (map: Record<number, number> | undefined): [number, number][] => {
+    const out: [number, number][] = [];
+    if (!map) return out;
+    for (const [k, v] of Object.entries(map)) {
+      const num = Number(v) >>> 0;
+      if (num !== 0) out.push([Number(k), num]);
+    }
+    return out;
+  };
+  const kmFn1 = nonZeroPairs(snap.keymaps?.fn1);
+  const kmFn2 = nonZeroPairs(snap.keymaps?.fn2);
+  const kmFlags =
+    (kmFullBase.length > 0 ? 1 : 0) |
+    (kmDeltaBase.length > 0 ? 2 : 0) |
+    (kmFn1.length > 0 ? 4 : 0) |
+    (kmFn2.length > 0 ? 8 : 0);
+
+  const as0: [number, number][] =
+    snap.actionSlots?.[0] && !recordsEqualNum(snap.actionSlots[0], snap.keymaps?.base)
+      ? Object.entries(snap.actionSlots[0]).map(([k, v]) => [Number(k), Number(v) >>> 0])
+      : [];
+  const as1 = nonZeroPairs(snap.actionSlots?.[1]);
+  const as2 = nonZeroPairs(snap.actionSlots?.[2]);
+  const as3 = nonZeroPairs(snap.actionSlots?.[3]);
+  const asFlags =
+    (as0.length > 0 ? 1 : 0) |
+    (as1.length > 0 ? 2 : 0) |
+    (as2.length > 0 ? 4 : 0) |
+    (as3.length > 0 ? 8 : 0);
+
+  const needsCustomSlots =
+    Array.isArray(snap.slots) &&
+    snap.slots.length > 0 &&
+    (!boardDefaults?.slots || !sameSlotsAsDefault(snap.slots, boardDefaults.slots));
+
+  const tmVal = snap.info.travelMultiplier ?? 200;
+  const tmStdIdx = STANDARD_TRAVEL_MULTS.indexOf(tmVal as (typeof STANDARD_TRAVEL_MULTS)[number]);
+  const hasCustomInfo =
+    !boardDefaults ||
+    tmStdIdx === -1 ||
+    (snap.info.productName && snap.info.productName !== boardDefaults.productName) ||
+    (typeof snap.info.profileMaxTravelMm === 'number' &&
+      Math.abs(snap.info.profileMaxTravelMm - boardDefaults.profileMaxTravelMm) > 0.01);
+
+  const customColorRgb = profile.customColor ? hexToRgbColor(profile.customColor) : null;
+  const accentIdx = Math.max(0, PROFILE_ACCENT_COLORS.indexOf(profile.color));
+  const fw = snap.info.firmwareVersion ?? '';
+  const hasFwVersion = Boolean(fw && !(deviceId === 2704 && fw === 'V509'));
+
+  const flags =
+    (hasCustomInfo ? 1 : 0) |
+    (customColorRgb ? 2 : 0) |
+    (snap.sideRgb ? 4 : 0) |
+    (hasPerKeyRgb ? 8 : 0) |
+    (kr && kr.length > 0 ? 16 : 0) |
+    (kmFlags !== 0 ? 32 : 0) |
+    (asFlags !== 0 ? 64 : 0) |
+    (needsCustomSlots ? 128 : 0) |
+    (profile.gamepadProfile ? 256 : 0) |
+    (hasFwVersion ? 512 : 0) |
+    ((accentIdx & 7) << 10) |
+    (((tmStdIdx >= 0 ? tmStdIdx : 0) & 3) << 13);
+
+  const w = new BinWriter();
+  w.u8(PROFILE_BIN_V3);
+  w.u16(deviceId);
+  w.u16(flags);
+
+  w.str(profile.name);
+  w.str(profile.author ?? '');
+  w.str(profile.notes ?? '');
+  w.u8(Math.min(255, profile.tags.length));
+  for (const tag of profile.tags) w.str(tag);
+
+  if (customColorRgb) {
+    w.u8(customColorRgb.r);
+    w.u8(customColorRgb.g);
+    w.u8(customColorRgb.b);
+  }
+  if (hasFwVersion) {
+    w.str(fw);
+  }
+  if (hasCustomInfo) {
+    const ptIdx = Math.max(0, PROTOCOL_TYPES.indexOf(snap.info.protocolType));
+    w.u8(ptIdx);
+    w.str(snap.info.productName ?? '');
+    w.varint(tmVal);
+    w.u16(Math.round((snap.info.profileMaxTravelMm ?? 4.0) * 100));
+    w.str(snap.info.keyLayout ?? '');
+  }
+
+  const st = snap.settings;
+  w.u8((st.profile & 3) | ((st.pollingRateCode & 0x3f) << 2));
+  w.u8(
+    (st.osMode === 'mac' ? 1 : 0) |
+      (st.activeFnLayer === 1 ? 2 : 0) |
+      (st.antiJitter ? 4 : 0) |
+      (st.wasdArrowSwap ? 8 : 0) |
+      (st.ledPowerOff ? 16 : 0) |
+      (st.winLock ? 32 : 0)
+  );
+  w.u8(st.stabilizerLevel);
+  w.u8(st.debounceMisc);
+
+  writeRgbBin(w, snap.rgb);
+  if (snap.sideRgb) writeRgbBin(w, snap.sideRgb);
+
+  if (kr && kr.length > 0) {
+    w.u8(kr.length);
+    for (const [start, end] of kr) {
+      w.u8(start);
+      w.u8(end);
+    }
+  }
+
+  w.varint(hpalCfgs.length);
+  for (const cfg of hpalCfgs) writeHallConfigBin(w, cfg);
+
+  w.varint(hkDeltas.length);
+  for (const [keyIdx, palIdx] of hkDeltas) {
+    w.u8(keyIdx);
+    w.varint(palIdx);
+  }
+
+  if (hasPerKeyRgb) {
+    writePerKeyRgbBin(w, keyIndices, snap.perKeyRgb ?? {});
+  }
+
+  if (kmFlags !== 0) {
+    w.u8(kmFlags);
+    if (kmFlags & 1) writeCodeMapBin(w, kmFullBase);
+    if (kmFlags & 2) writeCodeMapBin(w, kmDeltaBase);
+    if (kmFlags & 4) writeCodeMapBin(w, kmFn1);
+    if (kmFlags & 8) writeCodeMapBin(w, kmFn2);
+  }
+
+  if (asFlags !== 0) {
+    w.u8(asFlags);
+    if (asFlags & 1) writeCodeMapBin(w, as0);
+    if (asFlags & 2) writeCodeMapBin(w, as1);
+    if (asFlags & 4) writeCodeMapBin(w, as2);
+    if (asFlags & 8) writeCodeMapBin(w, as3);
+  }
+
+  if (needsCustomSlots && snap.slots) {
+    w.varint(snap.slots.length);
+    for (const sl of snap.slots) {
+      w.u8(sl.keyIdx);
+      w.u8(sl.col);
+      w.u8(sl.row);
+      w.varint(sl.defaultCode >>> 0);
+      w.u8(sl.hidUsage);
+    }
+  }
+
+  if (profile.gamepadProfile) {
+    w.str(JSON.stringify(profile.gamepadProfile));
+  }
+
+  const raw = w.finish();
+  const compressed = await deflateBytes(raw);
+  if (compressed && compressed.length < raw.length) {
+    return `GAUSS-PROF1:${bytesToBase64Url(compressed)}`;
+  }
+  return `GAUSS-PROF1U:${bytesToBase64Url(raw)}`;
+}
+
+async function decodeProfileBinaryV3(bytes: Uint8Array): Promise<LocalProfile> {
+  const r = new BinReader(bytes);
+  const ver = r.u8();
+  if (ver !== PROFILE_BIN_V3) {
+    throw new Error('Corrupted Gauss profile share code');
+  }
+  const deviceId = r.u16();
+  const flags = r.u16();
+
+  const hasCustomInfo = (flags & 1) !== 0;
+  const hasCustomColor = (flags & 2) !== 0;
+  const hasSideRgb = (flags & 4) !== 0;
+  const hasPerKeyRgb = (flags & 8) !== 0;
+  const hasKeyRanges = (flags & 16) !== 0;
+  const hasKeymaps = (flags & 32) !== 0;
+  const hasActionSlots = (flags & 64) !== 0;
+  const hasCustomSlots = (flags & 128) !== 0;
+  const hasGamepad = (flags & 256) !== 0;
+  const hasFwVersion = (flags & 512) !== 0;
+  const accentIdx = (flags >>> 10) & 7;
+  const tmStdIdx = (flags >>> 13) & 3;
+
+  const boardDefaults = await resolveDefaultBoardMatrix(deviceId);
+
+  const name = r.str();
+  const author = r.str();
+  const notes = r.str();
+  const tagCount = r.u8();
+  const tags: string[] = [];
+  for (let i = 0; i < tagCount; i++) tags.push(r.str());
+
+  let customColor: string | undefined;
+  if (hasCustomColor) {
+    customColor = rgbColorToHex({ r: r.u8(), g: r.u8(), b: r.u8() });
+  }
+
+  const firmwareVersion = hasFwVersion ? r.str() : deviceId === 2704 ? 'V509' : '';
+
+  let protocolType: DeviceInfo['protocolType'] = boardDefaults?.protocolType ?? 'akko-v509';
+  let productName = boardDefaults?.productName ?? `Board #${deviceId}`;
+  let travelMultiplier: number = STANDARD_TRAVEL_MULTS[tmStdIdx] ?? 200;
+  let profileMaxTravelMm: number = boardDefaults?.profileMaxTravelMm ?? 4.0;
+  let keyLayout: string | undefined = boardDefaults?.keyLayout;
+
+  if (hasCustomInfo) {
+    protocolType = PROTOCOL_TYPES[r.u8()] ?? 'akko-v509';
+    productName = r.str() || productName;
+    const tm = r.varint();
+    if (tm > 0) travelMultiplier = tm;
+    const mt100 = r.u16();
+    if (mt100 > 0) profileMaxTravelMm = mt100 / 100;
+    const kl = r.str();
+    if (kl) keyLayout = kl;
+  }
+
+  const stByte0 = r.u8();
+  const stByte1 = r.u8();
+  const stabilizerLevel = r.u8();
+  const debounceMisc = r.u8();
+
+  const rgb = readRgbBin(r);
+  const sideRgb = hasSideRgb ? readRgbBin(r) : undefined;
+
+  let keyIndices: number[] = [];
+  if (hasKeyRanges) {
+    const rangeCount = r.u8();
+    const ranges: [number, number][] = [];
+    for (let i = 0; i < rangeCount; i++) {
+      ranges.push([r.u8(), r.u8()]);
+    }
+    keyIndices = decodeKeyRanges(ranges);
+  } else if (boardDefaults) {
+    keyIndices = [...boardDefaults.keyIndices];
+  }
+
+  const defaultDksUnits = Math.round(1.0 * travelMultiplier);
+  const hpalLen = r.varint();
+  const hpal: Omit<KeyHallConfig, 'keyIdx'>[] = [];
+  for (let i = 0; i < hpalLen; i++) {
+    hpal.push(readHallConfigBin(r, defaultDksUnits));
+  }
+
+  const hkDeltaCount = r.varint();
+  const hkDeltas = new Map<number, number>();
+  const idxSet = new Set<number>(keyIndices);
+  for (let i = 0; i < hkDeltaCount; i++) {
+    const keyIdx = r.u8();
+    const palIdx = r.varint();
+    hkDeltas.set(keyIdx, palIdx);
+    idxSet.add(keyIdx);
+  }
+  keyIndices = [...idxSet].sort((a, b) => a - b);
+
+  const keys: Record<number, KeyHallConfig> = {};
+  for (const keyIdx of keyIndices) {
+    const palIdx = hkDeltas.get(keyIdx) ?? 0;
+    const cfg = hpal[palIdx] ?? hpal[0];
+    if (cfg) keys[keyIdx] = { keyIdx, ...cfg, dksActions: [...cfg.dksActions] };
+  }
+
+  const perKeyRgb = hasPerKeyRgb ? readPerKeyRgbBin(r, keyIndices) : {};
+
+  let baseMap: Record<number, number> = boardDefaults ? { ...boardDefaults.defaultCodes } : {};
+  let fn1Map: Record<number, number> = {};
+  let fn2Map: Record<number, number> = {};
+  if (hasKeymaps) {
+    const kmFlags = r.u8();
+    if (kmFlags & 1) baseMap = readCodeMapBin(r);
+    if (kmFlags & 2) {
+      const deltas = readCodeMapBin(r);
+      for (const [k, v] of Object.entries(deltas)) {
+        baseMap[Number(k)] = v;
+      }
+    }
+    if (kmFlags & 4) fn1Map = readCodeMapBin(r);
+    if (kmFlags & 8) fn2Map = readCodeMapBin(r);
+  }
+
+  let as0: Record<number, number> | null = null;
+  let as1: Record<number, number> = {};
+  let as2: Record<number, number> = {};
+  let as3: Record<number, number> = {};
+  if (hasActionSlots) {
+    const asFlags = r.u8();
+    if (asFlags & 1) as0 = readCodeMapBin(r);
+    if (asFlags & 2) as1 = readCodeMapBin(r);
+    if (asFlags & 4) as2 = readCodeMapBin(r);
+    if (asFlags & 8) as3 = readCodeMapBin(r);
+  }
+
+  let slots: RongyuanMatrixSlot[] | undefined = boardDefaults?.slots;
+  if (hasCustomSlots) {
+    const count = r.varint();
+    slots = [];
+    for (let i = 0; i < count; i++) {
+      const keyIdx = r.u8();
+      const col = r.u8();
+      const row = r.u8();
+      const defaultCode = r.varint() >>> 0;
+      const hidUsage = r.u8();
+      slots.push({
+        keyIdx,
+        col,
+        row,
+        defaultCode,
+        hidUsage,
+        label: formatAkkoKeycode(defaultCode),
+      });
+    }
+  }
+
+  let gamepadProfile: GamepadProfileSlot | undefined;
+  if (hasGamepad) {
+    try {
+      gamepadProfile = JSON.parse(r.str()) as GamepadProfileSlot;
+    } catch {
+      gamepadProfile = undefined;
+    }
+  }
+
+  const snap: KeyboardSnapshot = {
+    info: {
+      deviceId,
+      firmwareVersion,
+      protocolType,
+      productName,
+      travelMultiplier,
+      profileMaxTravelMm,
+      ...(keyLayout ? { keyLayout } : {}),
+    },
+    settings: {
+      profile: stByte0 & 3,
+      pollingRateCode: (stByte0 >>> 2) & 0x3f,
+      osMode: (stByte1 & 1) !== 0 ? 'mac' : 'win',
+      activeFnLayer: (stByte1 & 2) !== 0 ? 1 : 0,
+      antiJitter: (stByte1 & 4) !== 0,
+      wasdArrowSwap: (stByte1 & 8) !== 0,
+      ledPowerOff: (stByte1 & 16) !== 0,
+      winLock: (stByte1 & 32) !== 0,
+      stabilizerLevel,
+      debounceMisc,
+    },
+    rgb,
+    ...(sideRgb ? { sideRgb } : {}),
+    perKeyRgb,
+    keys,
+    keymaps: { base: baseMap, fn1: fn1Map, fn2: fn2Map },
+    actionSlots: {
+      0: as0 ?? { ...baseMap },
+      1: as1,
+      2: as2,
+      3: as3,
+    },
+    ...(slots && slots.length > 0 ? { slots } : {}),
+  };
+
+  const normalized = normalizeLocalProfile({
+    id: makeProfileId(),
+    name: name || 'Shared Profile',
+    author,
+    notes,
+    tags,
+    color: PROFILE_ACCENT_COLORS[accentIdx] ?? 'amber',
+    customColor,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    schemaVersion: 1,
+    snapshot: snap,
+    gamepadProfile,
+  });
+
+  if (!normalized) {
+    throw new Error('Share code contains no valid profile data');
+  }
+  return normalized;
+}
+
+/**
+ * Decodes a `GAUSS-PROF1:...` / `GAUSS-PROF1U:...` share code (v3 binary, v1/v2 JSON,
+ * or raw exported JSON) into a normalized `LocalProfile`.
+ */
+export async function decodeProfileShareCode(rawInput: string): Promise<LocalProfile> {
+  const trimmed = rawInput.trim();
+  if (!trimmed) throw new Error('Paste a Gauss profile share code or JSON');
+
+  if (trimmed.startsWith('{')) {
+    return parseImportedLocalProfile(trimmed);
+  }
+
+  if (trimmed.startsWith('GAUSS-RGB1:') || trimmed.startsWith('GAUSS-RGB1U:')) {
+    throw new Error('This is a Lighting Gallery share code (GAUSS-RGB1). Paste it in Lighting → Gallery instead.');
+  }
+
+  let payloadBytes: Uint8Array;
+  if (trimmed.startsWith('GAUSS-PROF1:')) {
+    const b64 = trimmed.slice('GAUSS-PROF1:'.length).replace(/\s+/g, '');
+    payloadBytes = await inflateBytes(base64UrlToBytes(b64));
+  } else if (trimmed.startsWith('GAUSS-PROF1U:')) {
+    const b64 = trimmed.slice('GAUSS-PROF1U:'.length).replace(/\s+/g, '');
+    payloadBytes = base64UrlToBytes(b64);
+  } else {
+    throw new Error('Unrecognized share code format (expected GAUSS-PROF1:...)');
+  }
+
+  if (payloadBytes.length > 0 && payloadBytes[0] === PROFILE_BIN_V3) {
+    return decodeProfileBinaryV3(payloadBytes);
+  }
+
+  const jsonStr = new TextDecoder().decode(payloadBytes);
+  const compact = JSON.parse(jsonStr) as Partial<CompactProfileSharePayload>;
+  if (
+    !compact ||
+    (compact.v !== 1 && compact.v !== 2) ||
+    !compact.i ||
+    !Array.isArray(compact.s) ||
+    !Array.isArray(compact.hpal) ||
+    compact.hpal.length === 0
+  ) {
+    throw new Error('Corrupted Gauss profile share code');
+  }
+
+  const deviceId = Number(compact.i.id) || 2704;
+  const travelMult =
+    typeof compact.i.tm === 'number' && compact.i.tm > 0 ? compact.i.tm : 200;
+  const defaultDksUnits = Math.round(1.0 * travelMult);
+  const boardDefaults = compact.v === 2 ? await resolveDefaultBoardMatrix(deviceId) : null;
+
+  const keys: Record<number, KeyHallConfig> = {};
+  let resolvedKeyIndices: number[] = [];
+
+  if (compact.v === 1) {
+    if (!compact.hk || typeof compact.hk !== 'object') {
+      throw new Error('Corrupted Gauss profile share code');
+    }
+    for (const [kStr, palIdx] of Object.entries(compact.hk)) {
+      const keyIdx = Number(kStr);
+      if (!Number.isFinite(keyIdx)) continue;
+      const cfg = unpackHallTuple(keyIdx, compact.hpal[Number(palIdx)], defaultDksUnits);
+      if (cfg) {
+        keys[keyIdx] = cfg;
+        resolvedKeyIndices.push(keyIdx);
+      }
+    }
+  } else {
+    const idxSet = new Set<number>(
+      compact.kr ? decodeKeyRanges(compact.kr) : (boardDefaults?.keyIndices ?? [])
+    );
+    if (compact.hk && typeof compact.hk === 'object') {
+      for (const kStr of Object.keys(compact.hk)) {
+        const keyIdx = Number(kStr);
+        if (Number.isFinite(keyIdx)) idxSet.add(keyIdx);
+      }
+    }
+    resolvedKeyIndices = [...idxSet].sort((a, b) => a - b);
+    for (const keyIdx of resolvedKeyIndices) {
+      const palIdx =
+        compact.hk && Object.prototype.hasOwnProperty.call(compact.hk, String(keyIdx))
+          ? Number(compact.hk[String(keyIdx)])
+          : 0;
+      const cfg = unpackHallTuple(keyIdx, compact.hpal[palIdx], defaultDksUnits);
+      if (cfg) keys[keyIdx] = cfg;
+    }
+  }
+
+  const perKeyRgb: Record<number, RgbColor> = {};
+  if (Array.isArray(compact.pal) && compact.pal.length > 0) {
+    if (compact.v === 2) {
+      const baseColor = hexToRgbColor(compact.pal[0]);
+      if (baseColor) {
+        for (const keyIdx of resolvedKeyIndices) {
+          perKeyRgb[keyIdx] = { ...baseColor };
+        }
+      }
+    }
+    if (compact.pk && typeof compact.pk === 'object') {
+      for (const [kStr, idx] of Object.entries(compact.pk)) {
+        const keyIdx = Number(kStr);
+        const hex = compact.pal[Number(idx)];
+        const parsed = typeof hex === 'string' ? hexToRgbColor(hex) : null;
+        if (Number.isFinite(keyIdx) && parsed) {
+          perKeyRgb[keyIdx] = parsed;
+        }
+      }
+    }
+  }
+
+  let baseMap: Record<number, number>;
+  if (compact.v === 2 && boardDefaults && !compact.km?.b) {
+    baseMap = { ...boardDefaults.defaultCodes };
+    if (compact.km?.bd) {
+      for (const [k, v] of Object.entries(compact.km.bd)) {
+        const numK = Number(k);
+        if (Number.isFinite(numK)) baseMap[numK] = decodeCodeVal(v);
+      }
+    }
+  } else {
+    baseMap = decodeCodeMap(compact.km?.b);
+  }
+  const fn1Map = decodeCodeMap(compact.km?.f1);
+  const fn2Map = decodeCodeMap(compact.km?.f2);
+
+  let slots: RongyuanMatrixSlot[] | undefined;
+  if (Array.isArray(compact.sl) && compact.sl.length > 0) {
+    slots = compact.sl
+      .filter((t): t is CompactSlotTuple => Array.isArray(t) && t.length >= 5)
+      .map((t) => {
+        const defaultCode = Number(t[3]) >>> 0;
+        return {
+          keyIdx: Number(t[0]) || 0,
+          col: Number(t[1]) || 0,
+          row: Number(t[2]) || 0,
+          defaultCode,
+          hidUsage: Number(t[4]) || 0,
+          label: formatAkkoKeycode(defaultCode),
+        };
+      });
+  } else if (boardDefaults?.slots) {
+    slots = boardDefaults.slots;
+  }
+
+  const s = compact.s;
+  const sideRgbParsed = compact.srgb ? unpackRgbTuple(compact.srgb) : undefined;
+  const snap: KeyboardSnapshot = {
+    info: {
+      deviceId,
+      firmwareVersion: typeof compact.i.fw === 'string' ? compact.i.fw : 'V509',
+      protocolType: compact.i.pt || 'akko-v509',
+      productName: typeof compact.i.pn === 'string' ? compact.i.pn : 'Akko MOD007S V3 HE / YOTD V2',
+      ...(typeof compact.i.tm === 'number' ? { travelMultiplier: compact.i.tm } : {}),
+      ...(typeof compact.i.mt === 'number' ? { profileMaxTravelMm: compact.i.mt } : {}),
+      ...(typeof compact.i.kl === 'string' ? { keyLayout: compact.i.kl } : {}),
+    },
+    settings: {
+      profile: (Number(s[0]) || 0) & 3,
+      pollingRateCode: Number(s[1]) || 0,
+      osMode: s[2] ? 'mac' : 'win',
+      activeFnLayer: s[3] ? 1 : 0,
+      antiJitter: Boolean(s[4]),
+      stabilizerLevel: Number(s[5]) || 0,
+      wasdArrowSwap: Boolean(s[6]),
+      ledPowerOff: Boolean(s[7]),
+      winLock: Boolean(s[8]),
+      debounceMisc: Number(s[9]) || 0,
+    },
+    rgb: normalizeRgbSettings(unpackRgbTuple(compact.rgb)),
+    ...(sideRgbParsed ? { sideRgb: normalizeRgbSettings(sideRgbParsed) } : {}),
+    perKeyRgb,
+    keys,
+    keymaps: {
+      base: baseMap,
+      fn1: fn1Map,
+      fn2: fn2Map,
+    },
+    actionSlots: {
+      0: compact.as?.['0'] ? decodeCodeMap(compact.as['0']) : { ...baseMap },
+      1: decodeCodeMap(compact.as?.['1']),
+      2: decodeCodeMap(compact.as?.['2']),
+      3: decodeCodeMap(compact.as?.['3']),
+    },
+    ...(slots && slots.length > 0 ? { slots } : {}),
+  };
+
+  const normalized = normalizeLocalProfile({
+    id: makeProfileId(),
+    name: compact.n ?? 'Shared Profile',
+    author: compact.a ?? '',
+    notes: compact.d ?? '',
+    tags: compact.t ?? [],
+    color: compact.col ?? 'amber',
+    customColor: normalizeHexColor(compact.cc),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    schemaVersion: 1,
+    snapshot: snap,
+    gamepadProfile: compact.gp,
+  });
+
+  if (!normalized) {
+    throw new Error('Share code contains no valid profile data');
   }
   return normalized;
 }
