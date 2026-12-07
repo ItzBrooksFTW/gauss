@@ -1406,6 +1406,7 @@ function GaussApp() {
       ...prev,
       enabled: false,
       backgroundOrigin: undefined,
+      savedPerKeyCustom: undefined,
     }));
     const hasSavedPerKey =
       Boolean(prevCfg.savedPerKeyCustom && Object.keys(prevCfg.savedPerKeyCustom).length > 0);
@@ -1636,15 +1637,76 @@ function GaussApp() {
   const handleUpdateRgb = async (rgb: RgbSettings) => {
     if (!transportRef.current || !snapshot) return;
     if (rgb.mode !== 13) setPaintBrushActive(false);
-    // If the user switches to Per-Key Custom while the indicator was running on a Static/Off backdrop,
-    // restore their saved Per-Key Custom layout immediately with the indicator overlaid on top.
+    // While Profile Indicator LED is running on a Static Color or Off backdrop (hardware mode 13):
+    // - Changing color updates the Static Color backdrop live without disabling the indicator
+    // - Changing brightness updates hardware + saved origin brightness without leaving Static/Off
+    // - Explicitly requesting mode 13 with no color/brightness change restores Per-Key Custom
+    const activeOrigin = profileIndicatorRef.current.backgroundOrigin;
     if (
       rgb.mode === 13 &&
       profileIndicatorRef.current.enabled &&
-      (profileIndicatorRef.current.backgroundOrigin?.kind === 'staticColor' ||
-        profileIndicatorRef.current.backgroundOrigin?.kind === 'off')
+      (activeOrigin?.kind === 'staticColor' || activeOrigin?.kind === 'off')
     ) {
-      await handleRestoreSavedPerKeyCustom();
+      const staticColorChanged =
+        activeOrigin.kind === 'staticColor' &&
+        (rgb.colorPreset !== activeOrigin.rgb.colorPreset ||
+          rgb.r !== activeOrigin.rgb.r ||
+          rgb.g !== activeOrigin.rgb.g ||
+          rgb.b !== activeOrigin.rgb.b);
+      const brightnessChanged = rgb.brightness !== snapshot.rgb.brightness;
+
+      if (staticColorChanged && activeOrigin.kind === 'staticColor') {
+        const nextOriginRgb: RgbSettings = {
+          ...activeOrigin.rgb,
+          colorPreset: rgb.colorPreset,
+          r: rgb.r,
+          g: rgb.g,
+          b: rgb.b,
+          brightness: rgb.brightness,
+        };
+        const nextCfg = commitProfileIndicator((prev) => ({
+          ...prev,
+          backgroundOrigin: { kind: 'staticColor', rgb: nextOriginRgb },
+        }));
+        await applyProfileIndicatorToHardware(nextCfg, snapshot);
+        return;
+      }
+
+      if (brightnessChanged) {
+        setBusyTask('Writing lighting…');
+        setError(null);
+        try {
+          await transportRef.current.setRgb(rgb);
+          commitProfileIndicator((prev) => {
+            if (prev.backgroundOrigin?.kind === 'staticColor') {
+              return {
+                ...prev,
+                backgroundOrigin: {
+                  kind: 'staticColor',
+                  rgb: { ...prev.backgroundOrigin.rgb, brightness: rgb.brightness },
+                },
+              };
+            }
+            if (prev.backgroundOrigin?.kind === 'off') {
+              return {
+                ...prev,
+                backgroundOrigin: {
+                  ...prev.backgroundOrigin,
+                  rgb: { ...prev.backgroundOrigin.rgb, brightness: rgb.brightness },
+                },
+              };
+            }
+            return prev;
+          });
+          setSnapshot((prev) => (prev ? { ...prev, rgb } : prev));
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusyTask(null);
+        }
+        return;
+      }
+
       return;
     }
     setBusyTask('Writing lighting…');
@@ -1688,7 +1750,13 @@ function GaussApp() {
     if (!transportRef.current || !snapshot) return;
     const shouldRecord = opts?.recordHistory !== false;
     if (shouldRecord) {
-      const before = structuredClone(opts?.prevSnapshot ?? snapshot.perKeyRgb);
+      const boardKeys = getBoardKeysForSnapshot(snapshot);
+      const before = structuredClone(
+        opts?.prevSnapshot ??
+          (profileIndicatorRef.current.enabled
+            ? resolveBasePerKeyMap(profileIndicatorRef.current, snapshot.perKeyRgb, boardKeys)
+            : snapshot.perKeyRgb)
+      );
       setPerKeyUndoStack((prev) => [...prev.slice(-29), before]);
       setPerKeyRedoStack([]);
     }
@@ -1712,6 +1780,11 @@ function GaussApp() {
           boardKeys
         );
         nextColorsToWrite = composed.colors;
+      } else if (profileIndicatorRef.current.savedPerKeyCustom) {
+        commitProfileIndicator((prev) => ({
+          ...prev,
+          savedPerKeyCustom: undefined,
+        }));
       }
       await transportRef.current.writePerKeyRgb(nextColorsToWrite, 0);
       let nextRgb = snapshot.rgb;
@@ -1749,7 +1822,13 @@ function GaussApp() {
   const handleUndoPerKey = async () => {
     if (!snapshot || perKeyUndoStack.length === 0 || busy) return;
     const prevColors = perKeyUndoStack[perKeyUndoStack.length - 1];
-    const currentColors = structuredClone(snapshot.perKeyRgb);
+    const currentColors = profileIndicatorRef.current.enabled
+      ? resolveBasePerKeyMap(
+          profileIndicatorRef.current,
+          snapshot.perKeyRgb,
+          getBoardKeysForSnapshot(snapshot)
+        )
+      : structuredClone(snapshot.perKeyRgb);
     setPerKeyUndoStack((stack) => stack.slice(0, -1));
     setPerKeyRedoStack((stack) => [...stack.slice(-29), currentColors]);
     await handleApplyPerKeyColors(prevColors, true, { recordHistory: false });
@@ -1758,7 +1837,13 @@ function GaussApp() {
   const handleRedoPerKey = async () => {
     if (!snapshot || perKeyRedoStack.length === 0 || busy) return;
     const nextColors = perKeyRedoStack[perKeyRedoStack.length - 1];
-    const currentColors = structuredClone(snapshot.perKeyRgb);
+    const currentColors = profileIndicatorRef.current.enabled
+      ? resolveBasePerKeyMap(
+          profileIndicatorRef.current,
+          snapshot.perKeyRgb,
+          getBoardKeysForSnapshot(snapshot)
+        )
+      : structuredClone(snapshot.perKeyRgb);
     setPerKeyRedoStack((stack) => stack.slice(0, -1));
     setPerKeyUndoStack((stack) => [...stack.slice(-29), currentColors]);
     await handleApplyPerKeyColors(nextColors, true, { recordHistory: false });
@@ -1768,10 +1853,21 @@ function GaussApp() {
     setSnapshot((prev) => {
       if (!prev) return prev;
       if (!perKeyStrokeBeforeRef.current) {
-        perKeyStrokeBeforeRef.current = structuredClone(prev.perKeyRgb);
+        const cleanBase = profileIndicatorRef.current.enabled
+          ? resolveBasePerKeyMap(
+              profileIndicatorRef.current,
+              prev.perKeyRgb,
+              getBoardKeysForSnapshot(prev)
+            )
+          : structuredClone(prev.perKeyRgb);
+        perKeyStrokeBeforeRef.current = structuredClone(cleanBase);
+        perKeyDraftRef.current = structuredClone(cleanBase);
       }
+      perKeyDraftRef.current = {
+        ...(perKeyDraftRef.current ?? prev.perKeyRgb),
+        [keyIdx]: { ...brushColor },
+      };
       const nextPerKey = { ...prev.perKeyRgb, [keyIdx]: { ...brushColor } };
-      perKeyDraftRef.current = nextPerKey;
       const nextRgb = prev.rgb.mode === 13 ? prev.rgb : { ...prev.rgb, mode: 13 };
       return { ...prev, rgb: nextRgb, perKeyRgb: nextPerKey };
     });
@@ -1793,7 +1889,7 @@ function GaussApp() {
   const applyProfileIndicatorToHardware = async (
     cfg: ProfileIndicatorConfig,
     targetSnap?: KeyboardSnapshot,
-    opts?: { forceSwitchToPerKey?: boolean; quiet?: boolean }
+    opts?: { forceSwitchToPerKey?: boolean; quiet?: boolean; captureFreshBase?: boolean }
   ) => {
     const snap = targetSnap ?? snapshotRef.current;
     if (!transportRef.current?.isConnected || !snap || !cfg.enabled) return;
@@ -1810,16 +1906,24 @@ function GaussApp() {
     let nextCfg = cfg;
     let baseMap: Record<number, RgbColor>;
 
+    const resolveBackupPerKey = () =>
+      !opts?.captureFreshBase &&
+      cfg.savedPerKeyCustom &&
+      Object.keys(cfg.savedPerKeyCustom).length > 0
+        ? cfg.savedPerKeyCustom
+        : structuredClone(snap.perKeyRgb);
+
     if (isPerKey) {
       const origin = cfg.backgroundOrigin;
-      if (origin?.kind === 'staticColor' || origin?.kind === 'off') {
+      if (!opts?.captureFreshBase && (origin?.kind === 'staticColor' || origin?.kind === 'off')) {
         baseMap = resolveBasePerKeyMap(cfg, snap.perKeyRgb, boardKeys);
       } else {
-        const saved =
-          cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-            ? cfg.savedPerKeyCustom
-            : structuredClone(snap.perKeyRgb);
-        if (!cfg.savedPerKeyCustom || cfg.backgroundOrigin?.kind !== 'perKeyCustom') {
+        const saved = resolveBackupPerKey();
+        if (
+          opts?.captureFreshBase ||
+          !cfg.savedPerKeyCustom ||
+          cfg.backgroundOrigin?.kind !== 'perKeyCustom'
+        ) {
           nextCfg = commitProfileIndicator((prev) => ({
             ...prev,
             savedPerKeyCustom: saved,
@@ -1829,10 +1933,8 @@ function GaussApp() {
         baseMap = resolveBasePerKeyMap(nextCfg, snap.perKeyRgb, boardKeys);
       }
     } else if (isStatic) {
-      const saved =
-        cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-          ? cfg.savedPerKeyCustom
-          : structuredClone(snap.perKeyRgb);
+      setPaintBrushActive(false);
+      const saved = resolveBackupPerKey();
       nextCfg = commitProfileIndicator((prev) => ({
         ...prev,
         savedPerKeyCustom: saved,
@@ -1840,10 +1942,8 @@ function GaussApp() {
       }));
       baseMap = buildUniformPerKeyMap(resolveStaticRgbColor(snap.rgb), boardKeys);
     } else if (isOff) {
-      const saved =
-        cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-          ? cfg.savedPerKeyCustom
-          : structuredClone(snap.perKeyRgb);
+      setPaintBrushActive(false);
+      const saved = resolveBackupPerKey();
       nextCfg = commitProfileIndicator((prev) => ({
         ...prev,
         savedPerKeyCustom: saved,
@@ -1855,10 +1955,7 @@ function GaussApp() {
       }));
       baseMap = buildUniformPerKeyMap({ r: 0, g: 0, b: 0 }, boardKeys);
     } else {
-      const saved =
-        cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-          ? cfg.savedPerKeyCustom
-          : structuredClone(snap.perKeyRgb);
+      const saved = resolveBackupPerKey();
       nextCfg = commitProfileIndicator((prev) => ({
         ...prev,
         savedPerKeyCustom: saved,
@@ -1931,23 +2028,19 @@ function GaussApp() {
     if (!enabled) {
       setPickingIndicatorKey(false);
       const prevCfg = profileIndicatorRef.current;
-      const nextCfg = commitProfileIndicator((prev) => ({
-        ...prev,
-        enabled: false,
-        backgroundOrigin: undefined,
-      }));
       if (transportRef.current?.isConnected && snap) {
         setBusyTask('Restoring lighting…');
         try {
-          const restoredPerKey =
+          const hasSavedPerKey = Boolean(
             prevCfg.savedPerKeyCustom && Object.keys(prevCfg.savedPerKeyCustom).length > 0
-              ? structuredClone(prevCfg.savedPerKeyCustom)
-              : snap.perKeyRgb;
-          if (prevCfg.savedPerKeyCustom && Object.keys(prevCfg.savedPerKeyCustom).length > 0) {
-            await transportRef.current.writePerKeyRgb(restoredPerKey, 0);
-          }
+          );
+          const restoredPerKey = hasSavedPerKey
+            ? structuredClone(prevCfg.savedPerKeyCustom!)
+            : snap.perKeyRgb;
           let nextRgb = snap.rgb;
           let nextLedOff = snap.settings.ledPowerOff;
+          // Switch hardware back to Static Color / Off BEFORE restoring CMD 0x0C so the
+          // keyboard never briefly flashes the backed-up Per-Key Custom layout on LEDs.
           if (prevCfg.backgroundOrigin?.kind === 'staticColor') {
             nextRgb = { ...prevCfg.backgroundOrigin.rgb };
             await transportRef.current.setRgb(nextRgb);
@@ -1960,6 +2053,15 @@ function GaussApp() {
               await transportRef.current.setRgb(nextRgb);
             }
           }
+          if (hasSavedPerKey) {
+            await transportRef.current.writePerKeyRgb(restoredPerKey, 0);
+          }
+          const nextCfg = commitProfileIndicator((prev) => ({
+            ...prev,
+            enabled: false,
+            backgroundOrigin: undefined,
+            savedPerKeyCustom: undefined,
+          }));
           setSnapshot((prev) =>
             prev
               ? {
@@ -1988,13 +2090,20 @@ function GaussApp() {
         } finally {
           setBusyTask(null);
         }
+      } else {
+        commitProfileIndicator((prev) => ({
+          ...prev,
+          enabled: false,
+          backgroundOrigin: undefined,
+          savedPerKeyCustom: undefined,
+        }));
       }
       return;
     }
 
     const nextCfg = commitProfileIndicator((prev) => ({ ...prev, enabled: true }));
     if (snap && transportRef.current?.isConnected) {
-      await applyProfileIndicatorToHardware(nextCfg, snap);
+      await applyProfileIndicatorToHardware(nextCfg, snap, { captureFreshBase: true });
     }
   };
 
@@ -2019,12 +2128,16 @@ function GaussApp() {
   const handleSwitchIndicatorToPerKeyCustom = async () => {
     const snap = snapshotRef.current;
     if (!snap || !transportRef.current?.isConnected) return;
+    const wasEnabled = profileIndicatorRef.current.enabled;
     const nextCfg = commitProfileIndicator((prev) => ({
       ...prev,
       enabled: true,
       backgroundOrigin: { kind: 'perKeyCustom' },
     }));
-    await applyProfileIndicatorToHardware(nextCfg, snap, { forceSwitchToPerKey: true });
+    await applyProfileIndicatorToHardware(nextCfg, snap, {
+      forceSwitchToPerKey: true,
+      captureFreshBase: !wasEnabled,
+    });
     flashStatus('Switched to Per-Key Custom with Profile Indicator LED');
   };
 
@@ -2749,8 +2862,32 @@ function GaussApp() {
               mergedPerKey[targetIdx] = { ...sourceSnap.perKeyRgb[srcIdx] };
             }
           }
-          await transport.writePerKeyRgb(mergedPerKey, nextRgb.mode === 13 ? nextRgb.direction : 0);
-          nextPerKeyRgb = mergedPerKey;
+          let colorsToWrite = mergedPerKey;
+          if (profileIndicatorRef.current.enabled) {
+            const updatedInd = commitProfileIndicator((prev) => ({
+              ...prev,
+              savedPerKeyCustom: structuredClone(mergedPerKey),
+              ...(nextRgb.mode === 13 ? { backgroundOrigin: { kind: 'perKeyCustom' as const } } : {}),
+            }));
+            if (nextRgb.mode === 13) {
+              const composed = composePerKeyWithIndicator(
+                mergedPerKey,
+                updatedInd,
+                targetSlot,
+                baseline.keymaps,
+                profileLibraryRef.current,
+                getBoardKeysForSnapshot(baseline)
+              );
+              colorsToWrite = composed.colors;
+            }
+          } else if (profileIndicatorRef.current.savedPerKeyCustom) {
+            commitProfileIndicator((prev) => ({
+              ...prev,
+              savedPerKeyCustom: undefined,
+            }));
+          }
+          await transport.writePerKeyRgb(colorsToWrite, nextRgb.mode === 13 ? nextRgb.direction : 0);
+          nextPerKeyRgb = colorsToWrite;
         }
       }
 
@@ -3624,10 +3761,14 @@ function GaussApp() {
   }, [helperConnected, profileIndicator, profileLibrary, snapshot?.keymaps, snapshot?.settings.profile, getBoardKeysForSnapshot]);
 
   // Live-update indicator LED if Saved Profile colors or slot bindings change while enabled
+  const prevProfileLibraryForIndicatorRef = useRef(profileLibrary);
   useEffect(() => {
+    if (prevProfileLibraryForIndicatorRef.current === profileLibrary) return;
+    prevProfileLibraryForIndicatorRef.current = profileLibrary;
+    const cfg = profileIndicatorRef.current;
     if (
-      !profileIndicator.enabled ||
-      profileIndicator.colorSource !== 'savedProfiles' ||
+      !cfg.enabled ||
+      cfg.colorSource !== 'savedProfiles' ||
       !transportRef.current?.isConnected ||
       !snapshotRef.current ||
       snapshotRef.current.settings.ledPowerOff ||
@@ -3635,10 +3776,10 @@ function GaussApp() {
     ) {
       return;
     }
-    void applyProfileIndicatorRef.current(profileIndicatorRef.current, snapshotRef.current, {
+    void applyProfileIndicatorRef.current(cfg, snapshotRef.current, {
       quiet: true,
     });
-  }, [profileLibrary, profileIndicator.enabled, profileIndicator.colorSource]);
+  }, [profileLibrary]);
 
   // Exit key-picking mode when navigating away from Lighting tab or pressing Escape
   useEffect(() => {

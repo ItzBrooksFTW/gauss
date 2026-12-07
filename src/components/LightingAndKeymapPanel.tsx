@@ -4,6 +4,7 @@ import {
   Ban,
   Crosshair,
   Eraser,
+  HelpCircle,
   Keyboard,
   Layers,
   Lightbulb,
@@ -31,6 +32,7 @@ import {
 } from '../data/ukIsoLayout';
 import {
   detectProfileSwitchKeys,
+  resolveBasePerKeyMap,
   resolveSlotIndicatorColor,
   type ProfileIndicatorColorSource,
   type ProfileIndicatorConfig,
@@ -191,7 +193,10 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
   const paintSelected = async (color: RgbColor) => {
     if (selectedKeys.size === 0) return;
-    const next = { ...perKeyRgb };
+    const base = profileIndicator.enabled
+      ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys)
+      : perKeyRgb;
+    const next = { ...base };
     for (const idx of selectedKeys) next[idx] = { ...color };
     await onApplyPerKeyColors(next, true);
   };
@@ -220,13 +225,40 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
     await onApplyPerKeyColors(next, true);
   };
 
-  const activeEffect = RGB_EFFECTS.find((fx) => fx.id === rgb.mode);
-  const isPerKeyMode = !ledPowerOff && rgb.mode === 13;
-  const globalColorDisabled = ledPowerOff || rgb.mode === 3 || rgb.mode === 13;
-  const speedDisabled = ledPowerOff || rgb.mode === 1 || rgb.mode === 13;
-  const brightnessDisabled = ledPowerOff;
+  const isIndicatorStaticBackdrop =
+    profileIndicator.enabled &&
+    !ledPowerOff &&
+    rgb.mode === 13 &&
+    profileIndicator.backgroundOrigin?.kind === 'staticColor';
+  const isIndicatorOffBackdrop =
+    profileIndicator.enabled &&
+    !ledPowerOff &&
+    rgb.mode === 13 &&
+    profileIndicator.backgroundOrigin?.kind === 'off';
+  const isIndicatorVirtualBackdrop = isIndicatorStaticBackdrop || isIndicatorOffBackdrop;
+
+  const displayMode = isIndicatorStaticBackdrop
+    ? 1
+    : isIndicatorOffBackdrop
+      ? 0
+      : ledPowerOff
+        ? 0
+        : rgb.mode;
+  const displayColorRgb =
+    isIndicatorStaticBackdrop && profileIndicator.backgroundOrigin?.kind === 'staticColor'
+      ? profileIndicator.backgroundOrigin.rgb
+      : rgb;
+
+  const activeEffect = RGB_EFFECTS.find((fx) => fx.id === displayMode);
+  const isPerKeyMode = !ledPowerOff && rgb.mode === 13 && !isIndicatorVirtualBackdrop;
+  const globalColorDisabled =
+    isIndicatorOffBackdrop ||
+    (!isIndicatorStaticBackdrop && (ledPowerOff || rgb.mode === 3 || rgb.mode === 13));
+  const speedDisabled =
+    isIndicatorVirtualBackdrop || ledPowerOff || rgb.mode === 1 || rgb.mode === 13;
+  const brightnessDisabled = ledPowerOff && !isIndicatorOffBackdrop;
   const directionOptions = activeEffect?.directions;
-  const directionDisabled = ledPowerOff || !directionOptions;
+  const directionDisabled = isIndicatorVirtualBackdrop || ledPowerOff || !directionOptions;
 
   return (
     <div className="space-y-4">
@@ -240,12 +272,21 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {RGB_EFFECTS.map((fx) => {
-              const isSelected = fx.id === 0 ? ledPowerOff : !ledPowerOff && rgb.mode === fx.id;
+              const isSelected = fx.id === displayMode;
+              const showIndicatorBackdropHint = isSelected && isIndicatorVirtualBackdrop;
+              const backdropHintText = isIndicatorStaticBackdrop
+                ? 'Hardware is temporarily using Per-Key Custom mode to display the Profile Indicator LED over Static Color. Your saved Per-Key Custom layout is backed up and will be restored when you disable the indicator or switch to Per-Key Custom.'
+                : 'Hardware is temporarily using Per-Key Custom mode to light only the Profile Indicator LED while keeping all other keys off. Your saved Per-Key Custom layout is backed up and will be restored when you disable the indicator or switch to Per-Key Custom.';
               return (
                 <button
                   key={fx.id}
                   disabled={busy}
                   onClick={() => {
+                    if (isSelected && isIndicatorVirtualBackdrop) return;
+                    if (fx.id === 13 && isIndicatorVirtualBackdrop) {
+                      void onRestoreSavedPerKeyCustom();
+                      return;
+                    }
                     if (fx.id === 0) {
                       void onSetLedPowerOff(true);
                     } else {
@@ -264,11 +305,23 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   }`}
                 >
                   <span className="truncate">{fx.name}</span>
-                  {fx.tag && (
-                    <span className="ml-1 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
-                      {fx.tag}
-                    </span>
-                  )}
+                  <span className="ml-1 inline-flex shrink-0 items-center gap-1">
+                    {showIndicatorBackdropHint && (
+                      <Tooltip content={backdropHintText}>
+                        <span
+                          className="inline-flex text-amber-300/85 hover:text-amber-200"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <HelpCircle className="h-3.5 w-3.5" />
+                        </span>
+                      </Tooltip>
+                    )}
+                    {fx.tag && (
+                      <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
+                        {fx.tag}
+                      </span>
+                    )}
+                  </span>
                 </button>
               );
             })}
@@ -367,7 +420,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               <span className="font-semibold text-zinc-300">Global Effect Color</span>
               {globalColorDisabled && (
                 <span className="text-[10px] text-zinc-500">
-                  {ledPowerOff
+                  {ledPowerOff || isIndicatorOffBackdrop
                     ? 'Lighting is Off'
                     : rgb.mode === 3
                       ? 'Automatic in Color Cycle'
@@ -379,8 +432,12 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               {RGB_COLOR_PRESETS.filter((p) => p.id !== 8).map((p) => {
                 const isActive =
                   p.id === 5
-                    ? rgb.colorPreset === 5 || (rgb.colorPreset === 8 && rgb.r === 0 && rgb.g === 255 && rgb.b === 255)
-                    : rgb.colorPreset === p.id;
+                    ? displayColorRgb.colorPreset === 5 ||
+                      (displayColorRgb.colorPreset === 8 &&
+                        displayColorRgb.r === 0 &&
+                        displayColorRgb.g === 255 &&
+                        displayColorRgb.b === 255)
+                    : displayColorRgb.colorPreset === p.id;
                 return (
                 <button
                   key={p.id}
@@ -416,14 +473,23 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
               {/* Merged Custom + Color Picker Button */}
               <StudioColorPicker
-                value={{ r: rgb.r, g: rgb.g, b: rgb.b }}
+                value={{ r: displayColorRgb.r, g: displayColorRgb.g, b: displayColorRgb.b }}
                 disabled={busy || globalColorDisabled}
-                active={rgb.colorPreset === 8 && !(rgb.r === 0 && rgb.g === 255 && rgb.b === 255)}
+                active={
+                  displayColorRgb.colorPreset === 8 &&
+                  !(displayColorRgb.r === 0 && displayColorRgb.g === 255 && displayColorRgb.b === 255)
+                }
                 label="Custom"
                 ariaLabel="Custom RGB color"
                 onOpen={() => {
-                  if (!globalColorDisabled && rgb.colorPreset !== 8) {
-                    void onUpdateRgb({ ...rgb, colorPreset: 8 });
+                  if (!globalColorDisabled && displayColorRgb.colorPreset !== 8) {
+                    void onUpdateRgb({
+                      ...rgb,
+                      colorPreset: 8,
+                      r: displayColorRgb.r,
+                      g: displayColorRgb.g,
+                      b: displayColorRgb.b,
+                    });
                   }
                 }}
                 onCommit={(c) => {
