@@ -31,6 +31,7 @@ const DEFAULT_SNAP: TraySnapshot = {
   gamepadEnabled: false,
   gamepadPresetLabel: 'Analog Movement',
   hasKnob: true,
+  maxProfiles: 4,
   updateAvailableVersion: null,
   profileNames: ['', '', '', ''],
 };
@@ -101,13 +102,16 @@ export const TrayMenu: React.FC = () => {
     });
   };
 
+  const pollSuffix = snap.pollingLabel ? ` · ${snap.pollingLabel}` : '';
   const statusText = snap.connected
     ? snap.isSimulator
-      ? `Demo · ${snap.pollingLabel}`
+      ? `Demo${pollSuffix}`
       : snap.firmware
-        ? `${snap.firmware} · ${snap.pollingLabel}`
-        : `Connected · ${snap.pollingLabel}`
+        ? `${snap.firmware}${pollSuffix}`
+        : `Connected${pollSuffix}`
     : 'Not Connected';
+  const profileCount = Math.max(1, Math.min(4, snap.maxProfiles ?? 4));
+  const profileIndices = [0, 1, 2, 3].slice(0, profileCount);
 
   return (
     <div
@@ -171,15 +175,16 @@ export const TrayMenu: React.FC = () => {
           </div>
           <div
             ref={profilePill.containerRef}
-            className={`relative grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1 ${
+            className={`relative grid gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1 ${
               snap.connected ? '' : 'opacity-45'
             }`}
+            style={{ gridTemplateColumns: `repeat(${profileCount}, minmax(0, 1fr))` }}
           >
             <SlidingPill
               rect={profilePill.rect}
               className="rounded-lg bg-amber-500 shadow shadow-amber-500/25"
             />
-            {[0, 1, 2, 3].map((p) => {
+            {profileIndices.map((p) => {
               const active = snap.connected && snap.profile === p;
               const nick = snap.profileNames?.[p]?.trim();
               return (

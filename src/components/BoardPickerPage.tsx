@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Keyboard, Loader2, PlugZap, Search, Sparkles, X } from 'lucide-react';
-import { getKeyboardImageUrl } from '../data/keyboardImages';
+import { ArrowLeft, Keyboard, Loader2, Monitor, PlugZap, Radio, Search, Sparkles, X } from 'lucide-react';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import {
   MOD007_PID,
@@ -22,6 +21,8 @@ export interface RecognizedDeviceEntry {
   displayName: string;
   physicalLayout: BoardPhysicalStandard;
   formFactor: BoardFormFactor;
+  hasKnob?: boolean;
+  hasScreen?: boolean;
   transportLabel?: string;
   connectionType?: 'usb' | '24g' | 'bt';
   battery?: number | null;
@@ -52,6 +53,9 @@ interface CatalogBoardEntry {
   formFactor: BoardFormFactor;
   variantTag?: string;
   supportsMechanicalSwitch: boolean;
+  supportsWireless: boolean;
+  hasKnob: boolean;
+  hasScreen: boolean;
   isMod007?: boolean;
 }
 
@@ -63,38 +67,22 @@ const SIZE_FILTERS: readonly SizeFilter[] = ['all', '60%', '65%', '75%', 'TKL', 
 
 const BoardCardVisual: React.FC<{
   board: {
-    id?: number;
-    displayName: string;
     physicalLayout: BoardPhysicalStandard;
     formFactor: BoardFormFactor;
+    hasKnob?: boolean;
+    hasScreen?: boolean;
   };
-}> = ({ board }) => {
-  const imgUrl = getKeyboardImageUrl(board);
-  const [imgError, setImgError] = useState(false);
-
-  if (imgUrl && !imgError) {
-    return (
-      <img
-        src={imgUrl}
-        alt={board.displayName}
-        loading="lazy"
-        decoding="async"
-        onError={() => setImgError(true)}
-        className="h-full w-full object-contain p-3 transition-transform duration-200 group-hover:scale-[1.04]"
-      />
-    );
-  }
-
-  return (
-    <div className="flex h-full w-full items-center justify-center p-5">
-      <KeyboardSilhouette
-        formFactor={board.formFactor}
-        physicalLayout={board.physicalLayout}
-        className="h-full max-h-24 w-full max-w-[85%] transition-transform duration-200 group-hover:scale-[1.03]"
-      />
-    </div>
-  );
-};
+}> = ({ board }) => (
+  <div className="flex h-full w-full items-center justify-center p-5">
+    <KeyboardSilhouette
+      formFactor={board.formFactor}
+      physicalLayout={board.physicalLayout}
+      hasKnob={board.hasKnob}
+      hasScreen={board.hasScreen}
+      className="h-full max-h-24 w-full max-w-[85%] transition-transform duration-200 group-hover:scale-[1.03]"
+    />
+  </div>
+);
 
 export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
   busy = false,
@@ -123,6 +111,9 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
       physicalLayout: 'iso',
       formFactor: '75%',
       supportsMechanicalSwitch: false,
+      supportsWireless: false,
+      hasKnob: true,
+      hasScreen: false,
       isMod007: true,
     };
     const staged = getStagedBoardSummaries().map<CatalogBoardEntry>((s) => ({
@@ -136,6 +127,9 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
       formFactor: s.formFactor,
       variantTag: s.variantTag,
       supportsMechanicalSwitch: Boolean(s.supportsMechanicalSwitch),
+      supportsWireless: Boolean(s.supportsWireless),
+      hasKnob: Boolean(s.hasKnob),
+      hasScreen: Boolean(s.hasScreen),
     }));
     const experimental = getExperimentalBoardSummaries().map<CatalogBoardEntry>((s) => ({
       id: s.id,
@@ -148,6 +142,9 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
       formFactor: s.formFactor,
       variantTag: s.variantTag,
       supportsMechanicalSwitch: Boolean(s.supportsMechanicalSwitch),
+      supportsWireless: Boolean(s.supportsWireless),
+      hasKnob: Boolean(s.hasKnob),
+      hasScreen: Boolean(s.hasScreen),
     }));
     return [proven, ...staged, ...experimental];
   }, []);
@@ -163,23 +160,30 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
   );
 
   const filteredBoards = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return allBoards.filter((b) => {
       if (filter === 'iso' && b.physicalLayout !== 'iso') return false;
       if (filter === 'hybrid' && !b.supportsMechanicalSwitch) return false;
       if (filter === 'featured' && b.tier === 'experimental') return false;
       if (sizeFilter !== 'all' && b.formFactor !== sizeFilter) return false;
-      if (!q) return true;
-      return (
-        b.displayName.toLowerCase().includes(q) ||
-        b.company.toLowerCase().includes(q) ||
-        b.physicalLayout.includes(q) ||
-        b.formFactor.toLowerCase().includes(q) ||
-        (b.variantTag ? b.variantTag.toLowerCase().includes(q) : false) ||
-        String(b.id).includes(q) ||
-        `${fmtHex4(b.vid)}:${fmtHex4(b.pid)}`.toLowerCase().includes(q) ||
-        (b.supportsMechanicalSwitch && ('mech'.includes(q) || 'mechanical'.includes(q) || 'tmr'.includes(q)))
-      );
+      if (tokens.length === 0) return true;
+      const haystack = [
+        b.displayName,
+        b.company,
+        b.physicalLayout,
+        b.formFactor,
+        b.tier,
+        b.variantTag ?? '',
+        String(b.id),
+        `${fmtHex4(b.vid)}:${fmtHex4(b.pid)}`,
+        b.supportsMechanicalSwitch ? 'mech mechanical hybrid tmr' : '',
+        b.supportsWireless ? 'wireless 2.4g bluetooth bt tri-mode' : '',
+        b.hasScreen ? 'screen tft oled display' : '',
+        b.hasKnob ? 'knob rotary encoder' : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
     });
   }, [allBoards, filter, sizeFilter, search]);
 
@@ -299,7 +303,7 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
 
           <div
             ref={sizePill.containerRef}
-            className="relative hidden items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950 p-0.5 text-[11px] md:flex"
+            className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]"
           >
             <SlidingPill
               rect={sizePill.rect}
@@ -346,10 +350,10 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
                     <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-emerald-500/20 bg-gradient-to-b from-zinc-900/90 to-[#090c12]">
                       <BoardCardVisual
                         board={{
-                          id: dev.devId,
-                          displayName: dev.displayName,
                           physicalLayout: dev.physicalLayout,
                           formFactor: dev.formFactor,
+                          hasKnob: dev.hasKnob,
+                          hasScreen: dev.hasScreen,
                         }}
                       />
                       <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
@@ -427,8 +431,8 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
                     <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/70 bg-gradient-to-b from-zinc-900/95 via-[#0d1118] to-[#090c12]">
                       <BoardCardVisual board={board} />
 
-                      {/* Top-right Tier / Feature Pill */}
-                      <div className="absolute right-2.5 top-2.5 flex items-center gap-1">
+                      {/* Top-right Tier / Feature Pills */}
+                      <div className="absolute right-2.5 top-2.5 flex flex-wrap justify-end items-center gap-1">
                         {board.tier === 'proven' && (
                           <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300 backdrop-blur-sm">
                             Proven
@@ -439,9 +443,24 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
                             Staged
                           </span>
                         )}
+                        {board.tier === 'experimental' && (
+                          <span className="rounded-md border border-zinc-700/80 bg-zinc-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-400 backdrop-blur-sm">
+                            Experimental
+                          </span>
+                        )}
                         {board.supportsMechanicalSwitch && (
                           <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300 backdrop-blur-sm">
                             <Sparkles className="h-2.5 w-2.5" /> Hybrid MX
+                          </span>
+                        )}
+                        {board.hasScreen && (
+                          <span className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-sky-300 backdrop-blur-sm">
+                            <Monitor className="h-2.5 w-2.5" /> Screen
+                          </span>
+                        )}
+                        {board.supportsWireless && (
+                          <span className="inline-flex items-center gap-0.5 rounded-md border border-teal-500/40 bg-teal-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-teal-300 backdrop-blur-sm">
+                            <Radio className="h-2.5 w-2.5" /> Wireless
                           </span>
                         )}
                       </div>

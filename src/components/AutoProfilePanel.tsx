@@ -33,6 +33,7 @@ interface AutoProfilePanelProps {
   config: AutoProfileConfig;
   hasNative: boolean;
   isDesktop: boolean;
+  maxProfiles?: number;
   onChangeConfig: (next: AutoProfileConfig) => void;
   onNotify: (msg: string) => void;
 }
@@ -64,15 +65,27 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
   config,
   hasNative,
   isDesktop,
+  maxProfiles = 4,
   onChangeConfig,
   onNotify,
 }) => {
+  const profileCount = Math.max(1, Math.min(4, maxProfiles));
+  const profileIndices = useMemo(
+    () => [0, 1, 2, 3].slice(0, profileCount),
+    [profileCount]
+  );
+  const profileRangeLabel = profileCount === 1 ? 'P1' : `P1–P${profileCount}`;
+
   const [status, setStatus] = useState<AutoProfileStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
   const [addMode, setAddMode] = useState<AddMode>('installed');
-  const [newRuleProfile, setNewRuleProfile] = useState<number>(1);
+  const [newRuleProfile, setNewRuleProfile] = useState<number>(Math.min(1, profileCount - 1));
+
+  useEffect(() => {
+    setNewRuleProfile((prev) => Math.max(0, Math.min(profileCount - 1, prev)));
+  }, [profileCount]);
 
   // Installed games scanner state
   const [installedGames, setInstalledGames] = useState<InstalledGameInfo[] | null>(null);
@@ -288,7 +301,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
 
       <p className="text-xs text-zinc-400">
         Automatically switches your keyboard&apos;s onboard profile (
-        <span className="font-mono text-zinc-300">P1–P4</span>) and per-profile Analog Gamepad
+        <span className="font-mono text-zinc-300">{profileRangeLabel}</span>) and per-profile Analog Gamepad
         Mode when a configured game gains focus. Uses an event-driven Windows foreground hook
         (0% idle CPU) and never alters your onboard keymaps.
       </p>
@@ -299,8 +312,18 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
           <span className="font-semibold text-zinc-200">Profile Nicknames (Optional)</span>
           <span className="font-mono text-[10px] text-zinc-500">Host-side labels only</span>
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {[0, 1, 2, 3].map((p) => (
+        <div
+          className={`grid gap-2 ${
+            profileCount === 1
+              ? 'grid-cols-1 max-w-xs'
+              : profileCount === 2
+                ? 'grid-cols-2'
+                : profileCount === 3
+                  ? 'grid-cols-3'
+                  : 'grid-cols-2 sm:grid-cols-4'
+          }`}
+        >
+          {profileIndices.map((p) => (
             <div
               key={p}
               className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0b0e14] px-2 py-1.5 focus-within:border-amber-500/60"
@@ -383,7 +406,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                         rect={fixedProfilePill.rect}
                         className="rounded-md border border-amber-400 bg-amber-500/20"
                       />
-                      {[0, 1, 2, 3].map((p) => {
+                      {profileIndices.map((p) => {
                         const active =
                           config.fallback.mode === 'fixed' && config.fallback.profile === p;
                         return (
@@ -555,7 +578,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                         rect={assignProfilePill.rect}
                         className="rounded-md border border-amber-400 bg-amber-500/20"
                       />
-                      {[0, 1, 2, 3].map((p) => {
+                      {profileIndices.map((p) => {
                         const active = newRuleProfile === p;
                         return (
                           <Tooltip
@@ -843,13 +866,16 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
               <div className="space-y-1.5">
                 {config.rules.map((rule) => {
                   const isMatched = config.enabled && status?.matchedRuleId === rule.id;
+                  const outOfRange = rule.profile >= profileCount;
                   return (
                     <div
                       key={rule.id}
                       className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 transition ${
                         isMatched
                           ? 'border-emerald-500/45 bg-emerald-500/10'
-                          : 'border-zinc-800 bg-zinc-950/75 hover:border-zinc-700/80'
+                          : outOfRange
+                            ? 'border-amber-500/35 bg-amber-500/[0.05]'
+                            : 'border-zinc-800 bg-zinc-950/75 hover:border-zinc-700/80'
                       }`}
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -860,7 +886,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                           onChange={() => handleUpdateRule(rule.id, { enabled: !rule.enabled })}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`truncate text-xs font-semibold ${
                                 rule.enabled ? 'text-zinc-100' : 'text-zinc-500 line-through'
@@ -875,6 +901,15 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
                                   ? 'Path'
                                   : 'EXE'}
                             </span>
+                            {outOfRange && (
+                              <Tooltip
+                                content={`This keyboard only supports ${profileRangeLabel}; pick an available slot or this rule will clamp to P${profileCount}.`}
+                              >
+                                <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
+                                  P{rule.profile + 1} unavailable
+                                </span>
+                              </Tooltip>
+                            )}
                           </div>
                           <Tooltip content={rule.pattern}>
                             <div className="truncate font-mono text-[10.5px] text-zinc-500">
@@ -886,7 +921,7 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
 
                       <div className="flex shrink-0 items-center gap-1.5">
                         <div className="flex gap-0.5 rounded-lg border border-zinc-800 bg-[#0b0e14] p-0.5">
-                          {[0, 1, 2, 3].map((p) => (
+                          {profileIndices.map((p) => (
                             <Tooltip
                               key={p}
                               content={formatProfileLabel(p, config.profileNames)}

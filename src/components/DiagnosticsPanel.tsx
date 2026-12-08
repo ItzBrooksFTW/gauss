@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, Compass, Radio, Sparkles } from 'lucide-react';
-import { KEY_BY_IDX, formatUnitsMm, getSwitchMaxTravelMm, mmToUnits, unitsToMm, type BoardLayoutDef } from '../data/ukIsoLayout';
+import { KEY_BY_IDX, UK_ISO_KEYS, formatUnitsMm, getSwitchMaxTravelMm, isMechanicalSwitch, mmToUnits, unitsToMm, type BoardLayoutDef } from '../data/ukIsoLayout';
 import type { DeviceSettings, KeyHallConfig, KeyboardSnapshot } from '../protocol/types';
 import { CalibrationWizardModal } from './CalibrationWizardModal';
 import { KeyboardHealthAuditor } from './KeyboardHealthAuditor';
@@ -109,13 +109,25 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   fallbackTravelRef.current = travel;
 
   const unitsPerMm = snapshot.info.travelMultiplier ?? 200;
-  const antiJitter = snapshot.settings.antiJitter;
-  const stabilizerLevel = snapshot.settings.stabilizerLevel ?? 0;
+  const connectionType = snapshot.info.connectionType ?? 'usb';
+  const isWireless = !isSimulator && (connectionType === '24g' || connectionType === 'bt');
+  const supportsSwitchTypes = snapshot.info.capabilities?.supportsSwitchTypes !== false;
+  const antiJitter =
+    snapshot.info.capabilities?.supportsFalsetouchGuard !== false && snapshot.settings.antiJitter;
+  const stabilizerLevel =
+    snapshot.info.capabilities?.supportsRtStabilizer !== false
+      ? (snapshot.settings.stabilizerLevel ?? 0)
+      : 0;
   const stabFloorMm = 0.1 + 0.05 * Math.max(0, stabilizerLevel);
   const rawActMm = keyCfg ? unitsToMm(keyCfg.actuationUnits, unitsPerMm) : 1.6;
-  const topDzMm = keyCfg ? unitsToMm(keyCfg.topDeadzoneUnits, unitsPerMm) : 0;
+  const topDzMm =
+    snapshot.info.capabilities?.supportsTopDeadzone !== false && keyCfg
+      ? unitsToMm(keyCfg.topDeadzoneUnits, unitsPerMm)
+      : 0;
   const botDzMm = keyCfg ? unitsToMm(keyCfg.bottomDeadzoneUnits, unitsPerMm) : 0;
-  const maxMm = snapshot.info.profileMaxTravelMm ?? getSwitchMaxTravelMm(keyCfg?.switchTypeId);
+  const maxMm = supportsSwitchTypes
+    ? getSwitchMaxTravelMm(keyCfg?.switchTypeId)
+    : (snapshot.info.profileMaxTravelMm ?? getSwitchMaxTravelMm());
   const maxUnits = Math.max(1, mmToUnits(maxMm, unitsPerMm));
   const configuredActMm = Math.min(maxMm, rawActMm + topDzMm);
   const effectiveActMm = antiJitter
@@ -213,13 +225,15 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     setAdcStats(null);
   }, [inspectIdx, liveTravelRef]);
 
+  const supportsRawAdc = snapshot.info.capabilities?.supportsRawAdc !== false;
+
   // Track ADC min/max jitter while polling
   useEffect(() => {
-    if (adc === undefined || adc === 0) return;
+    if (adc === undefined || (supportsRawAdc && adc === 0)) return;
     setAdcStats((prev) =>
       prev ? { min: Math.min(prev.min, adc), max: Math.max(prev.max, adc) } : { min: adc, max: adc }
     );
-  }, [adc]);
+  }, [adc, supportsRawAdc]);
 
   // High-FPS DPR-scaled Canvas Oscilloscope (0 React state re-renders, pauses when stopped or hidden)
   useEffect(() => {
@@ -519,15 +533,26 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   }, [streamEnabled, inspectIdx, effectiveActMm, topDzMm, effectiveBotDzMm, maxMm]);
 
   const keyLabel = (() => {
+    if (keyDef) {
+      if (keyDef.domCode && osLayoutMap.has(keyDef.domCode)) {
+        const ch = osLayoutMap.get(keyDef.domCode);
+        if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
+      }
+      return keyDef.label;
+    }
     const fallbackSlot = snapshot.slots?.find((s) => s.keyIdx === inspectIdx);
     if (fallbackSlot) return fallbackSlot.label;
-    if (!keyDef) return `k${inspectIdx}`;
-    if (keyDef.domCode && osLayoutMap.has(keyDef.domCode)) {
-      const ch = osLayoutMap.get(keyDef.domCode);
-      if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
-    }
-    return keyDef.label;
+    return `k${inspectIdx}`;
   })();
+
+  const magneticKeyCount = useMemo(() => {
+    const keyIds = boardLayout
+      ? boardLayout.keys.map((k) => k.keyIdx)
+      : snapshot.slots && snapshot.slots.length > 0
+        ? snapshot.slots.map((s) => s.keyIdx)
+        : UK_ISO_KEYS.map((k) => k.keyIdx);
+    return keyIds.filter((id) => !isMechanicalSwitch(snapshot.keys[id]?.switchTypeId)).length;
+  }, [boardLayout, snapshot.slots, snapshot.keys]);
 
   return (
     <div className="space-y-4">
@@ -573,11 +598,17 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
                 {autoFollow ? 'Auto-Follow: ON' : 'Locked to Key'}
               </button>
             </Tooltip>
-            <Tooltip content="Stream live Hall-effect travel depth (mm) for the oscilloscope">
+            <Tooltip
+              content={
+                isWireless
+                  ? `Live travel streaming is unavailable over ${connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz wireless'} — connect via USB wired to stream`
+                  : 'Stream live Hall-effect travel depth (mm) for the oscilloscope'
+              }
+            >
               <button
-                disabled={busy}
+                disabled={busy || isWireless}
                 onClick={onToggleStream}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${
                   streamEnabled
                     ? 'bg-sky-400 text-zinc-950'
                     : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-400'
@@ -587,7 +618,13 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
                 {streamEnabled ? 'Streaming Live' : 'Start Travel Stream'}
               </button>
             </Tooltip>
-            <Tooltip content="Poll raw filtered ADC sensor counts and measure baseline jitter (Δ)">
+            <Tooltip
+              content={
+                supportsRawAdc
+                  ? 'Poll raw filtered ADC sensor counts and measure baseline jitter (Δ)'
+                  : 'Poll calibrated key travel snapshots (mm) over HID'
+              }
+            >
               <button
                 disabled={busy}
                 onClick={onToggleAdcPolling}
@@ -597,7 +634,13 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
                     : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-emerald-400'
                 }`}
               >
-                {adcPolling ? 'Polling Sensor' : 'Poll Raw Sensor'}
+                {supportsRawAdc
+                  ? adcPolling
+                    ? 'Polling Sensor'
+                    : 'Poll Raw Sensor'
+                  : adcPolling
+                    ? 'Polling Travel'
+                    : 'Poll Travel'}
               </button>
             </Tooltip>
           </div>
@@ -624,15 +667,27 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">Filtered ADC</div>
+            <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+              {supportsRawAdc ? 'Filtered ADC' : 'Polled Travel'}
+            </div>
             <div className="mt-0.5 font-mono text-sm font-bold text-emerald-300">
-              {adc !== undefined ? `${adc}` : '—'}
+              {adc !== undefined
+                ? supportsRawAdc
+                  ? `${adc}`
+                  : `${formatUnitsMm(adc, false, unitsPerMm)} mm`
+                : '—'}
             </div>
           </div>
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">ADC Jitter (Δ)</div>
+            <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+              {supportsRawAdc ? 'ADC Jitter (Δ)' : 'Polled Range (Δ)'}
+            </div>
             <div className="mt-0.5 font-mono text-sm font-bold text-amber-300">
-              {adcStats ? `±${Math.round((adcStats.max - adcStats.min) / 2)} cts` : '—'}
+              {adcStats
+                ? supportsRawAdc
+                  ? `±${Math.round((adcStats.max - adcStats.min) / 2)} cts`
+                  : `${formatUnitsMm(adcStats.max - adcStats.min, false, unitsPerMm)} mm`
+                : '—'}
             </div>
           </div>
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
@@ -661,7 +716,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
               <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/20 font-mono text-[10px] font-bold text-amber-300">
                 1
               </span>
-              <span>Hands off — automatically samples initial top reading for all 83 keys.</span>
+              <span>Hands off — automatically samples initial top reading for all {magneticKeyCount} magnetic keys.</span>
             </li>
             <li className="flex items-start gap-2">
               <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-sky-500/20 font-mono text-[10px] font-bold text-sky-300">
@@ -697,6 +752,8 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
         slots={snapshot.slots}
         keys={snapshot.keys}
         unitsPerMm={unitsPerMm}
+        supportsRawAdc={supportsRawAdc}
+        connectionType={connectionType}
         onClose={() => setWizardOpen(false)}
         onTopCal={onTopCal}
         onBottomCal={onBottomCal}
@@ -706,10 +763,16 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
 
       <PerformanceDebugTools
         osLayoutMap={osLayoutMap}
+        boardLayout={boardLayout}
+        slots={snapshot.slots}
+        keys={snapshot.keys}
+        unitsPerMm={unitsPerMm}
+        capabilities={snapshot.info.capabilities}
         streamEnabled={streamEnabled}
         lastTravelEvent={lastTravelEvent}
         rgbMode={snapshot.rgb.mode}
         busy={busy}
+        supportsRawAdc={supportsRawAdc}
         onReadAdcSnapshot={onReadAdcSnapshot}
         onScanStateChange={onCalibratingChange}
         onInspectKey={(idx) => {

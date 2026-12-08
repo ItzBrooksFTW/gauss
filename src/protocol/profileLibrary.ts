@@ -1,4 +1,4 @@
-import { formatAkkoKeycode, POLLING_RATES, RGB_EFFECTS, UK_ISO_KEYS } from '../data/ukIsoLayout';
+import { formatAkkoKeycode, KNOB_ACTIONS, POLLING_RATES, RGB_EFFECTS, UK_ISO_KEYS } from '../data/ukIsoLayout';
 import {
   hasNativeBackend,
   loadProfileLibraryNative,
@@ -326,7 +326,7 @@ export function normalizeKeyHallConfig(
         ]
       : [0, 0, 0, 0],
     modTapDelay: Math.max(1, Math.min(255, Number(raw.modTapDelay) || 40)),
-    switchTypeId: typeof raw.switchTypeId === 'number' ? raw.switchTypeId : 0x3f,
+    switchTypeId: typeof raw.switchTypeId === 'number' ? raw.switchTypeId : 0x18,
   };
 }
 
@@ -561,8 +561,9 @@ export function summarizeLocalProfile(profile: LocalProfile): ProfileSummary {
     actuationLabel = minMm === maxMm ? `${minMm} mm` : `${minMm}–${maxMm} mm`;
   }
 
+  const supportsPollingRate = profile.snapshot.info?.capabilities?.supportsPollingRate !== false;
   const polling = POLLING_RATES.find((p) => p.code === profile.snapshot.settings.pollingRateCode);
-  const pollingShort = polling?.short ?? '8K';
+  const pollingShort = supportsPollingRate ? (polling?.short ?? '8K') : '—';
 
   const ledOff = Boolean(profile.snapshot.settings.ledPowerOff || profile.snapshot.rgb.mode === 0);
   const rgbMode = RGB_EFFECTS.find((m) => m.id === profile.snapshot.rgb.mode);
@@ -770,13 +771,17 @@ async function resolveDefaultBoardMatrix(deviceId: number): Promise<DefaultBoard
       keyIndices.push(k.keyIdx);
       defaultCodes[k.keyIdx] = k.defaultCode >>> 0;
     }
+    for (const knob of KNOB_ACTIONS) {
+      keyIndices.push(knob.keyIdx);
+      defaultCodes[knob.keyIdx] = knob.defaultCode >>> 0;
+    }
     keyIndices.sort((a, b) => a - b);
     return {
       keyIndices,
       defaultCodes,
       productName: 'Akko MOD007S V3 HE / YOTD V2',
       protocolType: 'akko-v509',
-      profileMaxTravelMm: 3.3,
+      profileMaxTravelMm: 3.55,
     };
   }
   const boardProfile = await resolveRongyuanProfileByDevId(deviceId, true);
@@ -977,6 +982,7 @@ function decodeCodeMap(raw: CompactCodeMap | undefined): Record<number, number> 
 }
 
 const PROFILE_BIN_V3 = 0x03;
+const PROFILE_BIN_V4 = 0x04;
 const PROTOCOL_TYPES: readonly DeviceInfo['protocolType'][] = [
   'akko-v509',
   'rongyuan-config',
@@ -1049,13 +1055,20 @@ function writeHallConfigBin(w: BinWriter, cfg: KeyHallConfig): void {
     w.u8(cfg.mode);
     w.u8(cfg.socdPartnerIdx);
     w.varint(cfg.dksActuationUnits);
-    w.u8((d0 & 3) | ((d1 & 3) << 2) | ((d2 & 3) << 4) | ((d3 & 3) << 6));
+    w.u8(d0 & 0xff);
+    w.u8(d1 & 0xff);
+    w.u8(d2 & 0xff);
+    w.u8(d3 & 0xff);
     w.u8(cfg.modTapDelay);
     w.u8(cfg.switchTypeId);
   }
 }
 
-function readHallConfigBin(r: BinReader, defaultDksUnits: number): Omit<KeyHallConfig, 'keyIdx'> {
+function readHallConfigBin(
+  r: BinReader,
+  defaultDksUnits: number,
+  ver: number
+): Omit<KeyHallConfig, 'keyIdx'> {
   const hFlags = r.u8();
   const rtEnabled = (hFlags & 1) !== 0;
   const hasDeadzones = (hFlags & 2) !== 0;
@@ -1081,13 +1094,17 @@ function readHallConfigBin(r: BinReader, defaultDksUnits: number): Omit<KeyHallC
     mode = r.u8() as KeyHallConfig['mode'];
     socdPartnerIdx = r.u8();
     dksActuationUnits = r.varint();
-    const packedDks = r.u8();
-    dksActions = [
-      packedDks & 3,
-      (packedDks >>> 2) & 3,
-      (packedDks >>> 4) & 3,
-      (packedDks >>> 6) & 3,
-    ];
+    if (ver >= PROFILE_BIN_V4) {
+      dksActions = [r.u8(), r.u8(), r.u8(), r.u8()];
+    } else {
+      const packedDks = r.u8();
+      dksActions = [
+        packedDks & 3,
+        (packedDks >>> 2) & 3,
+        (packedDks >>> 4) & 3,
+        (packedDks >>> 6) & 3,
+      ];
+    }
     modTapDelay = r.u8();
     switchTypeId = r.u8();
   }
@@ -1366,7 +1383,7 @@ export async function encodeProfileShareCode(profile: LocalProfile): Promise<str
     (((tmStdIdx >= 0 ? tmStdIdx : 0) & 3) << 13);
 
   const w = new BinWriter();
-  w.u8(PROFILE_BIN_V3);
+  w.u8(PROFILE_BIN_V4);
   w.u16(deviceId);
   w.u16(flags);
 
@@ -1472,7 +1489,7 @@ export async function encodeProfileShareCode(profile: LocalProfile): Promise<str
 async function decodeProfileBinaryV3(bytes: Uint8Array): Promise<LocalProfile> {
   const r = new BinReader(bytes);
   const ver = r.u8();
-  if (ver !== PROFILE_BIN_V3) {
+  if (ver !== PROFILE_BIN_V3 && ver !== PROFILE_BIN_V4) {
     throw new Error('Corrupted Gauss profile share code');
   }
   const deviceId = r.u16();
@@ -1548,7 +1565,7 @@ async function decodeProfileBinaryV3(bytes: Uint8Array): Promise<LocalProfile> {
   const hpalLen = r.varint();
   const hpal: Omit<KeyHallConfig, 'keyIdx'>[] = [];
   for (let i = 0; i < hpalLen; i++) {
-    hpal.push(readHallConfigBin(r, defaultDksUnits));
+    hpal.push(readHallConfigBin(r, defaultDksUnits, ver));
   }
 
   const hkDeltaCount = r.varint();
@@ -1713,7 +1730,10 @@ export async function decodeProfileShareCode(rawInput: string): Promise<LocalPro
     throw new Error('Unrecognized share code format (expected GAUSS-PROF1:...)');
   }
 
-  if (payloadBytes.length > 0 && payloadBytes[0] === PROFILE_BIN_V3) {
+  if (
+    payloadBytes.length > 0 &&
+    (payloadBytes[0] === PROFILE_BIN_V3 || payloadBytes[0] === PROFILE_BIN_V4)
+  ) {
     return decodeProfileBinaryV3(payloadBytes);
   }
 
@@ -2333,6 +2353,14 @@ export function adaptKeyHallConfigForTarget(
   const scale = (units: number): number =>
     srcMult === dstMult ? units : Math.round((units * dstMult) / srcMult);
 
+  const srcMtTickMs = compat.sourceDeviceId === 2704 ? 5 : 10;
+  const dstMtTickMs =
+    targetCaps?.modTapTickMs ?? (targetSnap.info?.deviceId === 2704 ? 5 : 10);
+  const scaledModTapDelay =
+    srcMtTickMs === dstMtTickMs
+      ? sourceCfg.modTapDelay
+      : Math.max(1, Math.min(255, Math.round((sourceCfg.modTapDelay * srcMtTickMs) / dstMtTickMs)));
+
   const scaled: KeyHallConfig = {
     ...sourceCfg,
     keyIdx: targetKeyIdx,
@@ -2343,6 +2371,7 @@ export function adaptKeyHallConfigForTarget(
     topDeadzoneUnits: sourceCfg.topDeadzoneUnits > 0 ? scale(sourceCfg.topDeadzoneUnits) : 0,
     bottomDeadzoneUnits: sourceCfg.bottomDeadzoneUnits > 0 ? scale(sourceCfg.bottomDeadzoneUnits) : 0,
     dksActuationUnits: scale(sourceCfg.dksActuationUnits),
+    modTapDelay: scaledModTapDelay,
   };
 
   const normalized = normalizeKeyHallConfig(scaled, dstMult, targetMaxTravelMm);

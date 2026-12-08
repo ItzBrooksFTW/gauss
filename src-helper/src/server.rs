@@ -83,6 +83,16 @@ impl AppState {
                     return;
                 }
             }
+            if !self.hid.has_telemetry() {
+                if osd_en {
+                    osd::show(
+                        "Gamepad Mode Unavailable".to_string(),
+                        "USB wired required for Gamepad Mode".to_string(),
+                        false,
+                    );
+                }
+                return;
+            }
             let _ = self.hid.set_travel_stream(true);
         }
 
@@ -145,7 +155,8 @@ impl AppState {
         };
 
         let was_enabled = self.gamepad.is_enabled();
-        let want_enabled = gp_cfg.enabled;
+        let mut gp_cfg = gp_cfg;
+        let mut want_enabled = gp_cfg.enabled;
 
         if want_enabled {
             if !self.hid.is_open() {
@@ -160,7 +171,19 @@ impl AppState {
                     return;
                 }
             }
-            let _ = self.hid.set_travel_stream(true);
+            if !self.hid.has_telemetry() {
+                want_enabled = false;
+                gp_cfg.enabled = false;
+                if osd_en {
+                    osd::show(
+                        "Gamepad Mode Unavailable".to_string(),
+                        "USB wired required for Gamepad Mode".to_string(),
+                        false,
+                    );
+                }
+            } else {
+                let _ = self.hid.set_travel_stream(true);
+            }
         }
 
         match self.gamepad.configure(gp_cfg) {
@@ -242,8 +265,8 @@ impl AppState {
         if mode != 13 {
             return;
         }
-        let mut colors = [[0u8; 3]; 90];
-        for (i, c) in sync.base_colors.iter().take(90).enumerate() {
+        let mut colors = [[0u8; 3]; 128];
+        for (i, c) in sync.base_colors.iter().take(128).enumerate() {
             colors[i] = *c;
         }
         let target_key = if sync.target_mode == "singleKey" {
@@ -251,7 +274,7 @@ impl AppState {
         } else {
             sync.profile_keys[p] as usize
         };
-        if target_key < 90 {
+        if target_key < 128 {
             colors[target_key] = sync.slot_colors[p];
         }
         let _ = self.hid.write_per_key_rgb(&colors);
@@ -359,7 +382,13 @@ impl AppState {
                     } else {
                         format!("Auto · {}", ev.exe_name)
                     };
-                    osd::show(profile_label, sub, true);
+                    osd::show_with_kind(
+                        profile_label,
+                        sub,
+                        true,
+                        osd::OsdKind::Profile,
+                        Some(format!("P{}", p + 1)),
+                    );
                 }
             } else {
                 self.notify_tray_update();
@@ -685,6 +714,10 @@ struct OsdBody {
     title: String,
     subtitle: String,
     active: bool,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    badge_text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -703,6 +736,12 @@ struct PrefsBody {
     web_live_stream: Option<bool>,
     gamepad_store: Option<GamepadStore>,
     has_knob: Option<bool>,
+    max_profiles: Option<u8>,
+    units_per_mm: Option<f32>,
+    knob_actions_label: Option<String>,
+    firmware: Option<String>,
+    polling_label: Option<String>,
+    profile_names: Option<[String; 4]>,
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Option<String>, Vec<u8>)> {
@@ -833,15 +872,15 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
         }
 
         ("GET", "/api/hid/probe") => {
-            let connected = state.hid.is_open() || HidManager::probe_connected();
+            let connected = state.hid.is_open_and_present() || state.hid.probe_connected_self(None);
             let body = serde_json::json!({ "connected": connected }).to_string();
             write_json(&mut stream, "200 OK", orig_ref, &body);
         }
 
         ("POST", "/api/hid/probe") => {
             let req = serde_json::from_slice::<ProbeHidBody>(&body).unwrap_or_default();
-            let connected = state.hid.is_open()
-                || HidManager::probe_connected_with_filters(req.filters.as_deref());
+            let connected = state.hid.is_open_and_present()
+                || state.hid.probe_connected_self(req.filters.as_deref());
             let body = serde_json::json!({ "connected": connected }).to_string();
             write_json(&mut stream, "200 OK", orig_ref, &body);
         }
@@ -869,6 +908,24 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
 
         ("POST", "/api/hid/connect") => {
             let req = serde_json::from_slice::<ConnectHidBody>(&body).unwrap_or_default();
+            if let Ok(mut g) = state.config.lock() {
+                let mut changed = false;
+                if let Some(ref f) = req.filters {
+                    if !f.is_empty() && g.last_filters != *f {
+                        g.last_filters = f.clone();
+                        changed = true;
+                    }
+                }
+                if let Some(ref ids) = req.allowed_dev_ids {
+                    if !ids.is_empty() && g.last_allowed_dev_ids != *ids {
+                        g.last_allowed_dev_ids = ids.clone();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    config::save_config(&g);
+                }
+            }
             match state.hid.connect_with_filters(
                 Arc::clone(&state.events),
                 Arc::clone(&state.gamepad),
@@ -1025,12 +1082,23 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
         ("POST", "/api/gamepad/configure") => {
             match serde_json::from_slice::<GamepadConfig>(&body) {
                 Ok(cfg) => {
-                    if cfg.enabled && !state.hid.is_open() {
-                        let _ = state.hid.connect(
-                            Arc::clone(&state.events),
-                            Arc::clone(&state.gamepad),
-                            false,
-                        );
+                    if cfg.enabled {
+                        if !state.hid.is_open() {
+                            let _ = state.hid.connect(
+                                Arc::clone(&state.events),
+                                Arc::clone(&state.gamepad),
+                                false,
+                            );
+                        }
+                        if !state.hid.has_telemetry() {
+                            write_error(
+                                &mut stream,
+                                "400 Bad Request",
+                                orig_ref,
+                                "Analog Gamepad Mode requires a USB wired connection for live travel telemetry.",
+                            );
+                            return;
+                        }
                     }
                     match state.gamepad.configure(cfg.clone()) {
                         Ok(preview) => {
@@ -1101,6 +1169,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
 
         ("POST", "/api/gamepad/uninstall-vigembus") => {
             state.gamepad.stop();
+            if let Ok(mut g) = state.config.lock() {
+                let p = g.profile & 3;
+                g.set_profile_gamepad_enabled(p, false);
+                config::save_config(&g);
+            }
+            state.events.broadcast(
+                "tray-gamepad-toggle",
+                &serde_json::json!({ "enabled": false, "preview": state.gamepad.preview() }),
+            );
+            state.notify_tray_update();
             match crate::gamepad::uninstall_vigembus() {
                 Ok(()) => {
                     let preview = state.gamepad.probe_driver();
@@ -1113,7 +1191,13 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
 
         ("POST", "/api/osd") => match serde_json::from_slice::<OsdBody>(&body) {
             Ok(req) => {
-                osd::show(req.title, req.subtitle, req.active);
+                osd::show_with_kind(
+                    req.title,
+                    req.subtitle,
+                    req.active,
+                    osd::OsdKind::from_str_opt(req.kind.as_deref()),
+                    req.badge_text,
+                );
                 write_json(&mut stream, "200 OK", orig_ref, r#"{"ok":true}"#);
             }
             Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
@@ -1123,6 +1207,17 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             Ok(req) => {
                 if let Some(live) = req.web_live_stream {
                     state.web_live_stream.store(live, Ordering::SeqCst);
+                }
+                if let Some(max_p) = req.max_profiles {
+                    state.auto_profile.set_max_profiles(max_p);
+                }
+                if let Some(has_k) = req.has_knob {
+                    state.knob.set_has_knob(has_k);
+                }
+                if let Some(upm) = req.units_per_mm {
+                    if upm > 0.0 {
+                        state.hid.set_travel_1byte(upm <= 10.0);
+                    }
                 }
                 if let Ok(mut g) = state.config.lock() {
                     if let Some(v) = req.osd_enabled {
@@ -1147,6 +1242,28 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                     }
                     if let Some(v) = req.has_knob {
                         g.has_knob = v;
+                    }
+                    if let Some(v) = req.max_profiles {
+                        g.max_profiles = v.clamp(1, 4);
+                    }
+                    if let Some(v) = req.units_per_mm {
+                        if v > 0.0 {
+                            g.units_per_mm = v;
+                        }
+                    }
+                    if let Some(v) = req.knob_actions_label {
+                        if !v.trim().is_empty() {
+                            g.knob_actions_label = v;
+                        }
+                    }
+                    if let Some(v) = req.firmware {
+                        g.firmware = v;
+                    }
+                    if let Some(v) = req.polling_label {
+                        g.polling_label = v;
+                    }
+                    if let Some(v) = req.profile_names {
+                        g.profile_names = v;
                     }
                     config::save_config(&g);
                 }
@@ -1341,8 +1458,23 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
 
 pub fn start_http_server(state: Arc<AppState>) {
     thread::spawn(move || {
-        let Ok(listener) = TcpListener::bind(("127.0.0.1", HELPER_PORT)) else {
-            return;
+        let listener = match TcpListener::bind(("127.0.0.1", HELPER_PORT)) {
+            Ok(l) => l,
+            Err(_) => {
+                // Retry briefly during Desktop -> Helper handoff or self-update restart
+                let mut bound = None;
+                for _ in 0..10 {
+                    thread::sleep(Duration::from_millis(150));
+                    if let Ok(l) = TcpListener::bind(("127.0.0.1", HELPER_PORT)) {
+                        bound = Some(l);
+                        break;
+                    }
+                }
+                match bound {
+                    Some(l) => l,
+                    None => return,
+                }
+            }
         };
         for stream in listener.incoming().flatten() {
             let st = Arc::clone(&state);

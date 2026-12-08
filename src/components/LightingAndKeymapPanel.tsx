@@ -41,6 +41,7 @@ import {
 } from '../protocol/profileIndicator';
 import type { LightingGalleryStore, SavedLightingLayout } from '../protocol/lightingGallery';
 import type { LocalProfileLibrary } from '../protocol/profileLibrary';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
@@ -93,6 +94,11 @@ interface LightingPanelProps {
   onRestoreSavedPerKeyCustom: () => Promise<void>;
   osLayoutMap: Map<string, string>;
   boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  maxProfiles?: number;
+  deviceId?: number;
+  rgbCommonColor?: Record<number, number>;
+  isYc500?: boolean;
   supportsSideLed?: boolean;
   sideRgb?: RgbSettings;
   onUpdateSideRgb?: (next: RgbSettings) => Promise<void>;
@@ -161,6 +167,11 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   onRestoreSavedPerKeyCustom,
   osLayoutMap,
   boardLayout,
+  slots,
+  maxProfiles = 4,
+  deviceId,
+  rgbCommonColor,
+  isYc500 = false,
   supportsSideLed = false,
   sideRgb,
   onUpdateSideRgb,
@@ -177,6 +188,28 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 }) => {
   const layoutKeys = boardLayout?.keys ?? UK_ISO_KEYS;
   const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
+  const profileCount = Math.max(1, Math.min(4, maxProfiles));
+  const profileSlots = useMemo(
+    () => [0, 1, 2, 3].slice(0, profileCount),
+    [profileCount]
+  );
+  const availableEffects = useMemo(
+    () => (isYc500 ? RGB_EFFECTS.filter((fx) => fx.id !== 23 && fx.id !== 24) : RGB_EFFECTS),
+    [isYc500]
+  );
+  const colorPresets = useMemo(() => {
+    const base = RGB_COLOR_PRESETS.filter((p) => p.id !== 8);
+    if (!rgbCommonColor) return base;
+    return base.map((p) => {
+      if (p.hex === 'rainbow') return p;
+      const packed = rgbCommonColor[p.id];
+      if (packed === undefined) return p;
+      const r = (packed >>> 16) & 0xff;
+      const g = (packed >>> 8) & 0xff;
+      const b = packed & 0xff;
+      return { ...p, hex: rgbToHex(r, g, b), _fromPalette: true as const };
+    });
+  }, [rgbCommonColor]);
   const [autoOpenSaveModal, setAutoOpenSaveModal] = useState(false);
   const lightingSubTabPill = useSlidingIndicator(lightingSubTab, [lightingGallery.items.length]);
   // Stock V509 speed byte is a delay divisor: 0 = fastest (delay 1), 4 = slowest (delay 5).
@@ -236,7 +269,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const paintSelected = async (color: RgbColor) => {
     if (selectedKeys.size === 0) return;
     const base = profileIndicator.enabled
-      ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys)
+      ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys, rgbCommonColor)
       : perKeyRgb;
     const next = { ...base };
     for (const idx of selectedKeys) next[idx] = { ...color };
@@ -252,9 +285,9 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const basePerKeyRgb = useMemo(
     () =>
       profileIndicator.enabled
-        ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys)
+        ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys, rgbCommonColor)
         : perKeyRgb,
-    [profileIndicator, perKeyRgb, layoutKeys]
+    [profileIndicator, perKeyRgb, layoutKeys, rgbCommonColor]
   );
 
   const isIndicatorStaticBackdrop =
@@ -358,6 +391,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             gallery={lightingGallery}
             currentPerKeyRgb={basePerKeyRgb}
             boardLayout={boardLayout}
+            slots={slots}
             busy={busy}
             autoOpenSaveModal={autoOpenSaveModal}
             onConsumeAutoOpenSaveModal={() => setAutoOpenSaveModal(false)}
@@ -383,7 +417,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {RGB_EFFECTS.map((fx) => {
+            {availableEffects.map((fx) => {
               const isSelected = fx.id === displayMode;
               const showIndicatorBackdropHint = isSelected && isIndicatorVirtualBackdrop;
               const backdropHintText = isIndicatorStaticBackdrop
@@ -541,22 +575,22 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {RGB_COLOR_PRESETS.filter((p) => p.id !== 8).map((p) => {
-                const isActive =
-                  p.id === 5
-                    ? displayColorRgb.colorPreset === 5 ||
-                      (displayColorRgb.colorPreset === 8 &&
-                        displayColorRgb.r === 0 &&
-                        displayColorRgb.g === 255 &&
-                        displayColorRgb.b === 255)
-                    : displayColorRgb.colorPreset === p.id;
+              {colorPresets.map((p) => {
+                const useV509CyanWorkaround = !rgbCommonColor && p.id === 5;
+                const isActive = useV509CyanWorkaround
+                  ? displayColorRgb.colorPreset === 5 ||
+                    (displayColorRgb.colorPreset === 8 &&
+                      displayColorRgb.r === 0 &&
+                      displayColorRgb.g === 255 &&
+                      displayColorRgb.b === 255)
+                  : displayColorRgb.colorPreset === p.id;
                 return (
                 <button
                   key={p.id}
                   disabled={busy || globalColorDisabled}
                   onClick={() =>
                     onUpdateRgb(
-                      p.id === 5
+                      useV509CyanWorkaround
                         ? { ...rgb, colorPreset: 8, r: 0, g: 255, b: 255 }
                         : { ...rgb, colorPreset: p.id }
                     )
@@ -589,7 +623,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 disabled={busy || globalColorDisabled}
                 active={
                   displayColorRgb.colorPreset === 8 &&
-                  !(displayColorRgb.r === 0 && displayColorRgb.g === 255 && displayColorRgb.b === 255)
+                  (Boolean(rgbCommonColor) ||
+                    !(displayColorRgb.r === 0 && displayColorRgb.g === 255 && displayColorRgb.b === 255))
                 }
                 label="Custom"
                 ariaLabel="Custom RGB color"
@@ -898,9 +933,9 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   Auto-detected profile switch keys (lights up the active profile only):
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {[0, 1, 2, 3].map((slot) => {
+                  {profileSlots.map((slot) => {
                     const isCurrent = slot === activeProfile;
-                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary);
+                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary, deviceId);
                     const hex = rgbToHex(resolved.color.r, resolved.color.g, resolved.color.b);
                     return (
                       <div
@@ -991,8 +1026,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   Uses each linked saved profile&apos;s accent or custom hex color (unlinked slots use fallback):
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                  {[0, 1, 2, 3].map((slot) => {
-                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary);
+                  {profileSlots.map((slot) => {
+                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary, deviceId);
                     const hex = rgbToHex(resolved.color.r, resolved.color.g, resolved.color.b);
                     return (
                       <div
@@ -1030,7 +1065,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   Choose a dedicated LED color for each onboard profile:
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {[0, 1, 2, 3].map((slot) => {
+                  {profileSlots.map((slot) => {
                     const col = profileIndicator.perProfileColors[slot];
                     const nick = profileNames[slot]?.trim();
                     return (
@@ -1128,7 +1163,6 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   { mode: 3, label: 'Neon' },
                   { mode: 4, label: 'Wave' },
                   { mode: 5, label: 'Snake' },
-                  { mode: 6, label: 'Music' },
                 ] as const
               ).map((item) => {
                 const isSelected = sideRgb.mode === item.mode;
@@ -1278,7 +1312,11 @@ interface KeymapPanelProps {
   actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
   osLayoutMap: Map<string, string>;
   boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  defaultFnKeymaps?: { win: Record<number, number>; mac: Record<number, number> };
   fnLayerCount?: number;
+  maxProfiles?: number;
+  isYc500?: boolean;
   busy: boolean;
   onRemapKey: (keyIdx: number, code: number) => Promise<void>;
 }
@@ -1316,7 +1354,11 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   actionSlots,
   osLayoutMap,
   boardLayout,
+  slots,
+  defaultFnKeymaps,
   fnLayerCount = 2,
+  maxProfiles = 4,
+  isYc500 = false,
   busy,
   onRemapKey,
 }) => {
@@ -1325,19 +1367,37 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   const [mod1, setMod1] = useState<number>(0);
   const [mod2, setMod2] = useState<number>(0);
 
+  const slotByIdx = useMemo(
+    () => (slots ? new Map(slots.map((s) => [s.keyIdx, s])) : null),
+    [slots]
+  );
   const primaryIdx = Array.from(selectedKeys)[0];
-  const keyDef = primaryIdx !== undefined ? (boardLayout?.keyByIdx ?? KEY_BY_IDX).get(primaryIdx) : undefined;
+  const keyDef =
+    primaryIdx !== undefined
+      ? boardLayout
+        ? boardLayout.keyByIdx.get(primaryIdx)
+        : !slotByIdx
+          ? KEY_BY_IDX.get(primaryIdx)
+          : undefined
+      : undefined;
+  const slotDef = primaryIdx !== undefined ? slotByIdx?.get(primaryIdx) : undefined;
   const knobDef =
     primaryIdx !== undefined
-      ? boardLayout?.knob?.actions.find((a) => a.keyIdx === primaryIdx) ?? KNOB_BY_IDX.get(primaryIdx)
+      ? boardLayout
+        ? boardLayout.knob?.actions.find((a) => a.keyIdx === primaryIdx)
+        : !slotByIdx
+          ? KNOB_BY_IDX.get(primaryIdx)
+          : undefined
       : undefined;
-  const targetIdx = keyDef?.keyIdx ?? knobDef?.keyIdx;
-  const targetDefaultCode = keyDef?.defaultCode ?? knobDef?.defaultCode ?? 0;
+  const targetIdx = keyDef?.keyIdx ?? knobDef?.keyIdx ?? slotDef?.keyIdx;
+  const targetDefaultCode = keyDef?.defaultCode ?? knobDef?.defaultCode ?? slotDef?.defaultCode ?? 0;
   const targetName = keyDef
     ? formatAkkoKeycode(keyDef.defaultCode, osLayoutMap)
     : knobDef
       ? knobDef.label
-      : null;
+      : slotDef
+        ? slotDef.label
+        : null;
 
   const currentCode =
     targetIdx !== undefined
@@ -1346,9 +1406,19 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   const isTargetHardlocked = targetIdx !== undefined && isHardlockedKeycode(currentCode);
   const assignedCount = Object.values(keymap).filter((c) => c !== 0).length;
   const viewingFnIdx: 0 | 1 | null = activeLayer === 'fn1' ? 0 : activeLayer === 'fn2' ? 1 : null;
-  const defaultFnTable = osMode === 'mac' ? DEFAULT_MAC_FN_LAYER : DEFAULT_WIN_FN_LAYER;
+  const defaultFnTable =
+    osMode === 'mac'
+      ? defaultFnKeymaps?.mac ?? DEFAULT_MAC_FN_LAYER
+      : defaultFnKeymaps?.win ?? DEFAULT_WIN_FN_LAYER;
 
-  const filtered = getFilteredRemapKeycodes(group, search, osLayoutMap);
+  const profileCount = Math.max(1, Math.min(4, maxProfiles));
+  const filtered = getFilteredRemapKeycodes(group, search, osLayoutMap).filter((item) => {
+    if (fnLayerCount < 2 && item.code === 0x00000b0a) return false;
+    if (profileCount < 4 && item.code === 0x03040008) return false;
+    if (profileCount < 3 && item.code === 0x02040008) return false;
+    if (profileCount < 2 && item.code === 0x01040008) return false;
+    return true;
+  });
 
   const handleBindWithModifiers = (baseCode: number) => {
     if (targetIdx === undefined || isTargetHardlocked) return;
@@ -1421,7 +1491,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
           {viewingFnIdx !== null && (
             <div className="animate-badge-in flex items-center gap-2">
               <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-sky-300">
-                {osMode.toUpperCase()} · {assignedCount} assigned
+                {isYc500 ? `${assignedCount} assigned` : `${osMode.toUpperCase()} · ${assignedCount} assigned`}
               </span>
               {activeFnLayer !== viewingFnIdx && (
                 <button
@@ -1525,7 +1595,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
             ) : targetName ? (
               `Remap ${targetName} → ${getKeycodeVisual(currentCode, osLayoutMap).fullName}`
             ) : (
-              'Select a Key or Knob Action to Remap'
+              boardLayout?.knob ? 'Select a Key or Knob Action to Remap' : 'Select a Key to Remap'
             )}
           </h3>
         </div>
@@ -1563,7 +1633,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
 
       {targetIdx === undefined ? (
         <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
-          Click any keycap or Rotary Knob action above to bind a keycode on{' '}
+          Click any keycap{boardLayout?.knob ? ' or Rotary Knob action' : ''} above to bind a keycode on{' '}
           {activeLayer === 'base' ? 'Base' : activeLayer === 'fn1' ? 'Fn Layer 1' : 'Fn Layer 2'}.
         </div>
       ) : (

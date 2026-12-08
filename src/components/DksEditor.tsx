@@ -14,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  KEY_BY_IDX,
   formatUnitsMm,
   mmToUnits,
 } from '../data/ukIsoLayout';
@@ -44,12 +43,18 @@ interface DksEditorProps {
   selectedList: number[];
   primaryIdx: number | undefined;
   primaryCfg: KeyHallConfig | undefined;
+  primaryDefaultCode?: number;
+  disabledByMechanical?: boolean;
   keys: Record<number, KeyHallConfig>;
   liveTravel: Record<number, number>;
   settings: DeviceSettings;
   travelStepUnits: number;
   travelShiftMultiplier: number;
   unitsPerMm?: number;
+  profileMaxTravelMm?: number;
+  supportsSwitchTypes?: boolean;
+  supportsFalsetouchGuard?: boolean;
+  isYc500?: boolean;
   osLayoutMap: Map<string, string>;
   busy: boolean;
   labelFor: (idx: number) => string;
@@ -133,12 +138,18 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   selectedList,
   primaryIdx,
   primaryCfg,
+  primaryDefaultCode = 0,
+  disabledByMechanical = false,
   keys,
   liveTravel,
   settings,
   travelStepUnits,
   travelShiftMultiplier,
   unitsPerMm = 200,
+  profileMaxTravelMm,
+  supportsSwitchTypes = true,
+  supportsFalsetouchGuard = true,
+  isYc500 = false,
   osLayoutMap,
   busy,
   labelFor,
@@ -169,9 +180,8 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   const rippleSeqRef = useRef(0);
 
   const hasSelection = Boolean(primaryCfg && primaryIdx !== undefined);
-  const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
   const isDksActive = primaryCfg?.mode === 2;
-  const controlsDisabled = busy || !hasSelection;
+  const controlsDisabled = busy || !hasSelection || disabledByMechanical;
 
   // Hydrate stored DKS actions & slots 1..3 from flash on demand when inspecting a key
   useEffect(() => {
@@ -225,7 +235,9 @@ export const DksEditor: React.FC<DksEditorProps> = ({
         primaryCfg?.bottomDeadzoneUnits ?? mmToUnits(0.1, unitsPerMm),
         settings.antiJitter,
         settings.stabilizerLevel,
-        unitsPerMm
+        unitsPerMm,
+        profileMaxTravelMm,
+        supportsSwitchTypes
       ),
     [
       primaryCfg?.switchTypeId,
@@ -233,14 +245,18 @@ export const DksEditor: React.FC<DksEditorProps> = ({
       settings.antiJitter,
       settings.stabilizerLevel,
       unitsPerMm,
+      profileMaxTravelMm,
+      supportsSwitchTypes,
     ]
   );
 
   // Stage 1 must stay strictly below Stage 2 so the Shallow zone exists
-  const minShallowUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+  const minShallowMm = isYc500 ? 0.2 : 0.1;
+  const minShallowUnits = Math.max(1, mmToUnits(minShallowMm, unitsPerMm));
   const gapUnits = Math.max(2, mmToUnits(0.2, unitsPerMm));
   const defaultShallowUnits = mmToUnits(1.0, unitsPerMm);
   const maxShallowUnits = Math.max(minShallowUnits * 2, deepUnits - gapUnits);
+  const restThresholdUnits = unitsPerMm <= 10 ? 0 : Math.max(1, mmToUnits(0.05, unitsPerMm));
   const rawShallowUnits = draftShallow ?? primaryCfg?.dksActuationUnits ?? defaultShallowUnits;
   const shownShallowUnits = Math.max(minShallowUnits, Math.min(maxShallowUnits, rawShallowUnits));
   const shallowOutOfRange = Boolean(
@@ -357,7 +373,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   };
 
   const applyPreset = async (kind: 'walkSprint' | 'doubleTap' | 'tapHold' | 'clear') => {
-    if (!primaryCfg || !primaryDef || selectedList.length === 0) return;
+    if (!primaryCfg || selectedList.length === 0) return;
 
     if (kind === 'clear') {
       await onUpdateKeys(selectedList, {
@@ -373,7 +389,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
 
     await unpairSocdPartnersIfNeeded();
 
-    const baseCode = getSlotCode(0) || primaryDef.defaultCode;
+    const baseCode = getSlotCode(0) || primaryDefaultCode;
     if (getSlotCode(0) === 0 && baseCode !== 0) {
       await onWriteActionSlot(selectedList, 0, baseCode);
     }
@@ -384,7 +400,10 @@ export const DksEditor: React.FC<DksEditorProps> = ({
         mode: 2,
         rtEnabled: false,
         socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(DKS_PRESETS.WALK_SPRINT.dksActuationUnits, maxShallowUnits),
+        dksActuationUnits: Math.min(
+          mmToUnits(DKS_PRESETS.WALK_SPRINT.dksActuationMm, unitsPerMm),
+          maxShallowUnits
+        ),
         dksActions: [...DKS_PRESETS.WALK_SPRINT.dksActions],
       });
     } else if (kind === 'doubleTap') {
@@ -392,7 +411,10 @@ export const DksEditor: React.FC<DksEditorProps> = ({
         mode: 2,
         rtEnabled: false,
         socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(DKS_PRESETS.DOUBLE_TAP.dksActuationUnits, maxShallowUnits),
+        dksActuationUnits: Math.min(
+          mmToUnits(DKS_PRESETS.DOUBLE_TAP.dksActuationMm, unitsPerMm),
+          maxShallowUnits
+        ),
         dksActions: [...DKS_PRESETS.DOUBLE_TAP.dksActions],
       });
     } else {
@@ -405,7 +427,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
         rtEnabled: false,
         socdPartnerIdx: 0xff,
         dksActuationUnits: Math.min(
-          DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActuationUnits,
+          mmToUnits(DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActuationMm, unitsPerMm),
           maxShallowUnits
         ),
         dksActions: [...DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActions],
@@ -508,7 +530,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   const liveStageBadge =
     fullReleasePulse
       ? { label: '↑↑ Stage 4 · Full Release', cls: 'border-violet-400/70 bg-violet-500/20 text-violet-200' }
-      : travelClampedUnits <= 10
+      : travelClampedUnits <= restThresholdUnits
         ? { label: 'Rest', cls: 'border-zinc-800 bg-zinc-950 text-zinc-500' }
         : liveFwState === 1
           ? { label: '↓ Stage 1 · Light', cls: 'border-sky-400/60 bg-sky-500/15 text-sky-200' }
@@ -518,7 +540,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
               ? { label: '↑ Stage 3 · Partial', cls: 'border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-200' }
               : { label: '↑↑ Stage 4 · Released', cls: 'border-zinc-700 bg-zinc-900 text-zinc-300' };
 
-  const disabledCardClass = !hasSelection ? 'opacity-50 grayscale-[30%] select-none' : '';
+  const disabledCardClass = !hasSelection || disabledByMechanical ? 'opacity-50 grayscale-[30%] select-none' : '';
 
   return (
     <div
@@ -654,7 +676,13 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                 <span className="text-[11px] font-normal text-zinc-500">mm</span>
               </span>
               <span className="text-zinc-700">·</span>
-              <Tooltip content="Firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm with Falsetouch Guard OFF)">
+              <Tooltip
+                content={
+                  supportsFalsetouchGuard
+                    ? 'Firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm with Falsetouch Guard OFF)'
+                    : 'Firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm)'
+                }
+              >
                 <span className="inline-flex cursor-help items-center gap-1 text-[11px] text-zinc-400">
                   Stage 2 Bottom-Out:{' '}
                   <strong className="font-mono text-violet-300">
@@ -797,7 +825,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                       : formatUnitsMm(deepUnits, false, unitsPerMm);
                   const isLiveCol =
                     (col.stage === 3 && fullReleasePulse) ||
-                    (travelClampedUnits > 10 &&
+                    (travelClampedUnits > restThresholdUnits &&
                       ((col.stage === 0 && liveFwState === 1) ||
                         (col.stage === 1 && liveFwState === 2) ||
                         (col.stage === 2 && liveFwState === 3)));
@@ -843,7 +871,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                 const missingBinding = hasActions && code === 0;
                 const isHoldingNow =
                   hasSelection &&
-                  travelClampedUnits > 10 &&
+                  travelClampedUnits > restThresholdUnits &&
                   isDksRowHoldingInState(primaryCfg?.dksActions[slot] ?? 0, liveFwState);
                 const isRowTapPulsing = ((tapPulseNodes >>> (slot * 4)) & 0x0f) !== 0;
                 const rowFiring = isHoldingNow || isRowTapPulsing;

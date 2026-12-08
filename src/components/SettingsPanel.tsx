@@ -11,7 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { POLLING_RATES } from '../data/ukIsoLayout';
-import type { DeviceSettings } from '../protocol/types';
+import type { ConnectionType, DeviceSettings } from '../protocol/types';
 import { SlidingPill } from './SlidingPill';
 import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
@@ -28,6 +28,9 @@ const RT_STABILIZER_LEVELS = [
 interface SettingsPanelProps {
   settings: DeviceSettings;
   busy: boolean;
+  unitsPerMm?: number;
+  maxProfiles?: number;
+  connectionType?: ConnectionType;
   allowBootloader?: boolean;
   supportsPollingRate?: boolean;
   supportsRtStabilizer?: boolean;
@@ -46,6 +49,9 @@ interface SettingsPanelProps {
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
   busy,
+  unitsPerMm = 200,
+  maxProfiles = 4,
+  connectionType = 'usb',
   allowBootloader = true,
   supportsPollingRate = true,
   supportsRtStabilizer = true,
@@ -72,7 +78,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const stabPill = useSlidingIndicator(stabLevel);
   const osModePill = useSlidingIndicator(settings.osMode);
 
+  const isWireless = connectionType === '24g' || connectionType === 'bt';
   const showPerfCol = supportsPollingRate || supportsRtStabilizer || supportsFalsetouchGuard;
+  const profileRangeLabel = maxProfiles <= 1 ? 'P1' : `P1–P${Math.min(4, maxProfiles)}`;
+  const precisionMmLabel = (1 / Math.max(1, unitsPerMm)).toFixed(unitsPerMm >= 1000 ? 3 : unitsPerMm >= 200 ? 3 : unitsPerMm >= 100 ? 2 : 1);
+  const optimizeParts = [
+    supportsPollingRate && !isWireless ? '8000 Hz' : null,
+    supportsRtStabilizer ? 'RT Stabilizer OFF (0.10 mm floor)' : null,
+    supportsFalsetouchGuard ? 'Falsetouch Guard OFF' : null,
+    'RGB OFF',
+  ].filter(Boolean);
+  const optimizeTooltip = `Sets ${optimizeParts.join(', ')} for lowest latency`;
 
   return (
     <div className={`grid gap-4 ${showPerfCol ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
@@ -85,13 +101,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               <h3 className="text-sm font-semibold text-zinc-100">USB Polling &amp; Performance</h3>
             </div>
             {(supportsPollingRate || supportsRtStabilizer || supportsFalsetouchGuard) && (
-              <Tooltip
-                content={
-                  supportsRtStabilizer
-                    ? 'Sets 8000 Hz, RT Stabilizer OFF (0.10 mm floor), Falsetouch Guard OFF & RGB OFF for lowest latency'
-                    : 'Sets 8000 Hz & RGB OFF for lowest latency'
-                }
-              >
+              <Tooltip content={optimizeTooltip}>
                 <button
                   disabled={busy}
                   onClick={onOptimizeV509}
@@ -106,7 +116,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           {/* Polling Rate Pills */}
           {supportsPollingRate && (
             <div>
-              <div className="mb-2 text-xs font-medium text-zinc-400">USB Polling Rate</div>
+              <div className="mb-2 flex items-center justify-between text-xs font-medium text-zinc-400">
+                <span>USB Polling Rate</span>
+                {isWireless && (
+                  <span className="font-mono text-[10px] text-amber-300/90">
+                    {connectionType === 'bt' ? 'Bluetooth · Fixed' : '2.4 GHz Wireless'}
+                  </span>
+                )}
+              </div>
+              {isWireless ? (
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[11px] text-amber-200/90">
+                  Connected over {connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz wireless'}. Plug in via USB wired to change USB polling rate.
+                </div>
+              ) : (
               <div ref={pollingPill.containerRef} className="relative grid grid-cols-3 gap-1.5">
                 <SlidingPill
                   above
@@ -133,6 +155,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
           )}
 
@@ -185,7 +208,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               <p className="mt-2 text-[11px] text-zinc-400">
                 Keep <strong className="text-emerald-400">OFF</strong> for the finest{' '}
                 <span className="font-mono text-zinc-300">0.10 mm</span> live travel-delta floor
-                (thresholds remain stored in <span className="font-mono text-zinc-300">0.005 mm</span> units).
+                (thresholds remain stored in <span className="font-mono text-zinc-300">{precisionMmLabel} mm</span> units).
                 Each filter step adds <span className="font-mono text-zinc-300">+0.05 mm</span> hysteresis.
               </p>
             </div>
@@ -296,7 +319,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
 
         {onOpenProfileLibrary && (
-          <Tooltip content="Save unlimited full-keyboard profiles locally and flash any of them to P1–P4 on demand">
+          <Tooltip content={`Save unlimited full-keyboard profiles locally and flash any of them to ${profileRangeLabel} on demand`}>
             <button
               type="button"
               onClick={onOpenProfileLibrary}
@@ -308,7 +331,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         )}
 
         <div className="grid grid-cols-2 gap-2">
-          <Tooltip content="Save all 4 onboard profiles, keymaps, macros & RGB settings to a JSON file">
+          <Tooltip content="Export the active profile's Hall actuation, keymaps, RGB & settings to a JSON file">
             <button
               onClick={onExportJson}
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold text-zinc-200 transition hover:border-amber-400 hover:bg-zinc-800/80 hover:text-amber-200 active:scale-[0.98]"
@@ -340,7 +363,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               onClick={() => setConfirmReset(true)}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-300 transition hover:border-amber-500/50 hover:bg-amber-500/5 hover:text-amber-300 active:scale-[0.98]"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> Factory Reset Profile
+              <RefreshCw className="h-3.5 w-3.5" /> Factory Reset Keyboard
             </button>
           ) : (
             <div className="animate-menu-in flex gap-2">

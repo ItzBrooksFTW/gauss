@@ -32,7 +32,7 @@ export const AKKO_5087V5_HE_3900: RongyuanBoardProfile = {
     "classH": false,
     "allowBootloader": false,
     "requiresCalibrationWarning": true,
-    "usbWiredOnly": true,
+    "usbWiredOnly": false,
     "supportsMechanicalSwitch": false,
     "supportsSwitchTypes": true,
     "supportsWireless": true

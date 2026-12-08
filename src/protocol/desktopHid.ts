@@ -209,7 +209,7 @@ export async function setAutostart(enabled: boolean, startMinimized: boolean): P
   }
 }
 
-export async function syncHelperPrefs(prefs: {
+export interface NativePrefsPayload {
   osdEnabled?: boolean;
   chimeEnabled?: boolean;
   presetName?: string;
@@ -217,14 +217,34 @@ export async function syncHelperPrefs(prefs: {
   webLiveStream?: boolean;
   gamepadStore?: GamepadStore;
   hasKnob?: boolean;
-}): Promise<void> {
-  if (!isHelperConnected()) return;
-  try {
-    await helperPost('/api/prefs', prefs);
-  } catch {
-    // ignore
+  maxProfiles?: number;
+  unitsPerMm?: number;
+  knobActionsLabel?: string;
+  firmware?: string;
+  pollingLabel?: string;
+  profileNames?: [string, string, string, string];
+}
+
+export async function syncNativePrefs(prefs: NativePrefsPayload): Promise<void> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('sync_desktop_prefs', { prefs });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/prefs', prefs);
+    } catch {
+      // ignore
+    }
   }
 }
+
+export const syncHelperPrefs = syncNativePrefs;
 
 export async function hideToTray(): Promise<void> {
   if (!isTauriDesktop()) return;
@@ -247,6 +267,7 @@ export interface TraySnapshot {
   gamepadEnabled: boolean;
   gamepadPresetLabel: string;
   hasKnob?: boolean;
+  maxProfiles?: number;
   updateAvailableVersion?: string | null;
   profileNames?: [string, string, string, string];
 }
@@ -629,12 +650,20 @@ export async function gamepadPlayChime(enabled: boolean): Promise<void> {
 export async function showOsdToast(
   title: string,
   subtitle: string,
-  active: boolean
+  active: boolean,
+  kind?: 'gamepad' | 'profile' | 'battery',
+  badgeText?: string
 ): Promise<void> {
   if (isTauriDesktop()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('show_osd_toast', { title, subtitle, active });
+      await invoke('show_osd_toast', {
+        title,
+        subtitle,
+        active,
+        kind: kind ?? null,
+        badgeText: badgeText ?? null,
+      });
     } catch {
       // ignore
     }
@@ -642,7 +671,13 @@ export async function showOsdToast(
   }
   if (isHelperConnected()) {
     try {
-      await helperPost('/api/osd', { title, subtitle, active });
+      await helperPost('/api/osd', {
+        title,
+        subtitle,
+        active,
+        kind: kind ?? null,
+        badgeText: badgeText ?? null,
+      });
     } catch {
       // ignore
     }
@@ -694,10 +729,15 @@ export async function syncTrayState(snapshot: TraySnapshot): Promise<void> {
     return;
   }
   if (isHelperConnected()) {
-    await syncHelperPrefs({
+    await syncNativePrefs({
       presetName: snapshot.gamepadPresetLabel,
       profile: snapshot.profile,
       hasKnob: snapshot.hasKnob,
+      maxProfiles: snapshot.maxProfiles,
+      knobActionsLabel: snapshot.knobActionsLabel,
+      firmware: snapshot.firmware,
+      pollingLabel: snapshot.pollingLabel,
+      profileNames: snapshot.profileNames,
     });
   }
 }
@@ -1580,15 +1620,28 @@ export async function saveProfileIndicatorNative(json: string): Promise<boolean>
   return false;
 }
 
-export async function syncHelperProfileIndicator(payload: unknown): Promise<boolean> {
-  if (!isHelperConnected()) return false;
-  try {
-    await helperPost('/api/profile-indicator-sync', payload);
-    return true;
-  } catch {
-    return false;
+export async function syncNativeProfileIndicator(payload: unknown): Promise<boolean> {
+  if (isTauriDesktop()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('sync_profile_indicator', { payload });
+      return true;
+    } catch {
+      return false;
+    }
   }
+  if (isHelperConnected()) {
+    try {
+      await helperPost('/api/profile-indicator-sync', payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
+
+export const syncHelperProfileIndicator = syncNativeProfileIndicator;
 
 export async function loadLightingGalleryNative(): Promise<string | null> {
   if (isTauriDesktop()) {

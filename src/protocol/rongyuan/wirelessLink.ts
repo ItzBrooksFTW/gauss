@@ -223,7 +223,11 @@ export class DongleHidLink implements HidLink, WirelessBatterySource {
       const res = await this.rawCommonFeature(PKT_FB_LEGACY_STATUS, 10);
       const parsed = parseLegacyDongleFbResponse(res);
       if (!parsed) {
+        this.keyboardSelected = false;
         return { isCanSend: false, isCanRead: false, online: false, battery: null };
+      }
+      if (!parsed.online) {
+        this.keyboardSelected = false;
       }
       this.emitBattery(parsed.battery, parsed.online);
       return {
@@ -237,7 +241,11 @@ export class DongleHidLink implements HidLink, WirelessBatterySource {
     const res = await this.rawCommonFeature(PKT_F7_STATUS, 10);
     const parsed = parseDongleF7Response(res);
     if (!parsed) {
+      this.keyboardSelected = false;
       return { isCanSend: false, isCanRead: false, online: false, battery: null };
+    }
+    if (!parsed.keyboardOnline) {
+      this.keyboardSelected = false;
     }
     this.emitBattery(parsed.keyboardBattery, parsed.keyboardOnline);
     return {
@@ -316,6 +324,7 @@ export class DongleHidLink implements HidLink, WirelessBatterySource {
       }
       await sleep(80);
     }
+    this.keyboardSelected = false;
     return false;
   }
 
@@ -331,6 +340,7 @@ export class DongleHidLink implements HidLink, WirelessBatterySource {
       }
       await sleep(80);
     }
+    this.keyboardSelected = false;
     return false;
   }
 
@@ -414,6 +424,11 @@ export class DongleHidLink implements HidLink, WirelessBatterySource {
             return lastRes;
           }
           await sleep(40);
+        }
+        if (expectEchoCmd != null && lastRes[0] !== expectEchoCmd) {
+          throw new Error(
+            `Stale HID response for 0x${expectEchoCmd.toString(16).toUpperCase().padStart(2, '0')} (got 0x${(lastRes[0] ?? 0).toString(16).toUpperCase().padStart(2, '0')})`
+          );
         }
         return lastRes;
       } finally {
@@ -608,7 +623,16 @@ export class BluetoothHidLink implements HidLink, WirelessBatterySource {
       if (payload.length === 0) return;
       const tag = payload[0];
       if (tag === 0x55) {
-        const body = payload.slice(1);
+        const rawBody = payload.slice(1);
+        let body: Uint8Array;
+        if (rawBody.length >= 64) {
+          body = rawBody;
+        } else {
+          // Some BLE GATT input reports are 64 bytes total (1B 0x55 tag + 63B body);
+          // zero-pad to 64 bytes so chunk decoders never drop the final slot.
+          body = new Uint8Array(64);
+          body.set(rawBody, 0);
+        }
         const resolver = this.readResolvers.shift();
         if (resolver) {
           resolver(body);
@@ -732,9 +756,11 @@ export class BluetoothHidLink implements HidLink, WirelessBatterySource {
   }
 
   private frameBtCommand(data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-    const framed = new Uint8Array(new ArrayBuffer(64));
+    // Verified from db09bebc.js: BLE framing is [0x55, ...cmd64] (65 bytes);
+    // hidTransport / native hid.rs pads or trims to the HID output report's exact byte length.
+    const framed = new Uint8Array(new ArrayBuffer(65));
     framed[0] = 0x55;
-    const copyLen = Math.min(data.length, 63);
+    const copyLen = Math.min(data.length, 64);
     framed.set(data.subarray(0, copyLen), 1);
     return framed;
   }
@@ -809,6 +835,11 @@ export class BluetoothHidLink implements HidLink, WirelessBatterySource {
             if (attempt >= maxAttempts) throw err;
           }
           await sleep(100);
+        }
+        if (expectEchoCmd != null && lastRes[0] !== expectEchoCmd) {
+          throw new Error(
+            `Stale HID response for 0x${expectEchoCmd.toString(16).toUpperCase().padStart(2, '0')} (got 0x${(lastRes[0] ?? 0).toString(16).toUpperCase().padStart(2, '0')})`
+          );
         }
         return lastRes;
       } finally {

@@ -344,6 +344,7 @@ mod win_popup {
     static PREV_MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
     static LAST_SHOWN_KNOB_CARD: AtomicBool = AtomicBool::new(true);
     static LAST_SHOWN_UPDATE_CARD: AtomicBool = AtomicBool::new(false);
+    static LAST_MAX_PROFILES: AtomicU32 = AtomicU32::new(4);
 
     struct PopupData {
         snap: TraySnapshot,
@@ -497,13 +498,14 @@ mod win_popup {
     }
 
     // Hit-test IDs: 0..3 = P1..P4, 4 = Knob, 5 = Gamepad, 6 = Update, 7 = Open Gauss, 8 = Quit
-    fn hit_zones(show_knob: bool, show_update: bool) -> Vec<(i32, FRect)> {
-        let mut zones = Vec::with_capacity(9);
-        // Profile segmented bar: x=14..272 (w=258), inner pad 4 -> 4 buttons
+    fn hit_zones(show_knob: bool, show_update: bool, max_profiles: u8) -> Vec<(i32, FRect)> {
+        let count = max_profiles.clamp(1, 4) as usize;
+        let mut zones = Vec::with_capacity(5 + count);
+        // Profile segmented bar: x=14..272 (w=258), inner pad 4 -> 1..4 buttons
         let bar_x = 18.0;
         let gap = 4.0;
-        let btn_w = (250.0 - gap * 3.0) / 4.0;
-        for i in 0..4 {
+        let btn_w = (250.0 - gap * (count.saturating_sub(1) as f32)) / (count as f32);
+        for i in 0..count {
             zones.push((
                 i as i32,
                 FRect::new(bar_x + (i as f32) * (btn_w + gap), 97.0, btn_w, 28.0),
@@ -533,8 +535,14 @@ mod win_popup {
         zones
     }
 
-    fn hit_test(px_logical: f32, py_logical: f32, show_knob: bool, show_update: bool) -> i32 {
-        for (id, r) in hit_zones(show_knob, show_update) {
+    fn hit_test(
+        px_logical: f32,
+        py_logical: f32,
+        show_knob: bool,
+        show_update: bool,
+        max_profiles: u8,
+    ) -> i32 {
+        for (id, r) in hit_zones(show_knob, show_update, max_profiles) {
             if r.contains(px_logical, py_logical) {
                 return id;
             }
@@ -923,10 +931,11 @@ mod win_popup {
             Some((argb(255, 39, 39, 42), 1.0 * s)),
         );
 
+        let max_p = snap.max_profiles.clamp(1, 4) as usize;
         let bar_x = 18.0;
         let gap = 4.0;
-        let btn_w = (250.0 - gap * 3.0) / 4.0;
-        for i in 0..4 {
+        let btn_w = (250.0 - gap * (max_p.saturating_sub(1) as f32)) / (max_p as f32);
+        for i in 0..max_p {
             let bx = bar_x + (i as f32) * (btn_w + gap);
             let active = snap.connected && (snap.profile & 3) == i as u8;
             let hovered = snap.connected && hover == i as i32;
@@ -1453,8 +1462,9 @@ mod win_popup {
                 })
             })
             .unwrap_or((false, false, false));
+        let max_p = LAST_MAX_PROFILES.load(Ordering::Relaxed).clamp(1, 4) as i32;
         match hit {
-            0..=3 => connected,
+            0..=3 => connected && hit < max_p,
             4 => true,
             5 => connected && !is_sim,
             6 => !is_updating,
@@ -1516,7 +1526,8 @@ mod win_popup {
                 let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
                 let show_knob = LAST_SHOWN_KNOB_CARD.load(Ordering::Relaxed);
                 let show_upd = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-                let hit = hit_test(px / s, py / s, show_knob, show_upd);
+                let max_p = LAST_MAX_PROFILES.load(Ordering::Relaxed).clamp(1, 4) as u8;
+                let hit = hit_test(px / s, py / s, show_knob, show_upd, max_p);
                 if HOVER.swap(hit, Ordering::SeqCst) != hit {
                     let cur = if is_hit_interactive(hit) {
                         IDC_HAND
@@ -1541,7 +1552,8 @@ mod win_popup {
                 let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
                 let show_knob = LAST_SHOWN_KNOB_CARD.load(Ordering::Relaxed);
                 let show_upd = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-                let hit = hit_test(px / s, py / s, show_knob, show_upd);
+                let max_p = LAST_MAX_PROFILES.load(Ordering::Relaxed).clamp(1, 4) as u8;
+                let hit = hit_test(px / s, py / s, show_knob, show_upd, max_p);
                 let owner = OWNER_HWND.load(Ordering::Relaxed) as *mut c_void;
                 if !owner.is_null() {
                     let (connected, is_sim) = POPUP_DATA
@@ -1550,7 +1562,7 @@ mod win_popup {
                         .and_then(|g| g.as_ref().map(|d| (d.snap.connected, d.snap.is_simulator)))
                         .unwrap_or((false, false));
                     match hit {
-                        0..=3 if connected => {
+                        0..=3 if connected && (hit as u8) < max_p => {
                             PostMessageW(owner, WM_COMMAND, ID_PROFILE_0 + hit as usize, 0);
                         }
                         4 => {
@@ -1698,11 +1710,20 @@ mod win_popup {
         if hwnd.is_null() || !VISIBLE.load(Ordering::Relaxed) {
             return;
         }
-        let (want_knob, want_update) = POPUP_DATA
+        let (want_knob, want_update, max_p) = POPUP_DATA
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|d| (d.snap.has_knob, has_update_card_for(&d.snap, &d.update))))
-            .unwrap_or((true, false));
+            .and_then(|g| {
+                g.as_ref().map(|d| {
+                    (
+                        d.snap.has_knob,
+                        has_update_card_for(&d.snap, &d.update),
+                        d.snap.max_profiles.clamp(1, 4) as u32,
+                    )
+                })
+            })
+            .unwrap_or((true, false, 4));
+        LAST_MAX_PROFILES.store(max_p, Ordering::SeqCst);
         let prev_knob = LAST_SHOWN_KNOB_CARD.swap(want_knob, Ordering::SeqCst);
         let prev_update = LAST_SHOWN_UPDATE_CARD.swap(want_update, Ordering::SeqCst);
         if prev_knob != want_knob || prev_update != want_update {
@@ -1758,11 +1779,13 @@ mod win_popup {
         }
         let show_knob = snap.has_knob;
         let show_update = has_update_card_for(&snap, &upd);
+        let max_p = snap.max_profiles.clamp(1, 4) as u32;
         if let Ok(mut g) = POPUP_DATA.lock() {
             *g = Some(PopupData { snap, update: upd });
         }
         LAST_SHOWN_KNOB_CARD.store(show_knob, Ordering::SeqCst);
         LAST_SHOWN_UPDATE_CARD.store(show_update, Ordering::SeqCst);
+        LAST_MAX_PROFILES.store(max_p, Ordering::SeqCst);
 
         let hwnd = POPUP_HWND.load(Ordering::Relaxed) as *mut c_void;
         if hwnd.is_null() {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Lock, Paintbrush } from 'lucide-react';
+import { Globe, Lock, Monitor, Paintbrush } from 'lucide-react';
 import {
   AKKO_CODE_TO_DOM,
   formatUnitsMm,
@@ -84,6 +84,8 @@ interface KeyboardVisualProps {
   reduceMotion?: boolean;
   supportsSideLed?: boolean;
   sideRgb?: RgbSettings;
+  rgbCommonColor?: Record<number, number>;
+  onClickScreen?: () => void;
 }
 
 const UNIT_PX = 68;
@@ -197,6 +199,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   reduceMotion = false,
   supportsSideLed = false,
   sideRgb,
+  rgbCommonColor,
+  onClickScreen,
 }) => {
   const activeLayout = useMemo(
     () => boardLayout ?? getMod007V509Layout(),
@@ -210,9 +214,13 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     [keyRgbMetas]
   );
   const keyIdxByDomCode = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, number[]>();
     for (const k of boardKeys) {
-      if (k.domCode) map.set(k.domCode, k.keyIdx);
+      if (k.domCode) {
+        const list = map.get(k.domCode);
+        if (list) list.push(k.keyIdx);
+        else map.set(k.domCode, [k.keyIdx]);
+      }
     }
     return map;
   }, [boardKeys]);
@@ -240,6 +248,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   }
   const rgbEngineRef = useRef<V509RgbEngine>(new V509RgbEngine());
   rgbEngineRef.current.setTopology(rgbTopology);
+  rgbEngineRef.current.setPalette(rgbCommonColor);
   const lastUserReactiveSecRef = useRef(-10);
   const lastAutoDemoSecRef = useRef(-10);
   const autoDemoCursorRef = useRef(0);
@@ -374,8 +383,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     onSelectKeys(new Set(maxSelect !== undefined ? indices.slice(0, maxSelect) : indices));
 
   const { boardW, boardH } = useMemo(() => {
-    let maxX = 15;
-    let maxY = 5.2;
+    let maxX = 0;
+    let maxY = 0;
     for (const k of boardKeys) {
       if (k.x + k.w > maxX) maxX = k.x + k.w;
       if (k.y + k.h > maxY) maxY = k.y + k.h;
@@ -526,16 +535,20 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || isEditable(e.target)) return;
-      const keyIdx = keyIdxByDomCode.get(e.code);
-      if (keyIdx !== undefined) {
-        triggerReactiveKeyEdge(keyIdx, true);
+      const indices = keyIdxByDomCode.get(e.code);
+      if (indices) {
+        for (const keyIdx of indices) {
+          triggerReactiveKeyEdge(keyIdx, true);
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (isEditable(e.target)) return;
-      const keyIdx = keyIdxByDomCode.get(e.code);
-      if (keyIdx !== undefined) {
-        triggerReactiveKeyEdge(keyIdx, false);
+      const indices = keyIdxByDomCode.get(e.code);
+      if (indices) {
+        for (const keyIdx of indices) {
+          triggerReactiveKeyEdge(keyIdx, false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -766,7 +779,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
           {maxSelect === undefined &&
             (
               [
-                { label: 'All', ids: boardKeys.map((k) => k.keyIdx), tip: 'Select all 83 keys for batch editing' },
+                { label: 'All', ids: boardKeys.map((k) => k.keyIdx), tip: `Select all ${boardKeys.length} keys for batch editing` },
                 { label: 'WASD', ids: activeLayout.wasdIndices, tip: 'Select W, A, S, D movement keys' },
                 { label: 'FPS', ids: activeLayout.fpsIndices, tip: 'Select common FPS cluster (WASD, Q, E, R, F, Shift, Ctrl, Space)' },
                 { label: 'Alphas', ids: activeLayout.alphaIndices, tip: 'Select all letter keys' },
@@ -1278,6 +1291,57 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               );
             })()}
 
+            {/* Onboard TFT / OLED Screen Widget */}
+            {activeLayout.screen && (() => {
+              const scr = activeLayout.screen;
+              const scrLeft = scr.x * UNIT_PX;
+              const scrTop = scr.y * UNIT_PX;
+              const scrWidth = scr.w * UNIT_PX - GAP_PX;
+              const scrHeight = scr.h * UNIT_PX - GAP_PX;
+              const isScreenTab = activeTab === 'screen';
+              const shortLabel = (scr.label ?? 'TFT').replace(/^TFT\s*/i, '');
+              return (
+                <Tooltip
+                  content={
+                    onClickScreen
+                      ? `Onboard Screen (${scr.label ?? 'TFT'}) — click to open Screen tab`
+                      : `Onboard Screen (${scr.label ?? 'TFT'})`
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => onClickScreen?.()}
+                    disabled={!onClickScreen}
+                    style={{
+                      left: `${scrLeft}px`,
+                      top: `${scrTop}px`,
+                      width: `${scrWidth}px`,
+                      height: `${scrHeight}px`,
+                    }}
+                    className={`group absolute flex flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[8px] border bg-gradient-to-b from-[#0b1320] to-[#060910] p-1.5 shadow-inner transition ${
+                      isScreenTab
+                        ? 'border-sky-400/85 ring-1 ring-sky-400/50 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
+                        : onClickScreen
+                          ? 'border-zinc-700/90 hover:border-sky-400/70 hover:from-[#0f1b2e] active:scale-[0.97]'
+                          : 'border-zinc-800/90'
+                    }`}
+                  >
+                    <div className="pointer-events-none absolute inset-[3px] rounded-[5px] border border-sky-400/20 bg-gradient-to-br from-sky-500/12 via-transparent to-indigo-500/10" />
+                    <Monitor
+                      className={`relative z-10 h-3.5 w-3.5 transition-colors ${
+                        isScreenTab
+                          ? 'text-sky-300'
+                          : 'text-sky-400/80 group-hover:text-sky-300'
+                      }`}
+                    />
+                    <span className="relative z-10 max-w-full truncate font-mono text-[8.5px] font-semibold tracking-tight text-sky-200/85">
+                      {shortLabel}
+                    </span>
+                  </button>
+                </Tooltip>
+              );
+            })()}
+
             {boardKeys.map((k) => {
               const cfg = keys[k.keyIdx];
               const isSelected = selectedKeys.has(k.keyIdx);
@@ -1363,9 +1427,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       : advFocus === 'toggle'
                         ? cfg?.mode === 4 || cfg?.mode === 5
                         : false;
-              const isFeatureDimmed =
-                (perfFocus === 'rt' && !cfg?.rtEnabled) || (advFocus !== null && !matchesAdvFocus);
               const isMechKey = isMechanicalSwitch(cfg?.switchTypeId);
+              const isFeatureDimmed =
+                (perfFocus === 'rt' && (!cfg?.rtEnabled || isMechKey)) || (advFocus !== null && !matchesAdvFocus);
               const isRtFocused = perfFocus === 'rt' && Boolean(cfg?.rtEnabled) && !isMechKey;
               const hasSeparateRt = Boolean(
                 cfg && !isMechKey && cfg.rtEnabled && cfg.rtPressUnits !== cfg.rtReleaseUnits
@@ -1466,7 +1530,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         ? 'keycap-surface border-emerald-500/45 bg-gradient-to-b from-[#171c26] to-[#11151d] hover:border-emerald-400/80'
                         : activeTab === 'performance' && isAdvanced
                           ? 'keycap-surface border-violet-500/45 bg-gradient-to-b from-[#171a26] to-[#11131d] hover:border-violet-400/80'
-                          : activeTab === 'performance' && cfg?.rtEnabled
+                          : activeTab === 'performance' && cfg?.rtEnabled && !isMechKey
                             ? 'keycap-surface border-sky-500/40 bg-gradient-to-b from-[#161b25] to-[#10141c] hover:border-sky-400/80'
                             : 'keycap-surface border-zinc-800/90 bg-gradient-to-b from-[#181b22] to-[#111319] hover:border-zinc-600';
 
@@ -1500,7 +1564,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                 ? 'rgba(16, 185, 129, 0.45)'
                                 : activeTab === 'performance' && isAdvanced
                                   ? 'rgba(139, 92, 246, 0.45)'
-                                  : activeTab === 'performance' && cfg?.rtEnabled
+                                  : activeTab === 'performance' && cfg?.rtEnabled && !isMechKey
                                     ? 'rgba(14, 165, 233, 0.4)'
                                     : 'rgba(39, 39, 42, 0.9)';
 
@@ -1726,7 +1790,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     </svg>
                   )}
                   {/* Live analog travel fill (direct GPU scaleY, 0ms lag — locked 1:1 with SwitchVisualizer) */}
-                  {travelFrac > 0.002 && (
+                  {!isMechKey && travelFrac > 0.002 && (
                     <div
                       className="pointer-events-none absolute inset-0 origin-bottom border-t border-sky-300/50 bg-gradient-to-t from-sky-400/40 to-sky-300/15"
                       style={{ transform: `scaleY(${travelFrac.toFixed(4)})` }}
@@ -1782,7 +1846,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
                     {(activeTab === 'performance' || activeTab === 'advanced') && (
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {cfg?.rtEnabled && perfFocus !== 'actuation' && advFocus === null && (
+                        {cfg?.rtEnabled && !isMechKey && perfFocus !== 'actuation' && advFocus === null && (
                           <ModeBadgeIcons.RT
                             className={`h-3 w-3 transition-transform duration-150 ${
                               isRtFocused
@@ -1865,7 +1929,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                       ? gpBadge.analog
                                         ? 'font-bold text-teal-300'
                                         : 'font-bold text-sky-300'
-                                      : activeTab === 'diagnostics' && travel > 20
+                                      : activeTab === 'diagnostics' && travel > mmToUnits(0.1, unitsPerMm)
                                         ? 'font-semibold text-sky-300'
                                         : cfg?.mode === 7 && activeTab === 'advanced'
                                           ? 'font-semibold text-emerald-300'
@@ -1929,11 +1993,18 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
             })}
 
             {/* Rotary Knob Hover Popup (highlights whichever of ↺ / ⏺ / ↻ is hovered) */}
-            {hoveredKnobPart !== null && (
+            {hoveredKnobPart !== null && activeLayout.knob && (() => {
+              const popupW = 240;
+              const knobPxX = activeLayout.knob.x * UNIT_PX;
+              const knobPxY = activeLayout.knob.y * UNIT_PX;
+              const popupLeft = Math.max(0, Math.min(boardW - popupW, knobPxX + UNIT_PX - popupW));
+              const showAbove = knobPxY + UNIT_PX + 120 > boardH && knobPxY > 120;
+              return (
               <div
                 style={{
-                  right: 0,
-                  top: UNIT_PX + 6,
+                  left: `${popupLeft}px`,
+                  top: showAbove ? undefined : `${knobPxY + UNIT_PX + 6}px`,
+                  bottom: showAbove ? `${boardH - knobPxY + 6}px` : undefined,
                 }}
                 className="animate-tooltip-in pointer-events-none absolute z-40 w-60 rounded-xl border border-zinc-700/90 bg-[#0b0e15]/96 p-3 text-[11px] shadow-2xl shadow-black/80 backdrop-blur-md"
               >
@@ -1983,7 +2054,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     : 'Switch to Remap & Layers or Macros to customize'}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* Premium Floating Key Hover Popup (Wootility-style inspection card) */}
             {hoveredKeyIdx !== null && (() => {

@@ -13,9 +13,9 @@ use auto_profile::{
     AutoProfileConfig, AutoProfileState, AutoProfileStatus, AutoProfileSwitchEvent,
     InstalledGameInfo, RunningAppInfo,
 };
-use desktop_config::{DesktopRuntimeConfig, TrayMemoryMode};
+use desktop_config::{DesktopRuntimeConfig, GamepadStore, ProfileIndicatorSync, TrayMemoryMode};
 use gamepad::{GamepadConfig, GamepadLivePreview, GamepadState};
-use hid::HidState;
+use hid::{HidDeviceFilter, HidState};
 use knob_filter::{KnobFilterState, KnobFilterStats};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,10 @@ use web_presence::WebPresenceState;
 
 fn default_true() -> bool {
     true
+}
+
+fn default_max_profiles() -> u8 {
+    4
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +45,8 @@ pub struct TraySnapshot {
     pub knob_actions_label: String,
     #[serde(default = "default_true")]
     pub has_knob: bool,
+    #[serde(default = "default_max_profiles")]
+    pub max_profiles: u8,
     pub gamepad_enabled: bool,
     pub gamepad_preset_label: String,
     #[serde(default)]
@@ -60,6 +66,7 @@ impl Default for TraySnapshot {
             knob_filter_enabled: false,
             knob_actions_label: "Vol - / Vol +".to_string(),
             has_knob: true,
+            max_profiles: 4,
             gamepad_enabled: false,
             gamepad_preset_label: "Xbox 360 Analog".to_string(),
             update_available_version: None,
@@ -105,6 +112,7 @@ impl Default for TrayState {
             knob_filter_enabled: cfg.knob_filter_enabled,
             knob_actions_label: cfg.knob_actions_label.clone(),
             has_knob: cfg.has_knob,
+            max_profiles: cfg.max_profiles.clamp(1, 4),
             gamepad_enabled: cfg.gamepad_enabled,
             gamepad_preset_label: cfg.gamepad_preset_label.clone(),
             update_available_version: None,
@@ -288,12 +296,37 @@ fn push_native_tray_state(app: &AppHandle) {
     tray_popup::update_state(snap, upd);
 }
 
-fn is_main_ui_active(app: &AppHandle) -> bool {
+pub(crate) fn is_main_ui_active(app: &AppHandle) -> bool {
     let ts = app.state::<TrayState>();
     if ts.main_suspended.load(Ordering::SeqCst) || ts.main_unloading.load(Ordering::SeqCst) {
         return false;
     }
     app.get_webview_window("main").is_some()
+}
+
+pub(crate) fn persist_hid_filters(
+    app: &AppHandle,
+    filters: Option<Vec<HidDeviceFilter>>,
+    allowed_dev_ids: Option<Vec<u32>>,
+) {
+    if let Ok(mut cfg) = app.state::<TrayState>().runtime_config.lock() {
+        let mut changed = false;
+        if let Some(f) = filters {
+            if !f.is_empty() && cfg.last_filters != f {
+                cfg.last_filters = f;
+                changed = true;
+            }
+        }
+        if let Some(ids) = allowed_dev_ids {
+            if !ids.is_empty() && cfg.last_allowed_dev_ids != ids {
+                cfg.last_allowed_dev_ids = ids;
+                changed = true;
+            }
+        }
+        if changed {
+            desktop_config::save_config(&cfg);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -420,6 +453,24 @@ fn hide_or_unload_main_window(app: &AppHandle) {
 }
 
 fn toggle_tray_popup(app: &AppHandle, click_pos: PhysicalPosition<f64>) {
+    if !is_main_ui_active(app) {
+        let probe_handle = app.clone();
+        std::thread::spawn(move || {
+            let hid = probe_handle.state::<HidState>();
+            let found = hid.is_open()
+                || hid.probe_connected_internal(None).unwrap_or(false);
+            let mut changed = false;
+            if let Ok(mut snap) = probe_handle.state::<TrayState>().snapshot.lock() {
+                if !snap.is_simulator && snap.connected != found {
+                    snap.connected = found;
+                    changed = true;
+                }
+            }
+            if changed {
+                push_native_tray_state(&probe_handle);
+            }
+        });
+    }
     let snap = app
         .state::<TrayState>()
         .snapshot
@@ -440,41 +491,105 @@ fn toggle_tray_popup(app: &AppHandle, click_pos: PhysicalPosition<f64>) {
     );
 }
 
+fn apply_profile_indicator_autonomous(app: &AppHandle, profile: u8) {
+    let p = (profile & 3) as usize;
+    let sync = match app.state::<TrayState>().runtime_config.lock() {
+        Ok(g) => g.profile_indicator_sync.clone(),
+        Err(_) => return,
+    };
+    let Some(sync) = sync else {
+        return;
+    };
+    if !sync.enabled {
+        return;
+    }
+    let hid = app.state::<HidState>();
+    let Ok(mode) = hid.read_rgb_mode() else {
+        return;
+    };
+    if mode != 13 {
+        return;
+    }
+    let mut colors = [[0u8; 3]; 128];
+    for (i, c) in sync.base_colors.iter().take(128).enumerate() {
+        colors[i] = *c;
+    }
+    let target_key = if sync.target_mode == "singleKey" {
+        sync.single_key_idx as usize
+    } else {
+        sync.profile_keys[p] as usize
+    };
+    if target_key < 128 {
+        colors[target_key] = sync.slot_colors[p];
+    }
+    let _ = hid.write_per_key_rgb(&colors);
+}
+
+fn handle_hardware_profile_switched(app: &AppHandle, profile: u8) {
+    let clamped = profile & 3;
+    app.state::<AutoProfileState>()
+        .set_active_profile(clamped, true);
+    let ts = app.state::<TrayState>();
+    if let Ok(mut cfg) = ts.runtime_config.lock() {
+        cfg.profile = clamped;
+        desktop_config::save_config(&cfg);
+    }
+    if let Ok(mut snap) = ts.snapshot.lock() {
+        snap.profile = clamped;
+    }
+    ts.pending_resume_sync.store(true, Ordering::SeqCst);
+    push_native_tray_state(app);
+    apply_gamepad_for_profile_autonomous(app, clamped);
+    std::thread::sleep(std::time::Duration::from_millis(85));
+    apply_profile_indicator_autonomous(app, clamped);
+}
+
 fn apply_gamepad_for_profile_autonomous(app: &AppHandle, profile: u8) {
     let ts = app.state::<TrayState>();
     let (target_en, mut gp_cfg, preset_label) = match ts.runtime_config.lock() {
         Ok(g) => {
-            let p = (profile & 3) as usize;
-            let en = g.gamepad_per_profile_enabled[p];
             let (cfg, preset) = g.resolve_gamepad_for_profile(profile);
-            (en, cfg, preset)
+            (cfg.enabled, cfg, preset)
         }
         Err(_) => return,
     };
 
     let gp = app.state::<GamepadState>();
-    if target_en {
-        if app
-            .state::<HidState>()
-            .ensure_connected_background(app)
-            .is_err()
-        {
+    let hid = app.state::<HidState>();
+    let was_enabled = gp.is_enabled();
+    let mut effective_en = target_en;
+    if effective_en {
+        if hid.ensure_connected_background(app).is_err() {
             return;
         }
-        let _ = app.state::<HidState>().set_travel_stream(true);
+        if !hid.has_telemetry() {
+            effective_en = false;
+        } else {
+            let _ = hid.set_travel_stream(true);
+        }
     }
 
-    gp_cfg.enabled = target_en;
-    if let Ok(preview) = gp.configure(gp_cfg) {
-        if let Ok(mut cfg) = ts.runtime_config.lock() {
-            cfg.set_profile_gamepad_enabled(profile, preview.active);
-            desktop_config::save_config(&cfg);
+    gp_cfg.enabled = effective_en;
+    match gp.configure(gp_cfg) {
+        Ok(preview) => {
+            if !preview.active && was_enabled && !is_main_ui_active(app) {
+                let _ = hid.set_travel_stream(false);
+            }
+            if let Ok(mut cfg) = ts.runtime_config.lock() {
+                cfg.set_profile_gamepad_enabled(profile, preview.active);
+                desktop_config::save_config(&cfg);
+            }
+            if let Ok(mut snap) = ts.snapshot.lock() {
+                snap.gamepad_enabled = preview.active;
+                snap.gamepad_preset_label = preset_label;
+            }
+            push_native_tray_state(app);
         }
-        if let Ok(mut snap) = ts.snapshot.lock() {
-            snap.gamepad_enabled = preview.active;
-            snap.gamepad_preset_label = preset_label;
+        Err(_) => {
+            if effective_en && !is_main_ui_active(app) {
+                let _ = hid.set_travel_stream(false);
+            }
         }
-        push_native_tray_state(app);
     }
 }
 
@@ -506,6 +621,7 @@ fn handle_tray_select_profile(app: &AppHandle, profile: u8) {
                 }
                 if hid.set_profile(clamped).is_ok() {
                     apply_gamepad_for_profile_autonomous(&app_clone, clamped);
+                    apply_profile_indicator_autonomous(&app_clone, clamped);
                 }
             }
             push_native_tray_state(&app_clone);
@@ -520,7 +636,10 @@ fn handle_auto_profile_switch(app: &AppHandle, ev: AutoProfileSwitchEvent) {
         Ok(mut cfg) => {
             cfg.profile = clamped;
             desktop_config::save_config(&cfg);
-            (cfg.auto_profile.osd_enabled && cfg.osd_enabled, cfg.profile_display_label(clamped))
+            (
+                cfg.auto_profile.osd_enabled && cfg.osd_enabled,
+                cfg.profile_display_label(clamped),
+            )
         }
         Err(_) => (true, format!("Profile {}", clamped + 1)),
     };
@@ -534,12 +653,12 @@ fn handle_auto_profile_switch(app: &AppHandle, ev: AutoProfileSwitchEvent) {
     } else {
         ts.pending_resume_sync.store(true, Ordering::SeqCst);
         let app_clone = app.clone();
-        let subtitle = if ev.is_fallback {
-            "Returned to default profile".to_string()
-        } else if let Some(name) = ev.rule_name.as_deref().filter(|s| !s.trim().is_empty()) {
-            name.to_string()
+        let subtitle = if let Some(name) = ev.rule_name.as_deref().filter(|s| !s.trim().is_empty()) {
+            format!("Auto · {name}")
+        } else if ev.is_fallback {
+            "Auto · Restored profile".to_string()
         } else {
-            ev.exe_name.clone()
+            format!("Auto · {}", ev.exe_name)
         };
         std::thread::spawn(move || {
             let hid = app_clone.state::<HidState>();
@@ -549,8 +668,15 @@ fn handle_auto_profile_switch(app: &AppHandle, ev: AutoProfileSwitchEvent) {
                 }
                 if hid.set_profile(clamped).is_ok() {
                     apply_gamepad_for_profile_autonomous(&app_clone, clamped);
+                    apply_profile_indicator_autonomous(&app_clone, clamped);
                     if osd_en {
-                        osd::show(profile_label, subtitle, true);
+                        osd::show_with_kind(
+                            profile_label,
+                            subtitle,
+                            true,
+                            osd::OsdKind::Profile,
+                            Some(format!("P{}", clamped + 1)),
+                        );
                     }
                 }
             }
@@ -609,11 +735,21 @@ fn toggle_gamepad_autonomous(app: &AppHandle) {
     let next = !gp.is_enabled();
     gp_cfg.enabled = next;
 
+    let hid = app.state::<HidState>();
     if next {
-        let hid = app.state::<HidState>();
         if let Err(err) = hid.ensure_connected_background(app) {
             if osd_en {
                 osd::show("Gamepad Mode Unavailable".to_string(), err, false);
+            }
+            return;
+        }
+        if !hid.has_telemetry() {
+            if osd_en {
+                osd::show(
+                    "Gamepad Mode Unavailable".to_string(),
+                    "USB wired required for Gamepad Mode".to_string(),
+                    false,
+                );
             }
             return;
         }
@@ -622,6 +758,9 @@ fn toggle_gamepad_autonomous(app: &AppHandle) {
 
     match gp.configure(gp_cfg) {
         Ok(preview) => {
+            if !preview.active && !is_main_ui_active(app) {
+                let _ = hid.set_travel_stream(false);
+            }
             if let Ok(mut cfg) = ts.runtime_config.lock() {
                 cfg.set_profile_gamepad_enabled(profile, preview.active);
                 desktop_config::save_config(&cfg);
@@ -646,6 +785,9 @@ fn toggle_gamepad_autonomous(app: &AppHandle) {
             }
         }
         Err(err) => {
+            if next && !is_main_ui_active(app) {
+                let _ = hid.set_travel_stream(false);
+            }
             if osd_en {
                 osd::show("Gamepad Mode Error".to_string(), err, false);
             }
@@ -811,14 +953,126 @@ fn update_tray_tooltip(app: AppHandle, tooltip: String) {
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPrefsPayload {
+    osd_enabled: Option<bool>,
+    chime_enabled: Option<bool>,
+    preset_name: Option<String>,
+    profile: Option<u8>,
+    gamepad_store: Option<GamepadStore>,
+    has_knob: Option<bool>,
+    max_profiles: Option<u8>,
+    units_per_mm: Option<f32>,
+    knob_actions_label: Option<String>,
+    firmware: Option<String>,
+    polling_label: Option<String>,
+    profile_names: Option<[String; 4]>,
+}
+
+#[tauri::command]
+fn sync_desktop_prefs(
+    app: AppHandle,
+    tray_state: State<'_, TrayState>,
+    auto_profile_state: State<'_, AutoProfileState>,
+    knob_state: State<'_, KnobFilterState>,
+    hid_state: State<'_, HidState>,
+    prefs: DesktopPrefsPayload,
+) {
+    if let Some(max_p) = prefs.max_profiles {
+        auto_profile_state.set_max_profiles(max_p);
+    }
+    if let Some(has_k) = prefs.has_knob {
+        knob_state.set_has_knob(has_k);
+    }
+    if let Some(upm) = prefs.units_per_mm {
+        if upm > 0.0 {
+            hid_state.set_travel_1byte(upm <= 10.0);
+        }
+    }
+    if let Some(p) = prefs.profile {
+        auto_profile_state.set_active_profile(p & 3, false);
+    }
+
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        if let Some(v) = prefs.osd_enabled {
+            cfg.osd_enabled = v;
+        }
+        if let Some(v) = prefs.chime_enabled {
+            cfg.chime_enabled = v;
+        }
+        if let Some(v) = prefs.preset_name {
+            cfg.gamepad_preset_label = v;
+        }
+        if let Some(v) = prefs.profile {
+            cfg.profile = v & 3;
+        }
+        if let Some(store) = prefs.gamepad_store {
+            cfg.apply_gamepad_store(store);
+        }
+        if let Some(v) = prefs.has_knob {
+            cfg.has_knob = v;
+        }
+        if let Some(v) = prefs.max_profiles {
+            cfg.max_profiles = v.clamp(1, 4);
+        }
+        if let Some(v) = prefs.units_per_mm {
+            if v > 0.0 {
+                cfg.units_per_mm = v;
+            }
+        }
+        if let Some(v) = prefs.knob_actions_label {
+            if !v.trim().is_empty() {
+                cfg.knob_actions_label = v;
+            }
+        }
+        if let Some(v) = prefs.firmware {
+            if !v.trim().is_empty() {
+                cfg.firmware = v;
+            }
+        }
+        if let Some(v) = prefs.polling_label {
+            if !v.trim().is_empty() {
+                cfg.polling_label = v;
+            }
+        }
+        if let Some(v) = prefs.profile_names {
+            cfg.profile_names = v;
+        }
+        desktop_config::save_config(&cfg);
+    }
+
+    if let Ok(mut snap) = tray_state.snapshot.lock() {
+        if let Some(v) = prefs.has_knob {
+            snap.has_knob = v;
+        }
+        if let Some(v) = prefs.max_profiles {
+            snap.max_profiles = v.clamp(1, 4);
+        }
+    }
+    push_native_tray_state(&app);
+}
+
+#[tauri::command]
+fn sync_profile_indicator(tray_state: State<'_, TrayState>, payload: ProfileIndicatorSync) {
+    if let Ok(mut cfg) = tray_state.runtime_config.lock() {
+        cfg.profile_indicator_sync = Some(payload);
+        desktop_config::save_config(&cfg);
+    }
+}
+
 #[tauri::command]
 fn sync_tray_state(
     app: AppHandle,
     tray_state: State<'_, TrayState>,
     auto_profile_state: State<'_, AutoProfileState>,
+    knob_state: State<'_, KnobFilterState>,
     snapshot: TraySnapshot,
 ) {
+    let max_p = snapshot.max_profiles.clamp(1, 4);
+    auto_profile_state.set_max_profiles(max_p);
     auto_profile_state.set_active_profile(snapshot.profile, false);
+    knob_state.set_has_knob(snapshot.has_knob);
     if let Ok(mut cfg) = tray_state.runtime_config.lock() {
         cfg.profile = snapshot.profile & 3;
         cfg.profile_names = snapshot.profile_names.clone();
@@ -830,6 +1084,7 @@ fn sync_tray_state(
         }
         cfg.knob_filter_enabled = snapshot.knob_filter_enabled;
         cfg.has_knob = snapshot.has_knob;
+        cfg.max_profiles = max_p;
         if !snapshot.knob_actions_label.trim().is_empty() {
             cfg.knob_actions_label = snapshot.knob_actions_label.clone();
         }
@@ -940,9 +1195,16 @@ async fn gamepad_uninstall_vigembus(app: AppHandle) -> Result<GamepadLivePreview
 fn gamepad_configure(
     app: AppHandle,
     tray_state: State<'_, TrayState>,
+    hid: State<'_, HidState>,
     gp: State<'_, GamepadState>,
     config: GamepadConfig,
 ) -> Result<GamepadLivePreview, String> {
+    if config.enabled && !hid.has_telemetry() {
+        return Err(
+            "Analog Gamepad Mode requires a USB wired connection for live travel telemetry."
+                .to_string(),
+        );
+    }
     let res = gp.configure(config.clone())?;
     if let Ok(mut cfg) = tray_state.runtime_config.lock() {
         let p = (cfg.profile & 3) as usize;
@@ -989,8 +1251,20 @@ fn gamepad_play_chime(enabled: bool) {
 }
 
 #[tauri::command]
-fn show_osd_toast(title: String, subtitle: String, active: bool) {
-    osd::show(title, subtitle, active);
+fn show_osd_toast(
+    title: String,
+    subtitle: String,
+    active: bool,
+    kind: Option<String>,
+    badge_text: Option<String>,
+) {
+    osd::show_with_kind(
+        title,
+        subtitle,
+        active,
+        osd::OsdKind::from_str_opt(kind.as_deref()),
+        badge_text,
+    );
 }
 
 fn quit_app(app: &AppHandle) {
@@ -1616,6 +1890,12 @@ pub fn run() {
                     handle_auto_profile_switch(&cb_handle, ev);
                 });
             }
+            {
+                let hw_handle = app.handle().clone();
+                app.state::<HidState>().set_on_hardware_profile(std::sync::Arc::new(move |p| {
+                    handle_hardware_profile_switched(&hw_handle, p);
+                }));
+            }
 
             // Arm persisted background features immediately (works even when launched --minimized with zero WebView2!)
             let initial_cfg = app
@@ -1625,7 +1905,14 @@ pub fn run() {
                 .map(|g| g.clone())
                 .unwrap_or_default();
 
-            if initial_cfg.knob_filter_enabled {
+            app.state::<HidState>().hydrate_persisted(
+                &initial_cfg.last_filters,
+                &initial_cfg.last_allowed_dev_ids,
+                initial_cfg.units_per_mm <= 10.0,
+            );
+            app.state::<KnobFilterState>()
+                .set_has_knob(initial_cfg.has_knob);
+            if initial_cfg.has_knob && initial_cfg.knob_filter_enabled {
                 let _ = app.state::<KnobFilterState>().configure(
                     true,
                     initial_cfg.knob_vks.clone(),
@@ -1639,6 +1926,8 @@ pub fn run() {
                 );
             }
             app.state::<AutoProfileState>()
+                .set_max_profiles(initial_cfg.max_profiles);
+            app.state::<AutoProfileState>()
                 .set_active_profile(initial_cfg.profile & 3, false);
             app.state::<AutoProfileState>()
                 .configure(initial_cfg.auto_profile.clone());
@@ -1647,7 +1936,7 @@ pub fn run() {
             {
                 let probe_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    if let Ok(found) = hid::hid_probe_connected(None) {
+                    if let Ok(found) = probe_handle.state::<HidState>().probe_connected_internal(None) {
                         if let Ok(mut snap) = probe_handle.state::<TrayState>().snapshot.lock() {
                             if !snap.connected {
                                 snap.connected = found;
@@ -1722,6 +2011,8 @@ pub fn run() {
             set_minimize_to_tray,
             hide_to_tray,
             update_tray_tooltip,
+            sync_desktop_prefs,
+            sync_profile_indicator,
             sync_tray_state,
             get_tray_state,
             tray_open_main,

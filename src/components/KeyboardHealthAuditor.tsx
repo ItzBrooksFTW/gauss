@@ -19,6 +19,7 @@ import {
   SWITCH_TYPES,
   UK_ISO_KEYS,
   isMechanicalSwitch,
+  mmToUnits,
   normalizeSwitchTypeId,
   unitsToMm,
   type BoardLayoutDef,
@@ -41,6 +42,7 @@ interface HealthFinding {
 interface DeepScanSummary {
   timestamp: number;
   samples: number;
+  rawAdcAudited: boolean;
   medianAdc: number;
   avgJitterCts: number;
   maxJitterCts: number;
@@ -83,8 +85,26 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
   onUpdateSettings,
   onUpdatePollingRate,
 }) => {
-  const boardKeys = useMemo(() => boardLayout?.keys ?? UK_ISO_KEYS, [boardLayout]);
+  const boardKeys = useMemo(() => {
+    if (boardLayout) return boardLayout.keys;
+    if (snapshot.slots && snapshot.slots.length > 0) {
+      return snapshot.slots.map((s) => ({
+        keyIdx: s.keyIdx,
+        label: s.label,
+        domCode: undefined as string | undefined,
+      }));
+    }
+    return UK_ISO_KEYS;
+  }, [boardLayout, snapshot.slots]);
+  const magneticKeys = useMemo(
+    () => boardKeys.filter((k) => !isMechanicalSwitch(snapshot.keys[k.keyIdx]?.switchTypeId)),
+    [boardKeys, snapshot.keys]
+  );
   const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
+  const connectionType = snapshot.info.connectionType ?? 'usb';
+  const isWireless = connectionType === '24g' || connectionType === 'bt';
+  const chunkDivisor = snapshot.info.protocolType === 'akko-v509' ? 3 : 4;
+  const unitsPerMm = snapshot.info.travelMultiplier ?? 200;
   const [scanning, setScanning] = useState(false);
   const [scanStage, setScanStage] = useState('');
   const [scanProgress, setScanProgress] = useState(0);
@@ -109,8 +129,9 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
     setScanStage('Probing Hall sensors & USB latency…');
     onScanStateChange(true);
     try {
-      const ADC_SAMPLES = 20;
-      const TRAVEL_SAMPLES = 4;
+      const supportsRawAdc = snapshot.info.capabilities?.supportsRawAdc !== false;
+      const ADC_SAMPLES = supportsRawAdc ? 20 : 0;
+      const TRAVEL_SAMPLES = supportsRawAdc ? 4 : 8;
       const totalSteps = ADC_SAMPLES + TRAVEL_SAMPLES;
 
       const adcStats = new Map<number, { min: number; max: number; sum: number; count: number }>();
@@ -119,9 +140,8 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       for (let s = 0; s < ADC_SAMPLES; s++) {
         const t0 = performance.now();
         const snap = await onReadAdcSnapshot();
-        // Each full-board ADC snapshot executes 3 sequential EP0 feature report round-trips (each with a 3 ms firmware settle wait)
-        rttSamples.push((performance.now() - t0) / 3);
-        for (const k of boardKeys) {
+        rttSamples.push((performance.now() - t0) / chunkDivisor);
+        for (const k of magneticKeys) {
           const val = snap[k.keyIdx];
           if (val === undefined) continue;
           const st = adcStats.get(k.keyIdx);
@@ -135,7 +155,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
           }
         }
         setScanProgress(Math.round(((s + 1) / totalSteps) * 100));
-        await new Promise((r) => window.setTimeout(r, 6));
+        await new Promise((r) => window.setTimeout(r, isWireless ? 14 : 6));
       }
 
       setScanStage('Checking resting calibration drift…');
@@ -143,19 +163,19 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       for (let s = 0; s < TRAVEL_SAMPLES; s++) {
         const t0 = performance.now();
         const snap = await onReadTravelSnapshot();
-        rttSamples.push((performance.now() - t0) / 3);
-        for (const k of boardKeys) {
+        rttSamples.push((performance.now() - t0) / chunkDivisor);
+        for (const k of magneticKeys) {
           const u = snap[k.keyIdx] ?? 0;
           const prev = travelMax.get(k.keyIdx) ?? 0;
           if (u > prev) travelMax.set(k.keyIdx, u);
         }
         setScanProgress(Math.round(((ADC_SAMPLES + s + 1) / totalSteps) * 100));
-        await new Promise((r) => window.setTimeout(r, 8));
+        await new Promise((r) => window.setTimeout(r, isWireless ? 16 : 8));
       }
 
-      // Compute board median resting ADC across non-zero keys
+      // Compute board median resting ADC across non-zero magnetic keys
       const means: number[] = [];
-      for (const k of boardKeys) {
+      for (const k of magneticKeys) {
         const st = adcStats.get(k.keyIdx);
         if (st && st.count > 0) {
           const m = Math.round(st.sum / st.count);
@@ -175,7 +195,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
       let maxJitterCts = 0;
       let maxDriftMm = 0;
 
-      for (const k of boardKeys) {
+      for (const k of magneticKeys) {
         const lbl = labelFor(k.keyIdx);
         const cfg = snapshot.keys[k.keyIdx];
         const st = adcStats.get(k.keyIdx);
@@ -238,7 +258,8 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
 
       setDeepScan({
         timestamp: Date.now(),
-        samples: ADC_SAMPLES,
+        samples: supportsRawAdc ? ADC_SAMPLES : TRAVEL_SAMPLES,
+        rawAdcAudited: supportsRawAdc,
         medianAdc,
         avgJitterCts: jitterCount > 0 ? sumJitter / jitterCount : 0,
         maxJitterCts,
@@ -267,9 +288,10 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
     const canFalsetouch = caps?.supportsFalsetouchGuard !== false;
     const canRtStab = caps?.supportsRtStabilizer !== false;
     const canSwitchTypes = caps?.supportsSwitchTypes !== false;
+    const canTopDz = caps?.supportsTopDeadzone !== false;
 
-    // 1. Polling Rate Check
-    if (canPollRate) {
+    // 1. Polling Rate Check (USB wired only)
+    if (canPollRate && !isWireless) {
       const pollDef = POLLING_RATES.find((p) => p.code === s.pollingRateCode);
       if (s.pollingRateCode !== 0) {
         outIssues.push({
@@ -290,12 +312,21 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
           detail: '0.125 ms report interval enabled.',
         });
       }
+    } else if (isWireless) {
+      outPassed.push({
+        id: 'wireless-link',
+        severity: 'pass',
+        category: 'Config',
+        title: connectionType === 'bt' ? 'Bluetooth Wireless Link' : '2.4 GHz Wireless Link',
+        detail: 'Wireless polling rate is managed by the radio link; USB polling rate check skipped.',
+      });
     }
 
     // 2. Falsetouch Guard Check
     if (canFalsetouch) {
-      const keysUnder030 = boardKeys
-        .filter((k) => (snapshot.keys[k.keyIdx]?.actuationUnits ?? 400) < 60)
+      const guardThreshUnits = mmToUnits(0.3, unitsPerMm);
+      const keysUnder030 = magneticKeys
+        .filter((k) => (snapshot.keys[k.keyIdx]?.actuationUnits ?? guardThreshUnits) < guardThreshUnits)
         .map((k) => k.keyIdx);
       if (s.antiJitter) {
         outIssues.push({
@@ -329,9 +360,9 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
     if (canRtStab) {
       if (s.stabilizerLevel > 0) {
         const floorMm = 0.1 + 0.05 * s.stabilizerLevel;
-        const floorUnits = Math.round(floorMm * 200);
+        const floorUnits = mmToUnits(floorMm, unitsPerMm);
         const stabPct = s.stabilizerLevel <= 4 ? `${s.stabilizerLevel * 25}%` : `Lv ${s.stabilizerLevel}`;
-        const clipped = boardKeys
+        const clipped = magneticKeys
           .filter((k) => {
             const cfg = snapshot.keys[k.keyIdx];
             return cfg && (cfg.actuationUnits < floorUnits || (cfg.rtEnabled && cfg.rtPressUnits < floorUnits));
@@ -442,67 +473,83 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
     }
 
     // 6. Hair-trigger + Zero Top Deadzone + High RGB Thermal Drift Advisory
-    const ultraZeroDz = boardKeys
-      .filter((k) => {
-        const cfg = snapshot.keys[k.keyIdx];
-        if (!cfg) return false;
-        const ultraLow = cfg.actuationUnits <= 30 || (cfg.rtEnabled && cfg.rtPressUnits <= 20);
-        return ultraLow && cfg.topDeadzoneUnits === 0;
-      })
-      .map((k) => k.keyIdx);
-    const highRgb = snapshot.rgb.mode !== 0 && snapshot.rgb.brightness >= 3 && !s.ledPowerOff;
-    if (ultraZeroDz.length > 0 && highRgb) {
-      outIssues.push({
-        id: 'thermal-drift-risk',
-        severity: 'info',
-        category: 'Config',
-        title: `Ultra-sensitive keys with 0.00 mm top deadzone & bright RGB`,
-        detail: `${ultraZeroDz.length} key(s) use ≤ 0.15 mm actuation or ≤ 0.10 mm RT with zero top deadzone while RGB brightness is high. If you notice ghost triggers after warm-up, re-calibrate warm or add 0.05–0.10 mm top deadzone.`,
-        keyIndices: ultraZeroDz.slice(0, 8),
-      });
+    if (canTopDz) {
+      const ultraActUnits = mmToUnits(0.15, unitsPerMm);
+      const ultraRtUnits = mmToUnits(0.1, unitsPerMm);
+      const ultraZeroDz = magneticKeys
+        .filter((k) => {
+          const cfg = snapshot.keys[k.keyIdx];
+          if (!cfg) return false;
+          const ultraLow = cfg.actuationUnits <= ultraActUnits || (cfg.rtEnabled && cfg.rtPressUnits <= ultraRtUnits);
+          return ultraLow && cfg.topDeadzoneUnits === 0;
+        })
+        .map((k) => k.keyIdx);
+      const highRgb = snapshot.rgb.mode !== 0 && snapshot.rgb.brightness >= 3 && !s.ledPowerOff;
+      if (ultraZeroDz.length > 0 && highRgb) {
+        outIssues.push({
+          id: 'thermal-drift-risk',
+          severity: 'info',
+          category: 'Config',
+          title: `Ultra-sensitive keys with 0.00 mm top deadzone & bright RGB`,
+          detail: `${ultraZeroDz.length} key(s) use ≤ 0.15 mm actuation or ≤ 0.10 mm RT with zero top deadzone while RGB brightness is high. If you notice ghost triggers after warm-up, re-calibrate warm or add 0.05–0.10 mm top deadzone.`,
+          keyIndices: ultraZeroDz.slice(0, 8),
+        });
+      }
     }
 
     // 7. Deep Hardware Scan Checks (Sensor, Drift, Noise, USB)
     if (deepScan) {
       // 7a. Dead / Rail-saturated sensors
-      if (deepScan.deadSensors.length > 0) {
-        outIssues.push({
-          id: 'dead-sensors',
-          severity: 'critical',
-          category: 'Sensor',
-          title: `${deepScan.deadSensors.length} Hall sensor${deepScan.deadSensors.length === 1 ? '' : 's'} out of valid range`,
-          detail: `Extremely low/high raw readings (${deepScan.deadSensors
-            .slice(0, 4)
-            .map((d) => `${d.label}: ${d.adc}`)
-            .join(', ')}). Check for an unseated switch, missing magnet, or damaged sensor.`,
-          keyIndices: deepScan.deadSensors.map((d) => d.keyIdx),
-        });
-      }
+      // 7a. Dead / unseated Hall sensors (only when firmware exposes raw ADC counts)
+      if (deepScan.rawAdcAudited) {
+        if (deepScan.deadSensors.length > 0) {
+          outIssues.push({
+            id: 'dead-sensors',
+            severity: 'critical',
+            category: 'Sensor',
+            title: `${deepScan.deadSensors.length} Hall sensor${deepScan.deadSensors.length === 1 ? '' : 's'} out of valid range`,
+            detail: `Extremely low/high raw readings (${deepScan.deadSensors
+              .slice(0, 4)
+              .map((d) => `${d.label}: ${d.adc}`)
+              .join(', ')}). Check for an unseated switch, missing magnet, or damaged sensor.`,
+            keyIndices: deepScan.deadSensors.map((d) => d.keyIdx),
+          });
+        }
 
-      // 7b. Outlier resting ADC (swapped polarity / wrong switch)
-      if (deepScan.outlierSensors.length > 0) {
-        outIssues.push({
-          id: 'outlier-sensors',
-          severity: 'warn',
-          category: 'Sensor',
-          title: `${deepScan.outlierSensors.length} switch${deepScan.outlierSensors.length === 1 ? '' : 'es'} with abnormal magnetic baseline`,
-          detail: `Board median is ${deepScan.medianAdc} cts, but ${deepScan.outlierSensors
-            .slice(0, 4)
-            .map((o) => `${o.label} (${o.diff > 0 ? '+' : ''}${o.diff})`)
-            .join(', ')} deviate significantly. Check switch seating, pole orientation, or run calibration.`,
-          keyIndices: deepScan.outlierSensors.map((o) => o.keyIdx),
-          actionLabel: 'Calibrate',
-          onAction: onOpenCalibration,
-        });
-      }
+        // 7b. Outlier resting ADC (swapped polarity / wrong switch)
+        if (deepScan.outlierSensors.length > 0) {
+          outIssues.push({
+            id: 'outlier-sensors',
+            severity: 'warn',
+            category: 'Sensor',
+            title: `${deepScan.outlierSensors.length} switch${deepScan.outlierSensors.length === 1 ? '' : 'es'} with abnormal magnetic baseline`,
+            detail: `Board median is ${deepScan.medianAdc} cts, but ${deepScan.outlierSensors
+              .slice(0, 4)
+              .map((o) => `${o.label} (${o.diff > 0 ? '+' : ''}${o.diff})`)
+              .join(', ')} deviate significantly. Check switch seating, pole orientation, or run calibration.`,
+            keyIndices: deepScan.outlierSensors.map((o) => o.keyIdx),
+            actionLabel: 'Calibrate',
+            onAction: onOpenCalibration,
+          });
+        }
 
-      if (deepScan.deadSensors.length === 0 && deepScan.outlierSensors.length === 0) {
+        if (deepScan.deadSensors.length === 0 && deepScan.outlierSensors.length === 0) {
+          outPassed.push({
+            id: 'sensors-baseline-ok',
+            severity: 'pass',
+            category: 'Sensor',
+            title: `All ${magneticKeys.length} Hall Sensors Normal`,
+            detail: `Uniform magnetic baseline around ${deepScan.medianAdc} cts.`,
+          });
+        }
+      } else {
         outPassed.push({
-          id: 'sensors-baseline-ok',
+          id: 'sensors-calibrated-mode',
           severity: 'pass',
           category: 'Sensor',
-          title: `All ${boardKeys.length} Hall Sensors Normal`,
-          detail: `Uniform magnetic baseline around ${deepScan.medianAdc} cts.`,
+          title: 'Calibrated Travel Sensor Mode',
+          detail:
+            'This firmware reports calibrated travel (mm) rather than raw ADC counts — resting drift and link latency were audited instead.',
         });
       }
 
@@ -533,57 +580,68 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         });
       }
 
-      // 7d. Sensor Magnetic Noise vs Rapid Trigger Margin
-      const severeNoise = deepScan.noisyKeys.filter((n) => n.delta >= 22 || n.rtTight);
-      if (severeNoise.length > 0) {
-        outIssues.push({
-          id: 'sensor-noise-high',
-          severity: deepScan.maxJitterCts >= 22 ? 'critical' : 'warn',
-          category: 'Sensor',
-          title: `Elevated magnetic noise on ${severeNoise.length} key${severeNoise.length === 1 ? '' : 's'} (peak ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts)`,
-          detail: `${severeNoise
-            .slice(0, 4)
-            .map((n) => `${n.label} (±${(n.delta / 2).toFixed(1)} cts ≈ ${n.estMm.toFixed(2)} mm)`)
-            .join(', ')}. Noise near your Rapid Trigger sensitivity can cause phantom clicks — try lowering RGB brightness or slightly increasing RT.`,
-          keyIndices: severeNoise.slice(0, 8).map((n) => n.keyIdx),
-        });
-      } else if (deepScan.noisyKeys.length > 0) {
-        outIssues.push({
-          id: 'sensor-noise-mild',
-          severity: 'info',
-          category: 'Sensor',
-          title: `Mild sensor jitter on ${deepScan.noisyKeys.length} key${deepScan.noisyKeys.length === 1 ? '' : 's'}`,
-          detail: `Peak jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts (board avg ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts) — safe for current settings.`,
-          keyIndices: deepScan.noisyKeys.slice(0, 6).map((n) => n.keyIdx),
-        });
-      } else {
-        outPassed.push({
-          id: 'noise-ok',
-          severity: 'pass',
-          category: 'Sensor',
-          title: `Clean Sensor Floor (±${(deepScan.avgJitterCts / 2).toFixed(1)} cts avg)`,
-          detail: `Peak jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts — plenty of margin for Rapid Trigger.`,
-        });
+      // 7d. Sensor Magnetic Noise vs Rapid Trigger Margin (only when raw ADC counts are available)
+      if (deepScan.rawAdcAudited) {
+        const severeNoise = deepScan.noisyKeys.filter((n) => n.delta >= 22 || n.rtTight);
+        if (severeNoise.length > 0) {
+          outIssues.push({
+            id: 'sensor-noise-high',
+            severity: deepScan.maxJitterCts >= 22 ? 'critical' : 'warn',
+            category: 'Sensor',
+            title: `Elevated magnetic noise on ${severeNoise.length} key${severeNoise.length === 1 ? '' : 's'} (peak ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts)`,
+            detail: `${severeNoise
+              .slice(0, 4)
+              .map((n) => `${n.label} (±${(n.delta / 2).toFixed(1)} cts ≈ ${n.estMm.toFixed(2)} mm)`)
+              .join(', ')}. Noise near your Rapid Trigger sensitivity can cause phantom clicks — try lowering RGB brightness or slightly increasing RT.`,
+            keyIndices: severeNoise.slice(0, 8).map((n) => n.keyIdx),
+          });
+        } else if (deepScan.noisyKeys.length > 0) {
+          outIssues.push({
+            id: 'sensor-noise-mild',
+            severity: 'info',
+            category: 'Sensor',
+            title: `Mild sensor jitter on ${deepScan.noisyKeys.length} key${deepScan.noisyKeys.length === 1 ? '' : 's'}`,
+            detail: `Peak jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts (board avg ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts) — safe for current settings.`,
+            keyIndices: deepScan.noisyKeys.slice(0, 6).map((n) => n.keyIdx),
+          });
+        } else {
+          outPassed.push({
+            id: 'noise-ok',
+            severity: 'pass',
+            category: 'Sensor',
+            title: `Clean Sensor Floor (±${(deepScan.avgJitterCts / 2).toFixed(1)} cts avg)`,
+            detail: `Peak jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts — plenty of margin for Rapid Trigger.`,
+          });
+        }
       }
 
-      // 7e. USB Config HID Transport Health (per-packet EP0 Feature Report RTT; includes 3 ms firmware settle wait)
-      // Note: EP0 control transfers are separate from the 8000 Hz keystroke interrupt pipe.
-      if (deepScan.usbMaxMs > 50 || deepScan.usbAvgMs > 20) {
+      // 7e. Config HID Transport Health (per-packet RTT)
+      const rttMaxLimit = isWireless ? 120 : 50;
+      const rttAvgLimit = isWireless ? 45 : 20;
+      const linkLabel = isWireless
+        ? connectionType === 'bt'
+          ? 'Bluetooth'
+          : '2.4 GHz'
+        : 'USB';
+      if (deepScan.usbMaxMs > rttMaxLimit || deepScan.usbAvgMs > rttAvgLimit) {
         outIssues.push({
           id: 'usb-latency',
           severity: 'warn',
           category: 'USB',
-          title: `Slow USB Config HID responses (avg ${deepScan.usbAvgMs.toFixed(1)} ms/pkt · peak ${deepScan.usbMaxMs.toFixed(1)} ms/pkt)`,
-          detail:
-            'Feature report round-trips on the USB control pipe are unusually slow or retrying. Verify Akko Cloud Driver is closed and try a rear motherboard port.',
+          title: `Slow ${linkLabel} Config HID responses (avg ${deepScan.usbAvgMs.toFixed(1)} ms/pkt · peak ${deepScan.usbMaxMs.toFixed(1)} ms/pkt)`,
+          detail: isWireless
+            ? 'Config HID round-trips over the wireless link are elevated. Move closer to the receiver or switch to USB wired for fastest configuration writes.'
+            : 'Feature report round-trips on the USB control pipe are unusually slow or retrying. Verify Akko Cloud Driver is closed and try a rear motherboard port.',
         });
       } else {
         outPassed.push({
           id: 'usb-ok',
           severity: 'pass',
           category: 'USB',
-          title: `Stable USB Config Link (${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg)`,
-          detail: `Peak EP0 control round-trip ${deepScan.usbMaxMs.toFixed(1)} ms/pkt (includes 3 ms firmware settle delay; separate from 8000 Hz keystroke polling).`,
+          title: `Stable ${linkLabel} Config Link (${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg)`,
+          detail: isWireless
+            ? `Peak wireless config HID round-trip ${deepScan.usbMaxMs.toFixed(1)} ms/pkt.`
+            : `Peak EP0 control round-trip ${deepScan.usbMaxMs.toFixed(1)} ms/pkt (includes firmware settle delay; separate from keystroke polling).`,
         });
       }
     }
@@ -601,6 +659,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
     criticalCount > 0 ? 'critical' : warnCount > 0 ? 'warn' : 'good';
 
   const handleCopyReport = async () => {
+    const caps = snapshot.info.capabilities;
     const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
     const stabSummary =
       snapshot.settings.stabilizerLevel === 0
@@ -608,12 +667,31 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
         : snapshot.settings.stabilizerLevel <= 4
           ? `${snapshot.settings.stabilizerLevel * 25}% (${(0.1 + 0.05 * snapshot.settings.stabilizerLevel).toFixed(2)} mm)`
           : `Lv ${snapshot.settings.stabilizerLevel} (${(0.1 + 0.05 * snapshot.settings.stabilizerLevel).toFixed(2)} mm)`;
+    const metaParts = [
+      `Board: ${snapshot.info.productName} (ID ${snapshot.info.deviceId})`,
+      `Link: ${connectionType.toUpperCase()}`,
+      `Firmware: ${snapshot.info.firmwareVersion}`,
+      `Profile: P${snapshot.settings.profile + 1}`,
+    ];
+    if (caps?.supportsPollingRate !== false && !isWireless) {
+      metaParts.push(`Polling: ${pollDef?.label ?? '?'}`);
+    }
+    const tuningParts: string[] = [];
+    if (caps?.supportsFalsetouchGuard !== false) {
+      tuningParts.push(`Falsetouch Guard: ${snapshot.settings.antiJitter ? 'ON' : 'OFF'}`);
+    }
+    if (caps?.supportsRtStabilizer !== false) {
+      tuningParts.push(`RT Stabilizer: ${stabSummary}`);
+    }
+    tuningParts.push(`RGB Mode: ${snapshot.rgb.mode} (Br ${snapshot.rgb.brightness})`);
     const lines = [
       `Gauss — Performance Diagnostic Report`,
-      `Firmware: ${snapshot.info.firmwareVersion} | Profile: P${snapshot.settings.profile + 1} | Polling: ${pollDef?.label ?? '?'}`,
-      `Falsetouch Guard: ${snapshot.settings.antiJitter ? 'ON' : 'OFF'} | RT Stabilizer: ${stabSummary} | RGB Mode: ${snapshot.rgb.mode} (Br ${snapshot.rgb.brightness})`,
+      metaParts.join(' | '),
+      tuningParts.join(' | '),
       deepScan
-        ? `Deep Scan (${deepScan.samples} samples): Median ADC ${deepScan.medianAdc} cts | Avg Jitter ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts | Max Jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts | Max Resting Drift ${deepScan.maxDriftMm.toFixed(2)} mm | Config HID RTT ${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg / ${deepScan.usbMaxMs.toFixed(1)} ms/pkt peak`
+        ? deepScan.rawAdcAudited
+          ? `Deep Scan (${deepScan.samples} samples): Median ADC ${deepScan.medianAdc} cts | Avg Jitter ±${(deepScan.avgJitterCts / 2).toFixed(1)} cts | Max Jitter ±${(deepScan.maxJitterCts / 2).toFixed(1)} cts | Max Resting Drift ${deepScan.maxDriftMm.toFixed(2)} mm | Config HID RTT ${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg / ${deepScan.usbMaxMs.toFixed(1)} ms/pkt peak`
+          : `Deep Scan (${deepScan.samples} travel samples): Max Resting Drift ${deepScan.maxDriftMm.toFixed(2)} mm | Config HID RTT ${deepScan.usbAvgMs.toFixed(1)} ms/pkt avg / ${deepScan.usbMaxMs.toFixed(1)} ms/pkt peak`
         : `Deep Hardware Scan: Not run yet`,
       '',
       `Findings (${issues.length}):`,
@@ -688,8 +766,8 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
             </div>
             <p className="text-[11px] text-zinc-400">
               {deepScan
-                ? `Audited ${boardKeys.length} sensors, resting drift, noise floor, USB latency & firmware settings.`
-                : 'Live firmware & key-config audit is active. Run a hands-off Deep Scan to check all 83 Hall sensors, resting drift, and USB latency.'}
+                ? `Audited ${magneticKeys.length} magnetic sensors, resting drift, ${deepScan.rawAdcAudited ? 'noise floor, ' : ''}${isWireless ? 'wireless' : 'USB'} latency & firmware settings.`
+                : `Live firmware & key-config audit is active. Run a hands-off Deep Scan to check all ${magneticKeys.length} Hall sensors, resting drift, and ${isWireless ? 'wireless' : 'USB'} latency.`}
             </p>
           </div>
         </div>

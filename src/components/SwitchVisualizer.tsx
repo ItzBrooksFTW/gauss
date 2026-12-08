@@ -20,6 +20,9 @@ interface SwitchVisualizerProps {
   stabilizerLevel?: number;
   maxTravelMm?: number;
   unitsPerMm?: number;
+  supportsTopDeadzone?: boolean;
+  supportsFalsetouchGuard?: boolean;
+  supportsRtStabilizer?: boolean;
   autoDetected?: boolean;
   waitingForKey?: boolean;
   disabled?: boolean;
@@ -60,6 +63,9 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
   stabilizerLevel = 0,
   maxTravelMm = 3.4,
   unitsPerMm = 200,
+  supportsTopDeadzone = true,
+  supportsFalsetouchGuard = true,
+  supportsRtStabilizer = true,
   autoDetected = false,
   waitingForKey = false,
   disabled = false,
@@ -73,7 +79,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
   const relMm = unitsToMm(releaseUnits, unitsPerMm);
   const rtPressMm = Math.max(minStepMm, unitsToMm(rtPressUnits, unitsPerMm));
   const rtRelMm = Math.max(minStepMm, unitsToMm(rtReleaseUnits, unitsPerMm));
-  const topDzMm = unitsToMm(topDeadzoneUnits, unitsPerMm);
+  const topDzMm = supportsTopDeadzone ? unitsToMm(topDeadzoneUnits, unitsPerMm) : 0;
   const botDzMm = unitsToMm(bottomDeadzoneUnits, unitsPerMm);
 
   const liveMm = liveTravelUnits > 0 ? unitsToMm(liveTravelUnits, unitsPerMm) : testMm;
@@ -103,15 +109,16 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
   }, [keyId, keyLabel, rtEnabled]);
 
   // Exact V509 firmware thresholds (FUN_0800f2f4)
-  const stabFloorMm = 0.1 + 0.05 * Math.max(0, stabilizerLevel);
+  const guardActive = supportsFalsetouchGuard && antiJitter;
+  const stabFloorMm = supportsRtStabilizer ? 0.1 + 0.05 * Math.max(0, stabilizerLevel) : 0;
   const configuredPressMm = Math.min(maxTravelMm, actMm + topDzMm);
-  const effectivePressMm = antiJitter
+  const effectivePressMm = guardActive
     ? Math.min(maxTravelMm, Math.max(0.3, configuredPressMm))
     : configuredPressMm;
-  const effectiveRtPressMm = antiJitter ? Math.max(stabFloorMm, rtPressMm) : rtPressMm;
-  const effectiveRtRelMm = antiJitter ? Math.max(stabFloorMm, rtRelMm) : rtRelMm;
-  const effectiveBotDzMm = antiJitter ? Math.max(stabFloorMm, botDzMm) : botDzMm;
-  const guardClampingAct = Boolean(antiJitter && configuredPressMm < 0.3);
+  const effectiveRtPressMm = guardActive ? Math.max(stabFloorMm, rtPressMm) : rtPressMm;
+  const effectiveRtRelMm = guardActive ? Math.max(stabFloorMm, rtRelMm) : rtRelMm;
+  const effectiveBotDzMm = guardActive ? Math.max(stabFloorMm, botDzMm) : botDzMm;
+  const guardClampingAct = Boolean(guardActive && configuredPressMm < 0.3);
   const relMarkerMm = Math.min(maxTravelMm, relMm + topDzMm);
   const effectiveBottomMm = Math.max(effectivePressMm, maxTravelMm - effectiveBotDzMm);
   const rtTopResetMm = Math.min(effectivePressMm, topDzMm + 0.1);
@@ -252,13 +259,17 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
   const botDzY = mmToY(maxTravelMm - effectiveBotDzMm);
   const botDzH = Math.max(0, rulerTop + rulerH - botDzY);
 
-  const statusText = isActuated
-    ? 'TRIGGERED'
-    : isRtReset
-      ? 'RT RELEASED'
-      : clampedMm > 0.02
-        ? 'TRAVELING'
-        : 'HALL READY';
+  const statusText = isMechanical
+    ? hardwareActuated
+      ? 'TRIGGERED'
+      : 'MX CONTACT'
+    : isActuated
+      ? 'TRIGGERED'
+      : isRtReset
+        ? 'RT RELEASED'
+        : clampedMm > 0.02
+          ? 'TRAVELING'
+          : 'HALL READY';
 
   return (
     <div
@@ -736,7 +747,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
           />
 
           {/* Separate release marker (when RT off & release != actuation; above actuation line so it's never occluded) */}
-          {!rtEnabled && Math.abs(relMm - actMm) >= 0.005 && (
+          {!rtEnabled && Math.abs(relMm - actMm) >= minStepMm * 0.5 && (
             <line x1="171" y1={relY} x2="197" y2={relY} stroke="#34d399" strokeWidth="1.6" strokeDasharray="2 2" />
           )}
 
@@ -831,14 +842,22 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
         </div>
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">
           <div className="text-zinc-500">
-            {isMechanical ? 'Hall Sensor' : rtEnabled ? 'Rapid Trigger' : 'Deadzones'}
+            {isMechanical
+              ? 'Hall Sensor'
+              : rtEnabled
+                ? 'Rapid Trigger'
+                : supportsTopDeadzone
+                  ? 'Deadzones'
+                  : 'Bottom DZ'}
           </div>
           <div className={`font-mono font-bold tabular-nums ${isMechanical ? 'text-zinc-400' : 'text-sky-300'}`}>
             {isMechanical
               ? 'Bypassed'
               : rtEnabled
                 ? `↓${formatUnitsMm(Math.max(1, rtPressUnits), false, unitsPerMm)} ↑${formatUnitsMm(Math.max(1, rtReleaseUnits), false, unitsPerMm)}`
-                : `${topDzMm.toFixed(1)} / ${botDzMm.toFixed(1)}`}
+                : supportsTopDeadzone
+                  ? `${formatUnitsMm(topDeadzoneUnits, false, unitsPerMm)} / ${formatUnitsMm(bottomDeadzoneUnits, false, unitsPerMm)}`
+                  : `${formatUnitsMm(bottomDeadzoneUnits, false, unitsPerMm)} mm`}
           </div>
         </div>
       </div>

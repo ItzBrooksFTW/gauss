@@ -30,6 +30,7 @@ import {
   decodeRgbResponse,
   encodeRgbArgs,
   parseUsbVersionResponse,
+  translateColorPresetFromWire,
 } from './packets';
 import type { RongyuanBoardProfile, RongyuanMatrixSlot } from './types';
 import { getLinkConnectionType } from './wirelessLink';
@@ -77,6 +78,9 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
   private lastFlashCommitAt = 0;
   private cachedProfile = 0;
   private cachedKbOptionFlags = 0;
+  private cachedActiveFnLayer: 0 | 1 = 0;
+  private cachedKbOptionByte4 = 0;
+  private cachedFwVersionNum = 0;
 
   private static readonly TRAVEL_MULTIPLIER = 10; // 0.1 mm per unit
 
@@ -86,6 +90,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
 
   private static isFlashCommitWrite(cmd: number, args: number[]): boolean {
     if (cmd === 0x65) return args[3] === 1;
+    if (cmd === 0x16) return args[3] === 1;
     if (cmd === 0x1c || cmd === 0x1e) return args[0] === 0;
     return (
       cmd === 0x02 ||
@@ -94,7 +99,6 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       cmd === 0x06 ||
       cmd === 0x07 ||
       cmd === 0x08 ||
-      cmd === 0x0b ||
       cmd === 0x0c ||
       cmd === 0x13 ||
       cmd === 0x15 ||
@@ -166,13 +170,15 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     const val = bytes[1] ?? 0;
     const sub = bytes[2] ?? 0;
     if (code === 0x01) {
-      const prof = Math.floor(val / 4) & 3;
+      const maxProf = Math.max(1, Math.min(4, this.profile.layers || 4));
+      const prof = Math.max(0, Math.min(maxProf - 1, Math.floor(val / 4) & 3));
       this.cachedProfile = prof;
       this.emitLog('IN', '0x01', bytes, `Hardware Profile -> P${prof + 1}`);
       this.emitHwEvent({ kind: 'profile', profile: prof });
     } else if (code === 0x03) {
       if (sub === 8) {
         const fnLayer = (val & 1) as 0 | 1;
+        this.cachedActiveFnLayer = fnLayer;
         this.emitLog('IN', '0x03', bytes, `Hardware Fn Layer -> Fn ${fnLayer + 1}`);
         this.emitHwEvent({ kind: 'fnLayer', activeFnLayer: fnLayer });
       } else if (sub === 1) {
@@ -196,7 +202,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       this.emitLog('IN', '0x06', bytes, `Hardware RGB Brightness -> ${Math.min(4, val)}`);
       this.emitHwEvent({ kind: 'rgbBrightness', brightness: Math.min(4, val) });
     } else if (code === 0x07) {
-      const colorPreset = val & 0x0f;
+      const colorPreset = translateColorPresetFromWire(val & 0x0f, this.profile.rgbConstants);
       const direction = (val >> 4) & 0x0f;
       this.emitLog('IN', '0x07', bytes, `Hardware RGB Option -> color=${colorPreset} dir=${direction}`);
       this.emitHwEvent({ kind: 'rgbColorPreset', colorPreset, direction });
@@ -298,7 +304,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         const reqs: HidTransactRequest[] = items.map((it, idx) => ({
           data: packets[idx],
           waitMs: it.waitMs ?? 10,
-          expectCmd: Yc3121ConfigTransport.ECHO_READ_CMDS.has(it.cmd) ? it.cmd : null,
+          expectEchoCmd: Yc3121ConfigTransport.ECHO_READ_CMDS.has(it.cmd) ? it.cmd : null,
         }));
         results = await this.link.transactFeatureBatch(0, reqs);
       } else {
@@ -407,6 +413,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       pid: this.profile.pid,
       connectionType: getLinkConnectionType(this.link),
       profileMaxTravelMm: this.profile.travelSetting.maxTravelMm,
+      precisionStepMm: this.profile.travelSetting.precisionStepMm ?? 0.1,
       capabilities: {
         allowBootloader: false,
         requiresCalibrationWarning: true,
@@ -426,6 +433,13 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         supportsPollingRate: Boolean(this.profile.capabilities.yc500ClassL),
         maxProfiles: Math.max(1, Math.min(4, this.profile.layers || 4)),
         fnLayerCount: Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2)),
+        supportsSideLed: false,
+        supportsRawAdc: true,
+        supportsPerKeyRgb: true,
+        modTapTickMs: 10,
+        ...(this.profile.rgbConstants.commonColor
+          ? { rgbCommonColor: this.profile.rgbConstants.commonColor }
+          : {}),
       },
     };
   }
@@ -461,6 +475,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     }
 
     const { fwNum, fwLabel } = await this.readFirmwareVersion();
+    this.cachedFwVersionNum = fwNum;
     return this.buildDeviceInfo(parsed.devId, fwLabel, fwNum);
   }
 
@@ -482,6 +497,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     ledPowerOff: boolean;
     activeFnLayer: 0 | 1;
     rawFlags: number;
+    byte4: number;
   } {
     const flags = res[2] ?? 0;
     const fnByte = res[3] ?? 0;
@@ -492,6 +508,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       ledPowerOff: (flags & 16) !== 0,
       activeFnLayer: (fnByte & 1) as 0 | 1,
       rawFlags: flags,
+      byte4: res[4] ?? 0,
     };
   }
 
@@ -516,6 +533,9 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       this.cachedProfile = profile;
       const opt = this.decodeKbOption(rOpt);
       this.cachedKbOptionFlags = opt.rawFlags;
+      this.cachedActiveFnLayer = opt.activeFnLayer;
+      this.cachedKbOptionByte4 = opt.byte4;
+      this.link.batterySource?.setPowerSave?.(opt.ledPowerOff);
 
       return {
         profile,
@@ -525,6 +545,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         stabilizerLevel: 0,
         wasdArrowSwap: opt.wasdArrowSwap,
         ledPowerOff: opt.ledPowerOff,
+        winLock: opt.winLock,
         rgb: decodeRgbResponse(rRgb, this.profile.rgbConstants),
       };
     } catch {
@@ -542,7 +563,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     }
     for (let c = 0; c < chunks.length && c < 8; c++) {
       const res = chunks[c];
-      if (!res || res.length < 64) continue;
+      if (!res || res.length === 0) continue;
       for (let i = 0; i < 16; i++) {
         const keyIdx = c * 16 + i;
         if (keyIdx >= RONGYUAN_MATRIX_SLOTS) break;
@@ -577,6 +598,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       return this.decodeKeymapChunks(chunks, this.defaultBaseMap);
     }
 
+    const fnLayerCount = Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2));
+    if (layer === 'fn2' && fnLayerCount < 2) return {};
     const fnLayerIdx = layer === 'fn2' ? 1 : 0;
     const reqs = Array.from({ length: 8 }, (_, page) => ({
       cmd: 0x90,
@@ -638,6 +661,9 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     const rOpt = await this.transact(0x86, [profile], [], 12, 'Get YC3121 KB Options');
     const opt = this.decodeKbOption(rOpt);
     this.cachedKbOptionFlags = opt.rawFlags;
+    this.cachedActiveFnLayer = opt.activeFnLayer;
+    this.cachedKbOptionByte4 = opt.byte4;
+    this.cachedFwVersionNum = fwNum;
 
     const info = this.buildDeviceInfo(
       parsedVer.valid ? parsedVer.devId : this.profile.id,
@@ -756,14 +782,31 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       }
     }
 
-    // 4. Keymaps (Base + Fn1 + Fn2)
+    // 4. Keymaps (Base + Fn1 + optional Fn2)
+    const fnLayerCount = info.capabilities?.fnLayerCount ?? 2;
     const [baseMap, fn1Map, fn2Map] = await Promise.all([
       this.readKeymapLayer(profile, opt.osMode, 'base'),
       this.readKeymapLayer(profile, opt.osMode, 'fn1'),
-      this.readKeymapLayer(profile, opt.osMode, 'fn2'),
+      fnLayerCount >= 2 ? this.readKeymapLayer(profile, opt.osMode, 'fn2') : Promise.resolve({}),
     ]);
 
-    const emptySlot: Record<number, number> = {};
+    // 4b. Conditionally read DKS / Mod-Tap action sub-layers 1..3 via 0x89 (profile * 4 + slot)
+    const readActionSubLayer = async (slot: 1 | 2 | 3): Promise<Record<number, number>> => {
+      const wireLayer = (profile & 3) * 4 + slot;
+      const reqs = Array.from({ length: 8 }, (_, page) => ({
+        cmd: 0x89,
+        args: [wireLayer, page],
+        note: `Get YC3121 Action Slot S${slot} P${profile + 1} #${page}`,
+      }));
+      const chunks = await this.transactBatch(reqs);
+      return this.decodeKeymapChunks(chunks);
+    };
+    const [slot1Map, slot2Map, slot3Map] = await Promise.all([
+      hasDks || hasMt ? readActionSubLayer(1) : Promise.resolve<Record<number, number>>({}),
+      hasDks ? readActionSubLayer(2) : Promise.resolve<Record<number, number>>({}),
+      hasDks ? readActionSubLayer(3) : Promise.resolve<Record<number, number>>({}),
+    ]);
+
     return {
       info,
       settings,
@@ -771,13 +814,15 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       perKeyRgb,
       keys,
       keymaps: { base: baseMap, fn1: fn1Map, fn2: fn2Map },
-      actionSlots: { 0: baseMap, 1: emptySlot, 2: emptySlot, 3: emptySlot },
+      actionSlots: { 0: baseMap, 1: slot1Map, 2: slot2Map, 3: slot3Map },
       slots: this.slots,
+      defaultFnKeymaps: { win: this.defaultFnWinMap, mac: this.defaultFnMacMap },
     };
   }
 
   async setProfile(profile: number): Promise<void> {
-    const p = profile & 3;
+    const maxProf = Math.max(1, Math.min(4, this.profile.layers || 4));
+    const p = Math.max(0, Math.min(maxProf - 1, Math.trunc(profile)));
     this.cachedProfile = p;
     // CommonKbYc500 magnetism boards multiply profile index by 4
     await this.sendOnly(0x05, [p * 4], `Set YC3121 Profile P${p + 1} (wire ${p * 4})`);
@@ -806,7 +851,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       (s.ledPowerOff ? 16 : 0) |
       preservedUpper;
     this.cachedKbOptionFlags = flags;
-    return [s.profile & 3, flags, s.activeFnLayer & 1, 0];
+    this.cachedActiveFnLayer = (s.activeFnLayer & 1) as 0 | 1;
+    return [s.profile & 3, flags, this.cachedActiveFnLayer, this.cachedKbOptionByte4 & 0xff];
   }
 
   async setKeyboardSettings(s: DeviceSettings): Promise<void> {
@@ -824,7 +870,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       osMode,
       wasdArrowSwap,
       ledPowerOff,
-      activeFnLayer: 0,
+      activeFnLayer: this.cachedActiveFnLayer,
     });
     await this.sendOnly(0x06, args, `Set YC3121 Power/WinLock (LED off=${ledPowerOff}, WinLock=${winLock})`);
   }
@@ -896,8 +942,10 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     next: KeyHallConfig
   ): Array<{ subOp: number; payload: number[] }> {
     const ops: Array<{ subOp: number; payload: number[] }> = [];
-    if (next.mode !== base.mode || next.rtEnabled !== base.rtEnabled) {
-      const modeByte = (next.mode & 0x7f) | (next.rtEnabled ? 0x80 : 0);
+    const supportsSnapKey = this.cachedFwVersionNum >= 0x300;
+    const effectiveMode = !supportsSnapKey && next.mode === 7 ? base.mode : next.mode;
+    if (effectiveMode !== base.mode || next.rtEnabled !== base.rtEnabled) {
+      const modeByte = (effectiveMode & 0x7f) | (next.rtEnabled ? 0x80 : 0);
       ops.push({ subOp: 7, payload: [modeByte] });
     }
     if (next.actuationUnits !== base.actuationUnits) {
@@ -912,10 +960,10 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     if (next.rtReleaseUnits !== base.rtReleaseUnits || (next.rtEnabled && !base.rtEnabled)) {
       ops.push({ subOp: 3, payload: [this.encodeTravelByte(next.rtReleaseUnits)] });
     }
-    if (next.dksActuationUnits !== base.dksActuationUnits) {
+    if (next.dksActuationUnits !== base.dksActuationUnits || (effectiveMode === 2 && base.mode !== 2)) {
       ops.push({ subOp: 4, payload: [this.encodeDksByte(next.dksActuationUnits)] });
     }
-    if (next.modTapDelay !== base.modTapDelay) {
+    if (next.modTapDelay !== base.modTapDelay || (effectiveMode === 3 && base.mode !== 3)) {
       ops.push({ subOp: 5, payload: [Math.max(0, Math.min(255, Math.round(next.modTapDelay)))] });
     }
     if (next.bottomDeadzoneUnits !== base.bottomDeadzoneUnits) {
@@ -929,7 +977,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     if (dksChanged) {
       ops.push({ subOp: 8, payload: [...next.dksActions] });
     }
-    if (next.socdPartnerIdx !== base.socdPartnerIdx) {
+    if (supportsSnapKey && next.socdPartnerIdx !== base.socdPartnerIdx) {
       ops.push({ subOp: 9, payload: [next.socdPartnerIdx & 0xff] });
     }
     void keyIdx;
@@ -992,6 +1040,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       return;
     }
 
+    const fnLayerCount = Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2));
+    if (layer === 'fn2' && fnLayerCount < 2) return;
     const fnLayerIdx = layer === 'fn2' ? 1 : 0;
     await this.sendOnly(
       0x15,
@@ -1078,8 +1128,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     const padded = new Uint8Array(56 * 5);
     padded.set(encoded.subarray(0, Math.min(encoded.length, padded.length)));
     const batch = Array.from({ length: 5 }, (_, chunk) => ({
-      cmd: 0x0b,
-      args: [slot & 0x0f, 0, 1, chunk],
+      cmd: 0x16,
+      args: [slot & 0x0f, chunk, 56, chunk === 4 ? 1 : 0],
       dataOffset8: Array.from(padded.subarray(chunk * 56, (chunk + 1) * 56)),
       note: `Write YC3121 Macro M${slot + 1} #${chunk}`,
     }));
@@ -1090,6 +1140,10 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     enabled: boolean,
     onEvent?: (ev: TelemetryEvent) => void
   ): Promise<void> {
+    if (enabled && getLinkConnectionType(this.link) !== 'usb') {
+      this.telemetryCb = null;
+      return;
+    }
     this.telemetryCb = enabled && onEvent ? onEvent : null;
     if (enabled && this.link.ensureTelemetry && !this.link.hasTelemetry) {
       await this.link.ensureTelemetry((bytes) => this.handleReport5(bytes));

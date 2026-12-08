@@ -184,8 +184,13 @@ export const LightingMiniPreview: React.FC<LightingMiniPreviewProps> = React.mem
           );
         })}
 
-        {/* Optional Rotary Knob */}
-        {rendered.knob && !rendered.screen && (
+        {/* Optional Rotary Knob (only hide if it physically overlaps the onboard screen) */}
+        {rendered.knob &&
+          (!rendered.screen ||
+            rendered.knob.x + 1 <= rendered.screen.x ||
+            rendered.knob.x >= rendered.screen.x + rendered.screen.w ||
+            rendered.knob.y + 1 <= rendered.screen.y ||
+            rendered.knob.y >= rendered.screen.y + rendered.screen.h) && (
           <circle
             cx={rendered.knob.x + 0.5}
             cy={rendered.knob.y + 0.5}

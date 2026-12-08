@@ -508,6 +508,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     const activeNick = autoProfileConfig.profileNames[activeProfile]?.trim();
     setEditingProfileId(null);
     setDraftName(activeNick || `Profile P${activeProfile + 1}`);
+    setDraftAuthor('');
     setDraftNotes('');
     setDraftTags([]);
     setCustomTagInput('');
@@ -790,7 +791,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
-                Save unlimited full-keyboard snapshots (Hall actuation, RT, DKS/SOCD, keymaps, RGB &amp; Gamepad) and flash any profile to P1–P4 on demand.
+                Save unlimited full-keyboard snapshots (Hall actuation, RT, DKS/SOCD, keymaps, RGB &amp; Gamepad) and flash any profile to {maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`} on demand.
               </p>
             </div>
           </div>
@@ -960,7 +961,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
             <p className="mt-1.5 max-w-md text-xs text-zinc-400">
               Save your current keyboard setup from <span className="font-mono text-zinc-200">P{activeProfile + 1}</span>{' '}
               to keep unlimited game, typing, and lighting profiles on your PC—then flash any of them into{' '}
-              <span className="font-mono text-zinc-200">P1–P4</span> whenever you want.
+              <span className="font-mono text-zinc-200">{maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`}</span> whenever you want.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               <button
@@ -1225,7 +1226,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                         ) : (
                           <Layers className="h-3.5 w-3.5" />
                         )}
-                        Apply to P1–P4
+                        Apply to {maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`}
                       </button>
 
                       <div className="flex items-center gap-1">
@@ -1316,6 +1317,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
         config={autoProfileConfig}
         hasNative={hasNative}
         isDesktop={isDesktop}
+        maxProfiles={maxProfiles}
         onChangeConfig={onChangeAutoProfileConfig}
         onNotify={onNotify}
       />
@@ -1763,9 +1765,6 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                       setIncludePerformance(false);
                       setIncludeRgb(false);
                       setIncludeKeymaps(false);
-                      setIncludePerformance(false);
-                      setIncludeRgb(false);
-                      setIncludeKeymaps(false);
                       setIncludeSettings(false);
                       setFn1TargetSource('none');
                       setFn2TargetSource('none');
@@ -2058,7 +2057,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
             </div>
 
             <p className="mt-3.5 text-[10.5px] leading-relaxed text-zinc-500">
-              Only changed Hall, keymap &amp; RGB fields are written to flash (~1–2 s). Automatic Game Switching stays on instant onboard P1–P4 switching.
+              Only changed Hall, keymap &amp; RGB fields are written to flash (~1–2 s). Automatic Game Switching stays on instant onboard {maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`} switching.
             </p>
 
             <div className="mt-4 flex justify-end gap-2">

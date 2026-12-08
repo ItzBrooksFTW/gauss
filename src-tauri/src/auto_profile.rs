@@ -136,6 +136,7 @@ struct AutoProfileInner {
     config: AutoProfileConfig,
     hook_installed: bool,
     active_profile: u8,
+    max_profiles: u8,
     saved_previous_profile: Option<u8>,
     active_rule_id: Option<String>,
     active_rule_name: Option<String>,
@@ -153,6 +154,7 @@ impl Default for AutoProfileInner {
             config: AutoProfileConfig::default(),
             hook_installed: false,
             active_profile: 0,
+            max_profiles: 4,
             saved_previous_profile: None,
             active_rule_id: None,
             active_rule_name: None,
@@ -208,9 +210,25 @@ impl AutoProfileState {
         self.engine.callback.lock().map_err(|_| ())
     }
 
-    pub fn set_active_profile(&self, profile: u8, is_manual: bool) {
-        let p = profile & 3;
+    pub fn set_max_profiles(&self, max_profiles: u8) {
+        let clamped = max_profiles.clamp(1, 4);
         if let Ok(mut inner) = self.engine.inner.lock() {
+            inner.max_profiles = clamped;
+            if inner.active_profile >= clamped {
+                inner.active_profile = clamped - 1;
+            }
+            if let Some(prev) = inner.saved_previous_profile {
+                if prev >= clamped {
+                    inner.saved_previous_profile = None;
+                }
+            }
+        }
+    }
+
+    pub fn set_active_profile(&self, profile: u8, is_manual: bool) {
+        if let Ok(mut inner) = self.engine.inner.lock() {
+            let max_p = inner.max_profiles.clamp(1, 4);
+            let p = (profile & 3).min(max_p - 1);
             let changed = inner.active_profile != p;
             inner.active_profile = p;
             if is_manual && changed {
@@ -448,11 +466,12 @@ impl AutoProfileEngine {
                 return;
             }
 
+            let max_profiles = inner.max_profiles.clamp(1, 4);
             let matched = inner
                 .config
                 .rules
                 .iter()
-                .find(|r| rule_matches(r, &exe_lower, &full_lower))
+                .find(|r| (r.profile & 3) < max_profiles && rule_matches(r, &exe_lower, &full_lower))
                 .cloned();
 
             // Respect a manual profile switch until the user moves to a different rule/app
@@ -483,7 +502,7 @@ impl AutoProfileEngine {
                     inner.active_rule_name = Some(rule.name.clone());
 
                     let target = rule.profile & 3;
-                    if target != inner.active_profile {
+                    if target < max_profiles && target != inner.active_profile {
                         inner.active_profile = target;
                         Some(AutoProfileSwitchEvent {
                             profile: target,
@@ -518,7 +537,7 @@ impl AutoProfileEngine {
                     };
 
                     if let Some(target) = fallback_target {
-                        if target != inner.active_profile {
+                        if target < max_profiles && target != inner.active_profile {
                             inner.active_profile = target;
                             Some(AutoProfileSwitchEvent {
                                 profile: target,

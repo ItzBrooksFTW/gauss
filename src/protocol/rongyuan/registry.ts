@@ -75,12 +75,31 @@ function inferStagedPhysicalLayout(p: RongyuanBoardProfile): BoardPhysicalStanda
 }
 
 function inferStagedFormFactor(keyLayout: string): BoardFormFactor {
+  if (/alice/i.test(keyLayout)) return 'Alice';
   if (/5087|M3V5/i.test(keyLayout)) return 'TKL';
   if (/61_/i.test(keyLayout)) return '60%';
   if (/68_|69_|KF105/i.test(keyLayout)) return '65%';
   if (/98_/i.test(keyLayout)) return '98%';
   if (/102|108_/i.test(keyLayout)) return '100%';
   return '75%';
+}
+
+function inferStagedHasKnob(p: RongyuanBoardProfile): boolean {
+  // Check for rotary encoder Vol- (0x00ea0003) + Vol+ (0x00e90003) on non-108 layouts
+  if (/108_/i.test(p.keyLayout)) return false;
+  let hasVolDown = false;
+  let hasVolUp = false;
+  for (let i = 0; i + 3 < p.defaultMatrix.length; i += 4) {
+    const code =
+      ((p.defaultMatrix[i] & 0xff) |
+        ((p.defaultMatrix[i + 1] & 0xff) << 8) |
+        ((p.defaultMatrix[i + 2] & 0xff) << 16) |
+        ((p.defaultMatrix[i + 3] & 0xff) << 24)) >>>
+      0;
+    if (code === 0x00ea0003) hasVolDown = true;
+    if (code === 0x00e90003) hasVolUp = true;
+  }
+  return hasVolDown && hasVolUp;
 }
 
 export function getStagedBoardSummaries(): RongyuanCatalogSummary[] {
@@ -95,6 +114,8 @@ export function getStagedBoardSummaries(): RongyuanCatalogSummary[] {
     formFactor: inferStagedFormFactor(p.keyLayout),
     supportsMechanicalSwitch: p.capabilities.supportsMechanicalSwitch,
     supportsWireless: p.capabilities.supportsWireless,
+    hasKnob: inferStagedHasKnob(p),
+    hasScreen: Boolean(p.capabilities.screen),
   }));
 }
 
@@ -112,13 +133,18 @@ export interface HidVidPidFilter {
  * (from web.akkogear.com/js/db09bebc.js `type: "dongle"`, UsagePage 0xFFFF / Usage 0x02).
  */
 export const RONGYUAN_DONGLE_FILTERS: readonly HidVidPidFilter[] = [
+  // 0x3151 (Akko / MonsGeek / Rongyuan) 2.4 GHz receivers
   { vid: 0x3151, pid: 0x4011 },
   { vid: 0x3151, pid: 0x4014 },
   { vid: 0x3151, pid: 0x4017 },
   { vid: 0x3151, pid: 0x4021 },
+  { vid: 0x3151, pid: 0x4025 },
   { vid: 0x3151, pid: 0x4027 },
+  { vid: 0x3151, pid: 0x402b },
   { vid: 0x3151, pid: 0x402d },
+  { vid: 0x3151, pid: 0x402e },
   { vid: 0x3151, pid: 0x4038 },
+  { vid: 0x3151, pid: 0x5001 },
   { vid: 0x3151, pid: 0x5006 },
   { vid: 0x3151, pid: 0x5007 },
   { vid: 0x3151, pid: 0x5008 },
@@ -128,7 +154,9 @@ export const RONGYUAN_DONGLE_FILTERS: readonly HidVidPidFilter[] = [
   { vid: 0x3151, pid: 0x5031 },
   { vid: 0x3151, pid: 0x5037 },
   { vid: 0x3151, pid: 0x5038 },
+  { vid: 0x3151, pid: 0x503b },
   { vid: 0x3151, pid: 0x503d },
+  { vid: 0x3151, pid: 0x503e },
   { vid: 0x3151, pid: 0x503f },
   { vid: 0x3151, pid: 0x5040 },
   { vid: 0x3151, pid: 0x5042 },
@@ -140,6 +168,15 @@ export const RONGYUAN_DONGLE_FILTERS: readonly HidVidPidFilter[] = [
   { vid: 0x3151, pid: 0x5055 },
   { vid: 0x3151, pid: 0x505a },
   { vid: 0x3151, pid: 0x5072 },
+  // 0x38EE (Akko 5087 V5 HE + 28 boards) 2.4 GHz receivers
+  { vid: 0x38ee, pid: 0x0000 },
+  { vid: 0x38ee, pid: 0x0002 },
+  { vid: 0x38ee, pid: 0x0004 },
+  { vid: 0x38ee, pid: 0x0039 },
+  { vid: 0x38ee, pid: 0x0052 },
+  // 0x39AB 2.4 GHz receivers
+  { vid: 0x39ab, pid: 0x7001 },
+  { vid: 0x39ab, pid: 0x9019 },
 ];
 
 /**
@@ -163,6 +200,7 @@ export const RONGYUAN_BLE_FILTERS: readonly (HidVidPidFilter & { usagePage: numb
   { vid: 0x3151, pid: 0x503c, usagePage: 0xff55, usage: 0x0202 },
   { vid: 0x3151, pid: 0x5051, usagePage: 0xff55, usage: 0x0202 },
   { vid: 0x3151, pid: 0x505c, usagePage: 0xff55, usage: 0x0202 },
+  { vid: 0x39ab, pid: 0x6002, usagePage: 0xff55, usage: 0x0202 },
 ];
 
 const DONGLE_VID_PID_SET = new Set(RONGYUAN_DONGLE_FILTERS.map((f) => `${f.vid}:${f.pid}`));
@@ -232,6 +270,8 @@ export function findCatalogSummaryByDevId(devId: number): RongyuanCatalogSummary
       formFactor: inferStagedFormFactor(staged.keyLayout),
       supportsMechanicalSwitch: staged.capabilities.supportsMechanicalSwitch,
       supportsWireless: staged.capabilities.supportsWireless,
+      hasKnob: inferStagedHasKnob(staged),
+      hasScreen: Boolean(staged.capabilities.screen),
     };
   }
   return EXPERIMENTAL_SUMMARY_BY_ID.get(devId) ?? null;

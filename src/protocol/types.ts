@@ -89,6 +89,16 @@ export interface DeviceCapabilities {
   supportsSideLed?: boolean;
   /** Tri-mode / wireless hardware (2.4 GHz dongle or Bluetooth battery reporting) */
   supportsWireless?: boolean;
+  /** Whether readLiveAdcSnapshot() returns raw Hall sensor ADC counts (true on V509 & YC3121; false on RY5088 which only exposes calibrated travel) */
+  supportsRawAdc?: boolean;
+  /** Whether per-key custom RGB (CMD 0x0C/0x8C) is supported */
+  supportsPerKeyRgb?: boolean;
+  /** Mod-Tap hold delay tick duration in milliseconds (5 ms on V509 TMR4; 10 ms on ry5088 & yc3121) */
+  modTapTickMs?: 5 | 10;
+  /** Board-specific RGB preset color palette (forwarded from profile.rgbConstants.commonColor) */
+  rgbCommonColor?: Record<number, number>;
+  /** Optional explicit allowed polling rate codes */
+  supportedPollingRates?: number[];
   /** Onboard TFT/OLED screen spec when present */
   screen?: RongyuanScreenSpec;
 }
@@ -112,6 +122,8 @@ export interface DeviceInfo {
   connectionType?: ConnectionType;
   /** Max switch travel in mm from board profile (fallback when switch type is generic) */
   profileMaxTravelMm?: number;
+  /** Travel precision step in mm from board profile (e.g. 0.005, 0.01, 0.1) */
+  precisionStepMm?: number;
   capabilities?: DeviceCapabilities;
 }
 
@@ -177,6 +189,8 @@ export interface KeyboardSnapshot {
   actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
   /** Active matrix slot definitions for boards rendered with MatrixGridFallback */
   slots?: RongyuanMatrixSlot[];
+  /** Optional default Win/Mac Fn layer keymaps from board profile (for accurate per-key Reset Key) */
+  defaultFnKeymaps?: { win: Record<number, number>; mac: Record<number, number> };
 }
 
 export interface TelemetryEvent {
@@ -221,6 +235,7 @@ export interface HardwareStateDelta {
   stabilizerLevel: number;
   wasdArrowSwap: boolean;
   ledPowerOff: boolean;
+  winLock?: boolean;
   rgb: RgbSettings;
 }
 
@@ -245,6 +260,7 @@ export interface KeyboardTransport {
   // Onboard TFT/OLED screen controls (optional, only on boards with capabilities.screen)
   syncScreenClock?(): Promise<void>;
   setScreenLanguage?(isChinese: boolean): Promise<void>;
+  setScreenLanguageIndex?(langIndex: number): Promise<void>;
   uploadScreenRgb565?(
     width: number,
     height: number,

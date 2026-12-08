@@ -12,7 +12,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 1304,
@@ -22,7 +23,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "displayName": "MOD007PC-CX",
     "tier": "experimental",
     "physicalLayout": "ansi",
-    "formFactor": "75%"
+    "formFactor": "75%",
+    "hasKnob": true
   },
   {
     "id": 1604,
@@ -33,7 +35,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 1637,
@@ -44,7 +47,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 1674,
@@ -67,7 +71,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "SoC · #2247",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2299,
@@ -170,7 +175,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "SoC",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 2464,
@@ -194,7 +201,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2581,
@@ -273,7 +281,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "SoC · #2679",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2683,
@@ -283,7 +292,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "displayName": "MOD007S V3-HE",
     "tier": "experimental",
     "physicalLayout": "ansi",
-    "formFactor": "75%"
+    "formFactor": "75%",
+    "hasKnob": true
   },
   {
     "id": 2721,
@@ -339,7 +349,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Tri-Mode · RY1049",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2811,
@@ -362,7 +373,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2829,
@@ -408,7 +420,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 2845,
@@ -430,7 +444,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2872,
@@ -441,7 +456,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "iso",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 2874,
@@ -510,7 +526,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3052,
@@ -564,7 +581,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "variantTag": "Wired"
+    "variantTag": "Wired",
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 3129,
@@ -575,7 +594,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "variantTag": "Wired"
+    "variantTag": "Wired",
+    "hasKnob": true
   },
   {
     "id": 3131,
@@ -598,7 +618,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Rev B · Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3161,
@@ -610,7 +631,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Rev C · Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3162,
@@ -721,7 +743,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3321,
@@ -765,7 +788,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3359,
@@ -813,7 +837,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Rev B · Tri-Mode · V500",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 3402,
@@ -824,7 +850,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "variantTag": "Rev B · Wired · V500"
+    "variantTag": "Rev B · Wired · V500",
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 3424,
@@ -892,7 +920,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Tri-Mode · RY1049",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3722,
@@ -928,7 +957,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3782,
@@ -953,7 +983,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3791,
@@ -979,7 +1010,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Tri-Mode · RY1049",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3813,
@@ -1039,7 +1071,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 3853,
@@ -1086,7 +1120,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 3956,
@@ -1097,7 +1132,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "98%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 3964,
@@ -1109,7 +1146,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "iso",
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 4030,
@@ -1120,7 +1158,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "65%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasScreen": true
   },
   {
     "id": 4031,
@@ -1131,7 +1170,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "ansi",
     "formFactor": "75%",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasScreen": true
   },
   {
     "id": 4049,
@@ -1141,7 +1181,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "displayName": "RAID 75 HE",
     "tier": "experimental",
     "physicalLayout": "ansi",
-    "formFactor": "75%"
+    "formFactor": "75%",
+    "hasKnob": true
   },
   {
     "id": 4060,
@@ -1152,7 +1193,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "iso",
     "formFactor": "75%",
-    "variantTag": "Rev B · Wired"
+    "variantTag": "Rev B · Wired",
+    "hasKnob": true
   },
   {
     "id": 4088,
@@ -1173,7 +1215,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "tier": "experimental",
     "physicalLayout": "iso",
     "formFactor": "75%",
-    "variantTag": "ARGB · Wired · V400"
+    "variantTag": "ARGB · Wired · V400",
+    "hasKnob": true
   },
   {
     "id": 4158,
@@ -1186,7 +1229,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Tri-Mode",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 4176,
@@ -1198,7 +1242,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "65%",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 4177,
@@ -1210,7 +1256,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "75%",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 4180,
@@ -1232,7 +1280,9 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "ansi",
     "formFactor": "98%",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true,
+    "hasScreen": true
   },
   {
     "id": 4211,
@@ -1245,7 +1295,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Rev B · Tri-Mode · V400",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 4212,
@@ -1258,7 +1309,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "formFactor": "75%",
     "variantTag": "Rev C · Tri-Mode · V400",
     "supportsMechanicalSwitch": true,
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 4294,
@@ -1279,7 +1331,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "displayName": "MOD007 PC HE",
     "tier": "experimental",
     "physicalLayout": "ansi",
-    "formFactor": "75%"
+    "formFactor": "75%",
+    "hasKnob": true
   },
   {
     "id": 4372,
@@ -1302,7 +1355,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "iso",
     "formFactor": "75%",
     "variantTag": "Rev D · Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 4467,
@@ -1314,7 +1368,8 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "physicalLayout": "iso",
     "formFactor": "75%",
     "variantTag": "Rev C · Tri-Mode",
-    "supportsWireless": true
+    "supportsWireless": true,
+    "hasKnob": true
   },
   {
     "id": 4505,
@@ -1324,6 +1379,7 @@ export const EXPERIMENTAL_RY5088_SUMMARY: readonly RongyuanCatalogSummary[] = [
     "displayName": "LUX75 HE",
     "tier": "experimental",
     "physicalLayout": "ansi",
-    "formFactor": "75%"
+    "formFactor": "75%",
+    "hasScreen": true
   }
 ];

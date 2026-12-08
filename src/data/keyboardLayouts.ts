@@ -1,5 +1,6 @@
 import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import {
+  AKKO_CODE_TO_DOM,
   buildBoardLayoutDef,
   formatAkkoKeycode,
   type BoardLayoutDef,
@@ -32,6 +33,8 @@ interface PhysicalTemplate {
   physicalLayout: PhysicalLayout;
   keys: TemplateKey[];
   knob?: { x: number; y: number };
+  /** Optional key to bind at the knob position when a board sharing a knob template has no encoder slots */
+  knobFallbackKey?: TemplateKey;
   screen?: ScreenDef;
 }
 
@@ -74,7 +77,7 @@ function buildFRow(y: number, mode: 'compact75' | 'spaced'): TemplateKey[] {
     k(0x003d0000, 'F4', 'F4', f1x + 3, y, 1, 1, 'fn'),
     k(0x003e0000, 'F5', 'F5', f5x, y, 1, 1, 'fn'),
     k(0x003f0000, 'F6', 'F6', f5x + 1, y, 1, 1, 'fn'),
-    k(0x00400000, 'F6'.replace('6', '7') && 'F7', 'F7', f5x + 2, y, 1, 1, 'fn'),
+    k(0x00400000, 'F7', 'F7', f5x + 2, y, 1, 1, 'fn'),
     k(0x00410000, 'F8', 'F8', f5x + 3, y, 1, 1, 'fn'),
     k(0x00420000, 'F9', 'F9', f9x, y, 1, 1, 'fn'),
     k(0x00430000, 'F10', 'F10', f9x + 1, y, 1, 1, 'fn'),
@@ -233,17 +236,40 @@ function buildBottomRowCompact(y: number, hasRightCtrl: boolean): TemplateKey[] 
   return keys;
 }
 
-function buildBottomRowFull(y: number): TemplateKey[] {
+function buildBottomRowCompact4(y: number): TemplateKey[] {
   return [
     k(0x00e00000, 'ControlLeft', 'LCtrl', 0, y, 1.25, 1, 'mod'),
     k(0x00e30000, 'MetaLeft', 'Win', 1.25, y, 1.25, 1, 'mod'),
     k(0x00e20000, 'AltLeft', 'LAlt', 2.5, y, 1.25, 1, 'mod'),
     k(0x002c0000, 'Space', 'Space', 3.75, y, 6.25, 1, 'mod'),
+    k(0x00e60000, 'AltRight', 'RAlt', 10.0, y, 0.75, 1, 'mod'),
+    k(FN_CODE, undefined, 'Fn', 10.75, y, 0.75, 1, 'mod'),
+    k(0x00650000, 'ContextMenu', 'Menu', 11.5, y, 0.75, 1, 'mod'),
+    k(0x00e40000, 'ControlRight', 'RCtrl', 12.25, y, 0.75, 1, 'mod'),
+  ];
+}
+
+function buildBottomRowFull(y: number, twoKeyRight = false): TemplateKey[] {
+  const base: TemplateKey[] = [
+    k(0x00e00000, 'ControlLeft', 'LCtrl', 0, y, 1.25, 1, 'mod'),
+    k(0x00e30000, 'MetaLeft', 'Win', 1.25, y, 1.25, 1, 'mod'),
+    k(0x00e20000, 'AltLeft', 'LAlt', 2.5, y, 1.25, 1, 'mod'),
+    k(0x002c0000, 'Space', 'Space', 3.75, y, 6.25, 1, 'mod'),
+  ];
+  if (twoKeyRight) {
+    base.push(
+      k(0x00e60000, 'AltRight', 'RAlt', 10.0, y, 2.5, 1, 'mod'),
+      k(FN_CODE, undefined, 'Fn', 12.5, y, 2.5, 1, 'mod')
+    );
+    return base;
+  }
+  base.push(
     k(0x00e60000, 'AltRight', 'RAlt', 10.0, y, 1.25, 1, 'mod'),
     k(FN_CODE, undefined, 'Fn', 11.25, y, 1.25, 1, 'mod'),
     k(0x00650000, 'ContextMenu', 'Menu', 12.5, y, 1.25, 1, 'mod', { altCodes: [0x00e70000] }),
-    k(0x00e40000, 'ControlRight', 'RCtrl', 13.75, y, 1.25, 1, 'mod'),
-  ];
+    k(0x00e40000, 'ControlRight', 'RCtrl', 13.75, y, 1.25, 1, 'mod')
+  );
+  return base;
 }
 
 function buildBottomRowJis(y: number, fullWidth: boolean): TemplateKey[] {
@@ -294,7 +320,7 @@ function make60Jis(): PhysicalTemplate {
       ...buildQwertyRow(1, 'jis'),
       ...buildHomeRow(2, 'jis'),
       ...buildShiftRow(3, 'jis', true),
-      ...buildBottomRowJis(4, false),
+      ...buildBottomRowJis(4, true),
     ],
   };
 }
@@ -305,7 +331,7 @@ function make65(std: 'ansi' | 'iso', doubleNav = false): PhysicalTemplate {
     ...buildQwertyRow(1, std),
     ...buildHomeRow(2, std),
     ...buildShiftRow(3, std, true),
-    ...buildBottomRowCompact(4, true),
+    ...(doubleNav ? buildBottomRowCompact4(4) : buildBottomRowCompact(4, true)),
     // Arrow cluster
     k(0x00520000, 'ArrowUp', '↑', 14.05, 3, 1, 1, 'nav'),
     k(0x00500000, 'ArrowLeft', '←', 13.05, 4, 1, 1, 'nav'),
@@ -322,8 +348,15 @@ function make65(std: 'ansi' | 'iso', doubleNav = false): PhysicalTemplate {
       k(0x00490000, 'Insert', 'Ins', 16.15, 0, 1, 1, 'nav'),
       k(0x004d0000, 'End', 'End', 16.15, 1, 1, 1, 'nav')
     );
+    return {
+      id: '65-double-nav',
+      physicalLayout: std,
+      keys,
+      screen: { x: 16.15, y: 2, w: 1, h: 1, label: 'TFT 240×240' },
+      knob: { x: 16.15, y: 3 },
+    };
   }
-  return { id: doubleNav ? '65-double-nav' : `65-${std}`, physicalLayout: std, keys };
+  return { id: `65-${std}`, physicalLayout: std, keys };
 }
 
 function make65Alice(): PhysicalTemplate {
@@ -421,7 +454,7 @@ function make75(std: 'ansi' | 'iso', hasKnob: boolean, doubleNav = false): Physi
     ...buildQwertyRow(2.2, std),
     ...buildHomeRow(3.2, std),
     ...buildShiftRow(4.2, std, true),
-    ...buildBottomRowCompact(5.2, true),
+    ...(doubleNav ? buildBottomRowCompact4(5.2) : buildBottomRowCompact(5.2, true)),
     // Arrow cluster
     k(0x00520000, 'ArrowUp', '↑', 14.05, 4.2, 1, 1, 'nav'),
     k(0x00500000, 'ArrowLeft', '←', 13.05, 5.2, 1, 1, 'nav'),
@@ -445,22 +478,121 @@ function make75(std: 'ansi' | 'iso', hasKnob: boolean, doubleNav = false): Physi
       k(0x004c0000, 'Delete', 'Del', 16.15, 1.2, 1, 1, 'nav'),
       k(0x00490000, 'Insert', 'Ins', 16.15, 2.2, 1, 1, 'nav')
     );
+    return {
+      id: `75-${std}-knob-2nav`,
+      physicalLayout: std,
+      keys,
+      screen: { x: 16.15, y: 3.2, w: 1, h: 1, label: 'TFT 240×240' },
+      knob: { x: 16.15, y: 4.2 },
+    };
   } else {
     // Standard 75% with knob: Del at top-right next to F12
     keys.push(k(0x004c0000, 'Delete', 'Del', 13.85, 0, 1, 1, 'nav', { altCodes: [0x00490000, 0x00460000] }));
   }
 
   return {
-    id: `75-${std}${hasKnob ? '-knob' : ''}${doubleNav ? '-2nav' : ''}`,
+    id: `75-${std}${hasKnob ? '-knob' : ''}`,
     physicalLayout: std,
     keys,
-    knob: hasKnob && !doubleNav ? { x: 15.1, y: 0 } : undefined,
+    knob: hasKnob ? { x: 15.1, y: 0 } : undefined,
+    knobFallbackKey: hasKnob ? k(0x00490000, 'Insert', 'Ins', 15.1, 0, 1, 1, 'nav') : undefined,
+  };
+}
+
+function make75ScreenKnob(
+  std: 'ansi' | 'iso',
+  navVariant: 'del-pgup-pgdn-end' | 'del-home-pgup-pgdn'
+): PhysicalTemplate {
+  const navKeys: TemplateKey[] =
+    navVariant === 'del-pgup-pgdn-end'
+      ? [
+          k(0x004c0000, 'Delete', 'Del', 15.1, 1.2, 1, 1, 'nav'),
+          k(0x004b0000, 'PageUp', 'PgUp', 15.1, 2.2, 1, 1, 'nav'),
+          k(0x004e0000, 'PageDown', 'PgDn', 15.1, 3.2, 1, 1, 'nav'),
+          k(0x004d0000, 'End', 'End', 15.1, 4.2, 1, 1, 'nav'),
+        ]
+      : [
+          k(0x004c0000, 'Delete', 'Del', 15.1, 1.2, 1, 1, 'nav'),
+          k(0x004a0000, 'Home', 'Home', 15.1, 2.2, 1, 1, 'nav'),
+          k(0x004b0000, 'PageUp', 'PgUp', 15.1, 3.2, 1, 1, 'nav'),
+          k(0x004e0000, 'PageDown', 'PgDn', 15.1, 4.2, 1, 1, 'nav'),
+        ];
+
+  return {
+    id: `75-${std}-screen-knob`,
+    physicalLayout: std,
+    keys: [
+      ...buildFRow(0, 'compact75'),
+      ...buildNumberRow(1.2),
+      ...buildQwertyRow(2.2, std),
+      ...buildHomeRow(3.2, std),
+      ...buildShiftRow(4.2, std, true),
+      ...buildBottomRowCompact(5.2, false),
+      k(0x00520000, 'ArrowUp', '↑', 14.05, 4.2, 1, 1, 'nav'),
+      k(0x00500000, 'ArrowLeft', '←', 13.05, 5.2, 1, 1, 'nav'),
+      k(0x00510000, 'ArrowDown', '↓', 14.05, 5.2, 1, 1, 'nav'),
+      k(0x004f0000, 'ArrowRight', '→', 15.1, 5.2, 1, 1, 'nav'),
+      ...navKeys,
+    ],
+    screen: { x: 13.85, y: 0, w: 1.15, h: 1, label: 'TFT 128×128' },
+    knob: { x: 15.1, y: 0 },
+  };
+}
+
+function make75Lux(std: 'ansi' | 'iso'): PhysicalTemplate {
+  return {
+    id: `75-${std}-screen`,
+    physicalLayout: std,
+    keys: [
+      ...buildFRow(0, 'compact75'),
+      k(0x004c0000, 'Delete', 'Del', 13.85, 0, 1, 1, 'nav'),
+      k(0x00490000, 'Insert', 'Ins', 15.1, 0, 1, 1, 'nav'),
+      ...buildNumberRow(1.2),
+      ...buildQwertyRow(2.2, std),
+      ...buildHomeRow(3.2, std),
+      ...buildShiftRow(4.2, std, true),
+      ...buildBottomRowCompact(5.2, false),
+      k(0x00520000, 'ArrowUp', '↑', 14.05, 4.2, 1, 1, 'nav'),
+      k(0x00500000, 'ArrowLeft', '←', 13.05, 5.2, 1, 1, 'nav'),
+      k(0x00510000, 'ArrowDown', '↓', 14.05, 5.2, 1, 1, 'nav'),
+      k(0x004f0000, 'ArrowRight', '→', 15.1, 5.2, 1, 1, 'nav'),
+      k(0x004a0000, 'Home', 'Home', 15.1, 1.2, 1, 1, 'nav'),
+      k(0x004b0000, 'PageUp', 'PgUp', 15.1, 2.2, 1, 1, 'nav'),
+      k(0x004e0000, 'PageDown', 'PgDn', 15.1, 3.2, 1, 1, 'nav'),
+    ],
+    screen: { x: 15.1, y: 4.2, w: 1, h: 1, label: 'TFT 128×128' },
+  };
+}
+
+function make75Mineral(std: 'ansi' | 'iso'): PhysicalTemplate {
+  return {
+    id: `75-${std}-mineral`,
+    physicalLayout: std,
+    keys: [
+      ...buildFRow(0, 'compact75'),
+      k(0x004c0000, 'Delete', 'Del', 13.85, 0, 1, 1, 'nav'),
+      ...buildNumberRow(1.2),
+      ...buildQwertyRow(2.2, std),
+      ...buildHomeRow(3.2, std),
+      ...buildShiftRow(4.2, std, true),
+      ...buildBottomRowCompact(5.2, false),
+      k(0x00520000, 'ArrowUp', '↑', 14.05, 4.2, 1, 1, 'nav'),
+      k(0x00500000, 'ArrowLeft', '←', 13.05, 5.2, 1, 1, 'nav'),
+      k(0x00510000, 'ArrowDown', '↓', 14.05, 5.2, 1, 1, 'nav'),
+      k(0x004f0000, 'ArrowRight', '→', 15.1, 5.2, 1, 1, 'nav'),
+      k(0x004a0000, 'Home', 'Home', 15.1, 1.2, 1, 1, 'nav'),
+      k(0x004b0000, 'PageUp', 'PgUp', 15.1, 2.2, 1, 1, 'nav'),
+      k(0x004e0000, 'PageDown', 'PgDn', 15.1, 3.2, 1, 1, 'nav'),
+      k(0x004d0000, 'End', 'End', 15.1, 4.2, 1, 1, 'nav'),
+    ],
   };
 }
 
 function makeTkl(std: 'ansi' | 'iso' | 'jis'): PhysicalTemplate {
   const keys: TemplateKey[] = [
     ...buildFRow(0, 'spaced'),
+    // Optional 88th Calc key (0x01920003) on Akko 5087 / FUN87 boards — sits cleanly in the 1u gap between Esc and F1; skipped on 87-key TKLs
+    k(0x01920003, undefined, 'Calc', 1.0, 0, 1, 1, 'fn'),
     ...(std === 'jis' ? buildNumberRowJis(1.2) : buildNumberRow(1.2)),
     ...buildQwertyRow(2.2, std),
     ...buildHomeRow(3.2, std),
@@ -487,7 +619,7 @@ function makeTkl(std: 'ansi' | 'iso' | 'jis'): PhysicalTemplate {
 }
 
 function make98(std: 'ansi' | 'iso', withScreenAndKnob: boolean): PhysicalTemplate {
-  const numX = 15.25;
+  const numX = 16.25;
   const keys: TemplateKey[] = [
     ...buildFRow(0, 'compact75'),
     ...buildNumberRow(1.2),
@@ -495,12 +627,12 @@ function make98(std: 'ansi' | 'iso', withScreenAndKnob: boolean): PhysicalTempla
     ...buildHomeRow(3.2, std),
     ...buildShiftRow(4.2, std, true),
     ...buildBottomRowCompact(5.2, false),
-    // Arrows (tucked in at x = 13.05..15.05)
-    k(0x00520000, 'ArrowUp', '↑', 13.75, 4.2, 1, 1, 'nav'),
-    k(0x00500000, 'ArrowLeft', '←', 12.75, 5.2, 1, 1, 'nav'),
-    k(0x00510000, 'ArrowDown', '↓', 13.75, 5.2, 1, 1, 'nav'),
-    k(0x004f0000, 'ArrowRight', '→', 14.75, 5.2, 1, 1, 'nav'),
-    // Top-right nav keys above numpad
+    // Arrows cleanly tucked after RShift (ends 14.0) and Fn (ends 13.0) with zero overlap
+    k(0x00520000, 'ArrowUp', '↑', 14.05, 4.2, 1, 1, 'nav'),
+    k(0x00500000, 'ArrowLeft', '←', 13.05, 5.2, 1, 1, 'nav'),
+    k(0x00510000, 'ArrowDown', '↓', 14.05, 5.2, 1, 1, 'nav'),
+    k(0x004f0000, 'ArrowRight', '→', 15.05, 5.2, 1, 1, 'nav'),
+    // Top-right nav key next to F12
     k(0x004c0000, 'Delete', 'Del', 14.0, 0, 1, 1, 'nav'),
     // Numpad
     k(0x00530000, 'NumLock', 'Num', numX, 1.2, 1, 1, 'nav'),
@@ -518,22 +650,22 @@ function make98(std: 'ansi' | 'iso', withScreenAndKnob: boolean): PhysicalTempla
     k(0x005a0000, 'Numpad2', '2', numX + 1, 4.2, 1, 1, 'number'),
     k(0x005b0000, 'Numpad3', '3', numX + 2, 4.2, 1, 1, 'number'),
     k(0x00580000, 'NumpadEnter', 'Enter', numX + 3, 4.2, 1, 2, 'mod'),
-    k(0x00620000, 'Numpad0', '0', numX + 1, 5.2, 1, 1, 'number'),
+    k(0x00620000, 'Numpad0', '0', numX, 5.2, 2, 1, 'number'),
     k(0x00630000, 'NumpadDecimal', '.', numX + 2, 5.2, 1, 1, 'punct'),
   ];
 
   if (withScreenAndKnob) {
     keys.push(
-      k(0x00490000, 'Insert', 'Ins', numX, 0, 1, 1, 'nav'),
-      k(0x004b0000, 'PageUp', 'PgUp', numX + 1, 0, 1, 1, 'nav'),
-      k(0x004e0000, 'PageDown', 'PgDn', numX + 2, 0, 1, 1, 'nav')
+      k(0x00490000, 'Insert', 'Ins', 15.05, 0, 1, 1, 'nav'),
+      k(0x004b0000, 'PageUp', 'PgUp', numX, 0, 1, 1, 'nav'),
+      k(0x004e0000, 'PageDown', 'PgDn', numX + 1, 0, 1, 1, 'nav')
     );
     return {
       id: '98-5098',
       physicalLayout: std,
       keys,
-      knob: { x: numX + 3.05, y: 0 },
-      screen: { x: numX + 3.05, y: 0, w: 1, h: 1, label: 'TFT' },
+      screen: { x: numX + 2, y: 0, w: 1, h: 1, label: 'TFT 420×116' },
+      knob: { x: numX + 3, y: 0 },
     };
   }
 
@@ -547,16 +679,20 @@ function make98(std: 'ansi' | 'iso', withScreenAndKnob: boolean): PhysicalTempla
   return { id: `98-${std}`, physicalLayout: std, keys };
 }
 
-function make100FullSize(hasMediaRow: boolean): PhysicalTemplate {
+function make100FullSize(
+  std: 'ansi' | 'iso',
+  hasMediaRow: boolean,
+  twoKeyBottomRight = false
+): PhysicalTemplate {
   const navX = 15.35;
   const numX = 18.7;
   const keys: TemplateKey[] = [
     ...buildFRow(0, 'spaced'),
     ...buildNumberRow(1.2),
-    ...buildQwertyRow(2.2, 'ansi'),
-    ...buildHomeRow(3.2, 'ansi'),
-    ...buildShiftRow(4.2, 'ansi', false),
-    ...buildBottomRowFull(5.2),
+    ...buildQwertyRow(2.2, std),
+    ...buildHomeRow(3.2, std),
+    ...buildShiftRow(4.2, std, false),
+    ...buildBottomRowFull(5.2, twoKeyBottomRight),
     // Nav block
     k(0x00460000, 'PrintScreen', 'PrtSc', navX, 0, 1, 1, 'nav'),
     k(0x00470000, 'ScrollLock', 'ScrLk', navX + 1, 0, 1, 1, 'nav'),
@@ -600,7 +736,7 @@ function make100FullSize(hasMediaRow: boolean): PhysicalTemplate {
     );
   }
 
-  return { id: hasMediaRow ? '100-108' : '100-102', physicalLayout: 'ansi', keys };
+  return { id: hasMediaRow ? '100-108' : '100-102', physicalLayout: std, keys };
 }
 
 // ---------------------------------------------------------------------------
@@ -637,18 +773,22 @@ function selectTemplate(keyLayout: string, slots: readonly RongyuanMatrixSlot[])
     case 'Common82_SG9000':
     case 'Common82_SG9000_v2':
     case 'Common82_5075_v5':
-    case 'Common81_beat75':
-    case 'Common82_MOD007V5HE':
-    case 'Common83_MOD007V5HE_TMR':
     case 'Common82_PC75S':
     case 'Common82_M1_V5_TMR':
     case 'Common82_M1_V5_UK':
     case 'Common82_M1_V5_ISO':
       return make75(std, true, false);
+    case 'Common82_MOD007V5HE':
+      return make75ScreenKnob(std, 'del-pgup-pgdn-end');
+    case 'Common81_beat75':
+    case 'Common83_MOD007V5HE_TMR':
+      return make75ScreenKnob(std, 'del-home-pgup-pgdn');
     case 'Common67_KF106_tmr':
       return make75(std, true, true);
     case 'Common82_lux75':
+      return make75Lux(std);
     case 'Common83_mineral01':
+      return make75Mineral(std);
     case 'Common83_SG9015':
     case 'Common83_MG75S':
       return make75(std, false, false);
@@ -667,10 +807,10 @@ function selectTemplate(keyLayout: string, slots: readonly RongyuanMatrixSlot[])
     case 'Common98_MonsGeek_M2V5':
       return make98(std, false);
     case 'Common102':
-      return make100FullSize(false);
+      return make100FullSize(std, false, true);
     case 'Common108_5108V5':
     case 'Common108_5108V5HE':
-      return make100FullSize(true);
+      return make100FullSize(std, true, false);
     default:
       return null;
   }
@@ -679,8 +819,15 @@ function selectTemplate(keyLayout: string, slots: readonly RongyuanMatrixSlot[])
 function bindKnobActions(slots: readonly RongyuanMatrixSlot[]): KnobActionDef[] {
   const ccw = slots.find((s) => s.defaultCode === 0x00ea0003);
   const cw = slots.find((s) => s.defaultCode === 0x00e90003);
-  // Most Akko boards bind Mute (0x00e20003); MonsGeek M1 V5 TMR/HE/ISO binds VolumeBrightnessToggle3 (0x00000e0a)
-  const press = slots.find((s) => s.defaultCode === 0x00e20003 || s.defaultCode === 0x00000e0a);
+  // Most Akko boards bind Mute (0x00e20003); MonsGeek M1 V5 binds VolumeBrightnessToggle3 (0x00000e0a);
+  // Beat75 & KF105/106 TMR bind Play/Pause (0x00cd0003); MOD007 V5 HE/TMR binds Screen Press (0x00040313).
+  const press = slots.find(
+    (s) =>
+      s.defaultCode === 0x00e20003 ||
+      s.defaultCode === 0x00000e0a ||
+      s.defaultCode === 0x00cd0003 ||
+      s.defaultCode === 0x00040313
+  );
   const actions: KnobActionDef[] = [];
   if (ccw) actions.push({ keyIdx: ccw.keyIdx, id: 'ccw', label: 'Knob Turn Left (CCW)', shortLabel: '↺ Left', defaultCode: ccw.defaultCode });
   if (press) actions.push({ keyIdx: press.keyIdx, id: 'press', label: 'Knob Press (Click)', shortLabel: '⏺ Press', defaultCode: press.defaultCode });
@@ -709,18 +856,22 @@ export function resolveRongyuanBoardLayout(
 
   // Reserve media knob slots first if this template has a rotary knob
   let knobDef: KnobDef | undefined;
+  const templateKeys: TemplateKey[] = [...tpl.keys];
   if (tpl.knob) {
     const knobActions = bindKnobActions(slots);
     if (knobActions.length > 0) {
       for (const a of knobActions) usedIdx.add(a.keyIdx);
       knobDef = { x: tpl.knob.x, y: tpl.knob.y, actions: knobActions };
+    } else if (tpl.knobFallbackKey) {
+      // Board uses a knob-family keyLayout without encoder slots (e.g. MOD007S V3-HE US/UK Insert key)
+      templateKeys.push(tpl.knobFallbackKey);
     }
   }
 
   const boundKeys: PhysicalKeyDef[] = [];
   let ledCounter = 0;
 
-  for (const tk of tpl.keys) {
+  for (const tk of templateKeys) {
     let slot = takeByCode(tk.matchCode);
     if (!slot && tk.altCodes) {
       for (const alt of tk.altCodes) {
@@ -736,7 +887,7 @@ export function resolveRongyuanBoardLayout(
       row: slot.row,
       ledIdx: ledCounter++,
       defaultCode: slot.defaultCode,
-      domCode: isAltMatched ? undefined : tk.domCode,
+      domCode: isAltMatched ? AKKO_CODE_TO_DOM.get(slot.defaultCode) : tk.domCode,
       label: isAltMatched ? formatAkkoKeycode(slot.defaultCode) : tk.label,
       subLabel: isAltMatched ? undefined : tk.subLabel,
       x: tk.x,
@@ -785,6 +936,14 @@ export function normalizeCanonicalLayoutId(rawId: string | undefined): string {
   return id;
 }
 
+const EXPLICIT_ANSI_LAYOUT_IDS = new Set([
+  '98-5098',
+  '100-102',
+  '100-108',
+  '65-double-nav',
+  '65-alice',
+]);
+
 export function describeBoardLayout(
   rawId: string | undefined,
   fallbackPhysical: PhysicalLayout = 'iso'
@@ -794,7 +953,7 @@ export function describeBoardLayout(
     ? 'jis'
     : layoutId.includes('-iso')
       ? 'iso'
-      : layoutId.includes('-ansi')
+      : layoutId.includes('-ansi') || EXPLICIT_ANSI_LAYOUT_IDS.has(layoutId)
         ? 'ansi'
         : fallbackPhysical;
 
@@ -842,6 +1001,18 @@ function templateByCanonicalId(layoutId: string): PhysicalTemplate | null {
       return make75('ansi', true, true);
     case '75-iso-knob-2nav':
       return make75('iso', true, true);
+    case '75-ansi-screen-knob':
+      return make75ScreenKnob('ansi', 'del-pgup-pgdn-end');
+    case '75-iso-screen-knob':
+      return make75ScreenKnob('iso', 'del-pgup-pgdn-end');
+    case '75-ansi-screen':
+      return make75Lux('ansi');
+    case '75-iso-screen':
+      return make75Lux('iso');
+    case '75-ansi-mineral':
+      return make75Mineral('ansi');
+    case '75-iso-mineral':
+      return make75Mineral('iso');
     case 'tkl-ansi':
       return makeTkl('ansi');
     case 'tkl-iso':
@@ -855,9 +1026,9 @@ function templateByCanonicalId(layoutId: string): PhysicalTemplate | null {
     case '98-5098':
       return make98('ansi', true);
     case '100-102':
-      return make100FullSize(false);
+      return make100FullSize('ansi', false, true);
     case '100-108':
-      return make100FullSize(true);
+      return make100FullSize('ansi', true, false);
     default:
       return null;
   }

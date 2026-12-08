@@ -65,7 +65,7 @@ export function BatteryBadge({ status, onRefresh, compact = false }: BatteryBadg
 
   const tooltipText = isAsleep
     ? `${connLabel} · Keyboard is asleep (last known: ${level !== null ? `${level}%` : 'unknown'}) — press any key to wake`
-    : `${connLabel} · Battery ${level !== null ? `${level}%` : 'reading…'}${isEco ? ' · Power-Save Mode active' : ''} · Updated ${updatedText}${onRefresh ? ' (click to refresh)' : ''}`;
+    : `${connLabel} · Battery ${level !== null ? `${level}%` : 'reading…'}${isEco ? ' · Power-Save Mode active' : ''} · Updated ${updatedText}${!compact && onRefresh ? ' (click to refresh)' : ''}`;
 
   const handleClick = async () => {
     if (!onRefresh || refreshing) return;

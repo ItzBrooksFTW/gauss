@@ -478,7 +478,10 @@ function evalTriangle01(pos: number, maxVal: number): number {
   return (p <= maxVal ? p : period - p) / maxVal;
 }
 
-function resolveBaseColor(rgb: RgbSettings): [number, number, number] {
+function resolveBaseColor(
+  rgb: RgbSettings,
+  palette: readonly [number, number, number][] = V509_PALETTE
+): [number, number, number] {
   if (rgb.colorPreset === 8) {
     return [
       Math.max(0, Math.min(255, rgb.r)),
@@ -486,7 +489,7 @@ function resolveBaseColor(rgb: RgbSettings): [number, number, number] {
       Math.max(0, Math.min(255, rgb.b)),
     ];
   }
-  return V509_PALETTE[rgb.colorPreset] ?? [245, 158, 11];
+  return palette[rgb.colorPreset] ?? [245, 158, 11];
 }
 
 interface RippleSlot {
@@ -501,6 +504,8 @@ interface RippleSlot {
  */
 export class V509RgbEngine {
   private topology: RgbBoardTopology = DEFAULT_V509_TOPOLOGY;
+  private palette: readonly [number, number, number][] = V509_PALETTE;
+  private paletteSource: Record<number, number> | undefined = undefined;
 
   /** Raw unscaled RGB per LED index (0..ledCount-1), 3 bytes each */
   private ledRgb = new Uint8Array(V509_LED_COUNT * 3);
@@ -579,6 +584,26 @@ export class V509RgbEngine {
     this.mode = -1;
   }
 
+  /** Override the 7 preset palette slots (0..6) from a Rongyuan board's `rgbConstants.commonColor` map. */
+  public setPalette(commonColor?: Record<number, number>): void {
+    if (this.paletteSource === commonColor) return;
+    this.paletteSource = commonColor;
+    if (!commonColor) {
+      this.palette = V509_PALETTE;
+      return;
+    }
+    const next: [number, number, number][] = [];
+    for (let i = 0; i < 7; i++) {
+      const hex = commonColor[i];
+      if (typeof hex === 'number' && Number.isFinite(hex)) {
+        next.push([(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff]);
+      } else {
+        next.push(V509_PALETTE[i]);
+      }
+    }
+    this.palette = next;
+  }
+
   private nextRand(): number {
     let x = this.rngState | 0;
     x ^= x << 13;
@@ -590,10 +615,10 @@ export class V509RgbEngine {
 
   private pickColor(rgb: RgbSettings, rand6: number): [number, number, number] {
     if (rgb.colorPreset < 7) {
-      return V509_PALETTE[rgb.colorPreset] ?? [255, 0, 0];
+      return this.palette[rgb.colorPreset] ?? [255, 0, 0];
     }
     if (rgb.colorPreset === 7) {
-      return V509_PALETTE[rand6 % 6];
+      return this.palette[rand6 % 6];
     }
     return [
       Math.max(0, Math.min(255, rgb.r)),
@@ -835,7 +860,7 @@ export class V509RgbEngine {
             }
           }
         } else {
-          const [br, bg, bb] = resolveBaseColor(rgb);
+          const [br, bg, bb] = resolveBaseColor(rgb, this.palette);
           for (let led = 0; led < ledCount; led++) {
             const o = led * 3;
             this.fadeColor[o] = br;
@@ -859,7 +884,7 @@ export class V509RgbEngine {
     const mode = rgb.mode;
     const dir = rgb.direction ?? 0;
     const isRainbow = rgb.colorPreset === 7;
-    const [br, bg, bb] = resolveBaseColor(rgb);
+    const [br, bg, bb] = resolveBaseColor(rgb, this.palette);
     const { ledCount, rows, cols, grid, radiantRings } = this.topology;
 
     switch (mode) {
@@ -886,7 +911,7 @@ export class V509RgbEngine {
         let cr = br, cg = bg, cb = bb;
         if (isRainbow) {
           const cycleIdx = Math.floor(this.wavePhase / 510) % 7;
-          [cr, cg, cb] = V509_PALETTE[cycleIdx];
+          [cr, cg, cb] = this.palette[cycleIdx];
         }
         for (let led = 0; led < ledCount; led++) {
           this.setLedRaw(led, v, cr, cg, cb);
@@ -917,7 +942,7 @@ export class V509RgbEngine {
             if (dir === 0) spatial = (cols - 1) - c;
             else if (dir === 1) spatial = c;
             else if (dir === 2) spatial = (rows - 1) - r;
-            else spatial = r * 2.5;
+            else spatial = r;
 
             if (isRainbow) {
               evalRainbowWheel(this.wavePhase + spatial * 24, this.ledRgb, led * 3);
@@ -1020,7 +1045,7 @@ export class V509RgbEngine {
     } else if (rgb.mode === 1) {
       this.renderContinuousMode(rgb);
     } else if (rgb.mode === 19 && rgb.colorPreset === 8) {
-      const [br, bg, bb] = resolveBaseColor(rgb);
+      const [br, bg, bb] = resolveBaseColor(rgb, this.palette);
       const ledCount = this.topology.ledCount;
       for (let led = 0; led < ledCount; led++) {
         const o = led * 3;

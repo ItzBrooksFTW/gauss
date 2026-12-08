@@ -19,7 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import { describeBoardLayout } from '../data/keyboardLayouts';
-import { getMod007V509Layout, type BoardLayoutDef } from '../data/ukIsoLayout';
+import { getMod007V509Layout, type BoardLayoutDef, type PhysicalKeyDef } from '../data/ukIsoLayout';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import {
@@ -56,6 +57,7 @@ interface LightingGalleryPanelProps {
   /** Current base per-key RGB map (without Profile Indicator LED overlay) */
   currentPerKeyRgb: Record<number, RgbColor>;
   boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
   busy: boolean;
   /** Set true to open the Save Current Layout modal immediately upon mount/update */
   autoOpenSaveModal?: boolean;
@@ -71,10 +73,38 @@ interface LightingGalleryPanelProps {
   onNotify: (msg: string) => void;
 }
 
+function synthesizeGridBoardLayout(slots: RongyuanMatrixSlot[]): BoardLayoutDef {
+  const cols = 15;
+  const keys: PhysicalKeyDef[] = slots.map((s, idx) => ({
+    keyIdx: s.keyIdx,
+    col: idx % cols,
+    row: Math.floor(idx / cols),
+    ledIdx: s.keyIdx,
+    label: s.label,
+    x: idx % cols,
+    y: Math.floor(idx / cols),
+    w: 1,
+    h: 1,
+    defaultCode: s.defaultCode,
+    category: 'alpha',
+  }));
+  return {
+    id: 'matrix-grid',
+    physicalLayout: 'ansi',
+    keys,
+    keyByIdx: new Map(keys.map((k) => [k.keyIdx, k])),
+    wasdIndices: [],
+    fpsIndices: [],
+    alphaIndices: keys.map((k) => k.keyIdx),
+    modifierIndices: [],
+  };
+}
+
 export const LightingGalleryPanel: React.FC<LightingGalleryPanelProps> = ({
   gallery,
   currentPerKeyRgb,
   boardLayout,
+  slots,
   busy,
   autoOpenSaveModal = false,
   onConsumeAutoOpenSaveModal,
@@ -88,7 +118,12 @@ export const LightingGalleryPanel: React.FC<LightingGalleryPanelProps> = ({
   onApplyLayout,
   onNotify,
 }) => {
-  const activeBoard = boardLayout ?? getMod007V509Layout();
+  const activeBoard = useMemo(
+    () =>
+      boardLayout ??
+      (slots && slots.length > 0 ? synthesizeGridBoardLayout(slots) : getMod007V509Layout()),
+    [boardLayout, slots]
+  );
   const activeBoardInfo = useMemo(
     () => describeBoardLayout(activeBoard.id, activeBoard.physicalLayout),
     [activeBoard.id, activeBoard.physicalLayout]

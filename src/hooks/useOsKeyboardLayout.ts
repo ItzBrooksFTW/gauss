@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 
-export type LayoutOverride = 'auto' | 'uk' | 'us' | 'de' | 'fr' | 'nordic';
+export type LayoutOverride = 'auto' | 'uk' | 'us' | 'de' | 'fr' | 'nordic' | 'jp';
 
 type DetectedLayoutId =
   | 'uk'
   | 'us'
+  | 'jp'
   | 'de'
   | 'ch'
   | 'hu'
@@ -57,6 +58,11 @@ const PRESET_MAPS: Record<Exclude<LayoutOverride, 'auto'>, Record<string, string
     Semicolon: 'Ö', Quote: 'Ä', Backslash: "'", IntlBackslash: '<',
     Comma: ',', Period: '.', Slash: '-',
   },
+  jp: {
+    Backquote: '半/全', Minus: '-', Equal: '^', IntlYen: '¥',
+    BracketLeft: '@', BracketRight: '[', Semicolon: ';', Quote: ':',
+    Backslash: ']', Comma: ',', Period: '.', Slash: '/', IntlRo: '\\',
+  },
 };
 
 const SHIFTED_TABLES: Record<DetectedLayoutId, Record<string, string>> = {
@@ -73,6 +79,13 @@ const SHIFTED_TABLES: Record<DetectedLayoutId, Record<string, string>> = {
     Minus: '_', Equal: '+', BracketLeft: '{', BracketRight: '}',
     Semicolon: ':', Quote: '"', Backslash: '|', IntlBackslash: '|',
     Comma: '<', Period: '>', Slash: '?',
+  },
+  jp: {
+    Digit1: '!', Digit2: '"', Digit3: '#', Digit4: '$', Digit5: '%',
+    Digit6: '&', Digit7: "'", Digit8: '(', Digit9: ')',
+    Minus: '=', Equal: '~', IntlYen: '|', BracketLeft: '`', BracketRight: '{',
+    Semicolon: '+', Quote: '*', Backslash: '}', Comma: '<', Period: '>',
+    Slash: '?', IntlRo: '_',
   },
   de: {
     Backquote: '°', Digit1: '!', Digit2: '"', Digit3: '§', Digit4: '$', Digit5: '%',
@@ -171,6 +184,7 @@ const SHIFTED_TABLES: Record<DetectedLayoutId, Record<string, string>> = {
 const DETECTED_LABELS: Record<DetectedLayoutId, string> = {
   uk: 'OS: UK (QWERTY)',
   us: 'OS: US (QWERTY)',
+  jp: 'OS: Japanese (JIS)',
   de: 'OS: German (QWERTZ)',
   ch: 'OS: Swiss',
   hu: 'OS: Hungarian',
@@ -198,22 +212,34 @@ export interface OsLayoutState {
   setOverride: (o: LayoutOverride) => void;
 }
 
-function detectLayoutId(map: Map<string, string>): DetectedLayoutId {
+function physicalFallbackId(physicalLayout: 'iso' | 'ansi' | 'jis'): 'uk' | 'us' | 'jp' {
+  if (physicalLayout === 'jis') return 'jp';
+  if (physicalLayout === 'ansi') return 'us';
+  return 'uk';
+}
+
+function detectLayoutId(
+  map: Map<string, string>,
+  fallbackPhysical: 'iso' | 'ansi' | 'jis'
+): DetectedLayoutId {
   const q = map.get('KeyQ')?.toLowerCase();
   const y = map.get('KeyY')?.toLowerCase();
   const bq = map.get('Backquote');
   const d2 = map.get('Digit2');
+  const eq = map.get('Equal');
   const bl = map.get('BracketLeft')?.toLowerCase();
   const semi = map.get('Semicolon')?.toLowerCase();
   const quote = map.get('Quote')?.toLowerCase();
   const bs = map.get('Backslash')?.toLowerCase();
   const minus = map.get('Minus')?.toLowerCase();
+  const yen = map.get('IntlYen');
 
   if (q === 'й') return 'ru';
   if (q === 'a') return bs === 'µ' ? 'be' : 'fr';
   if (d2 === 'ě') return 'cs';
   if (d2 === 'ľ') return 'sk';
   if (bq === '0' && bs === 'ű') return 'hu';
+  if ((eq === '^' && bl === '@') || yen === '¥') return 'jp';
   if (y === 'z') {
     if (bs === '$') return 'ch';
     if (semi === 'č' || bl === 'š') return 'hr';
@@ -230,7 +256,7 @@ function detectLayoutId(map: Map<string, string>): DetectedLayoutId {
   if (bl === 'ğ' && semi === 'ş') return 'tr';
   if (bs === '#' && quote === "'") return 'uk';
   if (bs === '\\') return 'us';
-  return 'uk';
+  return physicalFallbackId(fallbackPhysical);
 }
 
 function guessLayoutLabel(map: Map<string, string>, id: DetectedLayoutId): string {
@@ -248,7 +274,9 @@ function guessLayoutLabel(map: Map<string, string>, id: DetectedLayoutId): strin
  * automatically on `layoutchange`, with optional manual override and
  * live shifted-glyph detection.
  */
-export function useOsKeyboardLayout(): OsLayoutState {
+export function useOsKeyboardLayout(
+  fallbackPhysicalLayout: 'iso' | 'ansi' | 'jis' = 'iso'
+): OsLayoutState {
   const [override, setOverride] = useState<LayoutOverride>('auto');
   const [osMap, setOsMap] = useState<Map<string, string>>(new Map());
   const [learnedShifted, setLearnedShifted] = useState<Record<string, string>>({});
@@ -314,19 +342,26 @@ export function useOsKeyboardLayout(): OsLayoutState {
       };
     }
 
-    const detectedId: DetectedLayoutId = osMap.size > 0 ? detectLayoutId(osMap) : 'uk';
+    const fallbackId = physicalFallbackId(fallbackPhysicalLayout);
+    const detectedId: DetectedLayoutId =
+      osMap.size > 0 ? detectLayoutId(osMap, fallbackPhysicalLayout) : fallbackId;
     const mergedShifted = new Map<string, string>(Object.entries(SHIFTED_TABLES[detectedId]));
     for (const [code, ch] of Object.entries(learnedShifted)) {
       mergedShifted.set(code, ch);
     }
 
+    const effectiveMap =
+      osMap.size > 0 ? osMap : new Map<string, string>(Object.entries(PRESET_MAPS[fallbackId]));
+    const fallbackName =
+      fallbackId === 'jp' ? 'JIS (Default)' : fallbackId === 'us' ? 'US (Default)' : 'UK (Default)';
+
     return {
-      layoutMap: osMap,
+      layoutMap: effectiveMap,
       shiftedMap: mergedShifted,
-      detectedName: osMap.size > 0 ? guessLayoutLabel(osMap, detectedId) : 'UK (Default)',
+      detectedName: osMap.size > 0 ? guessLayoutLabel(osMap, detectedId) : fallbackName,
       apiSupported,
       override,
       setOverride,
     };
-  }, [override, osMap, learnedShifted, apiSupported]);
+  }, [override, osMap, learnedShifted, apiSupported, fallbackPhysicalLayout]);
 }

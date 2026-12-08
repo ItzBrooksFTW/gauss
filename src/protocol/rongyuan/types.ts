@@ -35,8 +35,8 @@ export interface RongyuanCapabilities {
   allowBootloader: false;
   /** Always true for RongyuanConfigTransport (explicit calibration gate) */
   requiresCalibrationWarning: true;
-  /** USB wired only (no BT or 2.4GHz dongle transport) */
-  usbWiredOnly: true;
+  /** USB wired only (false on tri-mode / wireless-capable boards) */
+  usbWiredOnly: boolean;
   /** Hybrid magnetic + mechanical switch socket support (switchTypeId 0x07 / "机械轴") */
   supportsMechanicalSwitch: boolean;
   /** Whether per-key switch profile / axis LUT (subOp 252) is supported (other.isSwitchReplaceable) */
@@ -111,4 +111,6 @@ export interface RongyuanCatalogSummary {
   variantTag?: string;
   supportsMechanicalSwitch?: boolean;
   supportsWireless?: boolean;
+  hasKnob?: boolean;
+  hasScreen?: boolean;
 }

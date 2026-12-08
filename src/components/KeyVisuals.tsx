@@ -159,7 +159,7 @@ export function getKeycodeCategory(code: number): KeycodeCategory {
   const u = code >>> 0;
   if (u === 0) return 'none';
   if (u === 0x00000c0a) return 'rgb'; // LED Power toggle
-  if (u === 0x52e00000 || u === 0x2ce30012) return 'os'; // macOS Mission Control / Spotlight
+  if (u === 0x52e00000 || u === 0x2ce30012 || u === 0x2ce30112) return 'os'; // macOS Mission Control / Spotlight
   const type = u & 0xff;
   if (type === 0x0d) return 'rgb';
   if (type === 0x09) return 'macro';
@@ -262,7 +262,9 @@ const KEYCODE_VISUAL_MAP: Record<number, KeycodeVisualMeta> = {
   0x00000d0a: { icon: Sliders, short: 'V/Br', fullName: 'Toggle Knob: Volume ↔ Brightness' },
   0x00000e0a: { icon: Sliders, short: 'V/Br', fullName: 'Toggle Knob: Volume ↔ Brightness' },
   0x00000f0a: { icon: Sliders, short: 'V/Br', fullName: 'Toggle Knob: Volume ↔ Brightness' },
+  0x0000050a: { icon: Keyboard, short: 'OS', fullName: 'Switch Win / Mac OS Mode' },
   0x0003050a: { icon: Keyboard, short: 'OS', fullName: 'Switch Win / Mac OS Mode (Hold)' },
+  0x0000160a: { icon: Sliders, short: 'Sw+', fullName: 'Cycle Switch / Actuation Profile' },
   0x0000170a: { icon: Keyboard, short: 'App', fullName: 'Fn Context / Secondary RCtrl' },
   0x0000180a: { icon: Timer, short: 'Tmr', fullName: 'Countdown Timer' },
   0x0001180a: { icon: Sparkles, short: 'AI1', fullName: 'AI Shortcut 1' },
@@ -306,12 +308,18 @@ const KEYCODE_VISUAL_MAP: Record<number, KeycodeVisualMeta> = {
   0x00000113: { icon: Sliders, short: 'Scr', fullName: 'Toggle Screen Mode' },
   0x00010113: { icon: Sliders, short: 'Scr+', fullName: 'Next Screen Page' },
   0x00030113: { icon: Sliders, short: 'Scr-', fullName: 'Previous Screen Page' },
+  0x00010313: { icon: Sliders, short: 'Scr↺', fullName: 'Screen Knob Turn Left (CCW)' },
+  0x00020313: { icon: Sliders, short: 'Scr↻', fullName: 'Screen Knob Turn Right (CW)' },
+  0x00030313: { icon: Sliders, short: 'Scr', fullName: 'Screen Knob Mode Toggle' },
+  0x00040313: { icon: Sliders, short: 'Scr⏺', fullName: 'Screen Knob Press / Confirm' },
 
   // macOS Combos
   0x52e00000: { icon: Layers, short: 'MC', fullName: 'Mission Control (Ctrl + ↑)' },
   0x0052e000: { icon: Layers, short: 'MC', fullName: 'Mission Control (Ctrl + ↑)' },
   0x2ce30012: { icon: Search, short: 'Spot', fullName: 'Spotlight Search (Cmd + Space)' },
+  0x2ce30112: { icon: Search, short: 'Spot', fullName: 'Spotlight Search (Cmd + Space)' },
   0x029f0003: { icon: Search, short: 'Mac', fullName: 'macOS Quick Action' },
+  0x02a00003: { icon: Search, short: 'Dict', fullName: 'macOS Dictation / Siri' },
 
   // Unshown Standard HID keys with cleaner short cap labels
   0x00490000: { short: 'Ins', fullName: 'Insert' },

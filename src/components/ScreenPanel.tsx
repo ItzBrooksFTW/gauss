@@ -16,6 +16,7 @@ interface ScreenPanelProps {
   busy: boolean;
   onSyncClock: () => Promise<void>;
   onSetLanguage: (isChinese: boolean) => Promise<void>;
+  onSetLanguageIndex?: (langIndex: number) => Promise<void>;
   onUploadImage: (
     width: number,
     height: number,
@@ -24,6 +25,14 @@ interface ScreenPanelProps {
     onProgress: (pct: number) => void
   ) => Promise<void>;
 }
+
+const MULTI_SCREEN_LANGUAGES: { index: number; label: string }[] = [
+  { index: 0, label: 'English' },
+  { index: 1, label: '中文 (简体)' },
+  { index: 2, label: '中文 (繁體)' },
+  { index: 3, label: '日本語' },
+  { index: 4, label: '한국어' },
+];
 
 /**
  * Encode an HTMLCanvasElement's exact pixel data into Rongyuan TFT RGB565 Big-Endian,
@@ -87,6 +96,7 @@ export const ScreenPanel: React.FC<ScreenPanelProps> = ({
   busy,
   onSyncClock,
   onSetLanguage,
+  onSetLanguageIndex,
   onUploadImage,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -97,6 +107,13 @@ export const ScreenPanel: React.FC<ScreenPanelProps> = ({
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const layerCount = Math.max(1, Math.min(5, screen.layers || 1));
+  const supportsRgb565Upload = !screen.mode || screen.mode === '16';
+
+  useEffect(() => {
+    setLayerIdx((prev) => (prev >= layerCount ? 0 : prev));
+  }, [layerCount, screen.width, screen.height]);
 
   useEffect(() => {
     if (canvasRef.current) {
@@ -189,12 +206,23 @@ export const ScreenPanel: React.FC<ScreenPanelProps> = ({
     }
   };
 
+  const handleLanguageIndex = async (langIndex: number, label: string) => {
+    if (!onSetLanguageIndex) return;
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      await onSetLanguageIndex(langIndex);
+      setStatusMsg(`Screen language set to ${label}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const disabled = busy || uploading;
   const maxPreviewW = screen.width > screen.height ? 340 : 210;
   const previewScale = Math.min(2, maxPreviewW / screen.width);
   const previewW = Math.round(screen.width * previewScale);
   const previewH = Math.round(screen.height * previewScale);
-  const layerCount = Math.max(1, Math.min(5, screen.layers || 1));
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1.1fr_1.4fr]">
@@ -211,55 +239,75 @@ export const ScreenPanel: React.FC<ScreenPanelProps> = ({
         </div>
 
         {/* Clock Sync */}
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
-          <div>
-            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
-              <Clock className="h-3.5 w-3.5 text-sky-400" />
-              Sync Keyboard Clock
+        {screen.hasDate !== false && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                <Clock className="h-3.5 w-3.5 text-sky-400" />
+                Sync Keyboard Clock
+              </div>
+              <div className="text-[11px] text-zinc-400">
+                Sends your PC&apos;s current date &amp; time in a single packet (CMD 0x28).
+              </div>
             </div>
-            <div className="text-[11px] text-zinc-400">
-              Sends your PC&apos;s current date &amp; time in a single packet (CMD 0x28).
-            </div>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void handleSyncClock()}
+              className="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
+            >
+              Sync Now
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => void handleSyncClock()}
-            className="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
-          >
-            Sync Now
-          </button>
-        </div>
+        )}
 
         {/* Language Switch */}
-        {screen.canSwitchLanguage && (
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+        {(screen.canSwitchLanguage || screen.canMultiLanguageSwitch) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
             <div>
               <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
                 <Globe className="h-3.5 w-3.5 text-emerald-400" />
                 Screen Language
               </div>
               <div className="text-[11px] text-zinc-400">
-                Switches onboard menu text between English and Chinese (CMD 0x27).
+                {screen.canMultiLanguageSwitch && onSetLanguageIndex
+                  ? 'Select the onboard screen menu language (CMD 0x27).'
+                  : 'Switches onboard menu text between English and Chinese (CMD 0x27).'}
               </div>
             </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => void handleLanguage(false)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-emerald-400/60 hover:text-emerald-200 active:scale-95 disabled:opacity-40"
-              >
-                English
-              </button>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => void handleLanguage(true)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-emerald-400/60 hover:text-emerald-200 active:scale-95 disabled:opacity-40"
-              >
-                中文
-              </button>
+            <div className="flex flex-wrap gap-1.5">
+              {screen.canMultiLanguageSwitch && onSetLanguageIndex ? (
+                MULTI_SCREEN_LANGUAGES.map((lang) => (
+                  <button
+                    key={lang.index}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void handleLanguageIndex(lang.index, lang.label)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-emerald-400/60 hover:text-emerald-200 active:scale-95 disabled:opacity-40"
+                  >
+                    {lang.label}
+                  </button>
+                ))
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void handleLanguage(false)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-emerald-400/60 hover:text-emerald-200 active:scale-95 disabled:opacity-40"
+                  >
+                    English
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void handleLanguage(true)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-emerald-400/60 hover:text-emerald-200 active:scale-95 disabled:opacity-40"
+                  >
+                    中文
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -321,6 +369,11 @@ export const ScreenPanel: React.FC<ScreenPanelProps> = ({
         </div>
 
         {/* Controls */}
+        {!supportsRgb565Upload && (
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            This display uses pixel format mode <span className="font-mono">{screen.mode}</span> (non-RGB565). Image upload is currently limited to 16-bit RGB565 screens.
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <input
             ref={fileInputRef}
@@ -347,7 +400,7 @@ export const ScreenPanel: React.FC<ScreenPanelProps> = ({
           </button>
           <button
             type="button"
-            disabled={disabled}
+            disabled={disabled || !supportsRgb565Upload}
             onClick={() => void handleUpload()}
             className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 shadow-sm shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
           >

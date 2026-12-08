@@ -282,7 +282,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
     setExperimentalBoards(next);
     onNotify(
       next
-        ? `Experimental Akko / MonsGeek HE boards enabled (${getExperimentalBoardCount()} models, USB wired)`
+        ? `Experimental Akko / MonsGeek HE boards enabled (${getExperimentalBoardCount()} models, ry5088 & yc3121, wired & wireless)`
         : 'Experimental Akko / MonsGeek HE boards disabled'
     );
   };
@@ -641,7 +641,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                 <>
                   Connected to <span className="font-mono text-teal-300">gauss-helper.exe</span> on{' '}
                   <span className="font-mono text-zinc-300">127.0.0.1:47629</span>. Fast batched
-                  native HID, Rotary Knob 2:1 Filter, Analog Gamepad Mode (with Snappy Joystick,
+                  native HID{hasKnob ? ', Rotary Knob 2:1 Filter' : ''}, Analog Gamepad Mode (with Snappy Joystick,
                   global hotkey &amp; OSD), and tray profile switching are active—and keep running in
                   the background even after you close this browser tab.
                 </>
@@ -665,7 +665,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                   Install the lightweight <span className="font-mono text-zinc-200">Gauss Helper</span>{' '}
                   tray companion (~670 KB, no WebView2) or the standalone{' '}
                   <span className="font-mono text-zinc-200">Gauss Desktop App</span> using the
-                  unified Windows installer to unlock Rotary Knob 2:1 Filter, Analog Gamepad Mode
+                  unified Windows installer to unlock{hasKnob ? ' Rotary Knob 2:1 Filter,' : ''} Analog Gamepad Mode
                   (ViGEmBus + Snappy Joystick), global hotkeys, and 5× faster batched native HID.
                 </>
               )}
@@ -1193,15 +1193,27 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
                     { value: 'de', label: 'German (QWERTZ)', hint: 'DE' },
                     { value: 'fr', label: 'French (AZERTY)', hint: 'FR' },
                     { value: 'nordic', label: 'Nordic', hint: 'SE/NO/DK' },
+                    { value: 'jp', label: 'Japanese (JIS)', hint: 'JP' },
                   ]
-                : [
-                    { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
-                    { value: 'us', label: 'US (QWERTY)', hint: 'US' },
-                    { value: 'uk', label: 'UK (QWERTY)', hint: 'UK' },
-                    { value: 'de', label: 'German (QWERTZ)', hint: 'DE' },
-                    { value: 'fr', label: 'French (AZERTY)', hint: 'FR' },
-                    { value: 'nordic', label: 'Nordic', hint: 'SE/NO/DK' },
-                  ]
+                : boardPhysicalLayout === 'jis'
+                  ? [
+                      { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
+                      { value: 'jp', label: 'Japanese (JIS)', hint: 'JP' },
+                      { value: 'us', label: 'US (QWERTY)', hint: 'US' },
+                      { value: 'uk', label: 'UK (QWERTY)', hint: 'UK' },
+                      { value: 'de', label: 'German (QWERTZ)', hint: 'DE' },
+                      { value: 'fr', label: 'French (AZERTY)', hint: 'FR' },
+                      { value: 'nordic', label: 'Nordic', hint: 'SE/NO/DK' },
+                    ]
+                  : [
+                      { value: 'auto', label: 'Auto — Follow Active OS Layout', hint: 'OS' },
+                      { value: 'us', label: 'US (QWERTY)', hint: 'US' },
+                      { value: 'uk', label: 'UK (QWERTY)', hint: 'UK' },
+                      { value: 'de', label: 'German (QWERTZ)', hint: 'DE' },
+                      { value: 'fr', label: 'French (AZERTY)', hint: 'FR' },
+                      { value: 'nordic', label: 'Nordic', hint: 'SE/NO/DK' },
+                      { value: 'jp', label: 'Japanese (JIS)', hint: 'JP' },
+                    ]
             }
             onChange={(val) => onSetOsLayoutOverride(val)}
           />
@@ -1230,11 +1242,11 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
             <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
               <span>Experimental HE Boards (Akko / MonsGeek)</span>
               <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
-                +{getExperimentalBoardCount()} USB Wired
+                +{getExperimentalBoardCount()} Models
               </span>
             </div>
             <div className="mt-0.5 text-[11px] text-zinc-400">
-              Unlock additional Akko &amp; MonsGeek <span className="font-mono text-zinc-300">ry5088</span> Hall-Effect boards beyond MOD007S V3 HE and 5087V5 HE. Strictly matched by firmware <span className="font-mono text-zinc-300">dev_id</span>, config-only (no flashing), USB wired only. Also available on the Connect screen.
+              Unlock additional Akko &amp; MonsGeek <span className="font-mono text-zinc-300">ry5088</span> &amp; <span className="font-mono text-zinc-300">yc3121</span> Hall-Effect boards (wired &amp; wireless) beyond MOD007S V3 HE and 5087V5 HE. Strictly matched by firmware <span className="font-mono text-zinc-300">dev_id</span>, config-only (no flashing). Also available on the Connect screen.
             </div>
           </div>
           <StudioSwitch

@@ -18,6 +18,7 @@ import {
   isMechanicalSwitch,
   mmToUnits,
   normalizeSwitchTypeId,
+  type BoardLayoutDef,
 } from '../data/ukIsoLayout';
 import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { DeviceSettings, KeyHallConfig } from '../protocol/types';
@@ -39,10 +40,14 @@ interface PerformancePanelProps {
   lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   osLayoutMap: Map<string, string>;
   unitsPerMm?: number;
+  boardLayout?: BoardLayoutDef;
   slots?: RongyuanMatrixSlot[];
   supportsMechanicalSwitch?: boolean;
   supportsTopDeadzone?: boolean;
   supportsSwitchTypes?: boolean;
+  supportsSnapKey?: boolean;
+  supportsRtStabilizer?: boolean;
+  supportsFalsetouchGuard?: boolean;
   profileMaxTravelMm?: number;
   busy: boolean;
   travelStepUnits: number;
@@ -66,10 +71,14 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   lastTravelEvent,
   osLayoutMap,
   unitsPerMm = 200,
+  boardLayout,
   slots,
   supportsMechanicalSwitch = false,
   supportsTopDeadzone = true,
   supportsSwitchTypes = true,
+  supportsSnapKey = true,
+  supportsRtStabilizer = true,
+  supportsFalsetouchGuard = true,
   profileMaxTravelMm,
   busy,
   travelStepUnits,
@@ -89,10 +98,6 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
       Math.abs(mm * unitsPerMm - Math.round(mm * unitsPerMm)) < 1e-4
   );
   const minActUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
-  const maxActUnits = mmToUnits(
-    profileMaxTravelMm && profileMaxTravelMm > 3.3 ? profileMaxTravelMm : 3.3,
-    unitsPerMm
-  );
   const maxRtUnits = mmToUnits(2.5, unitsPerMm);
   const maxDzUnits = mmToUnits(1.0, unitsPerMm);
   const dzStepUnits = Math.max(1, mmToUnits(0.05, unitsPerMm));
@@ -106,6 +111,16 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const selectedList = Array.from(selectedKeys);
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
+  const resolveSwitchMaxMm = (switchTypeId?: number): number => {
+    if (!supportsSwitchTypes) return profileMaxTravelMm ?? 3.4;
+    const sw = SWITCH_TYPES.find((s) => s.id === normalizeSwitchTypeId(switchTypeId ?? 0x18));
+    return sw?.maxTravelMm ?? profileMaxTravelMm ?? 3.4;
+  };
+  const primarySwitchMaxMm = resolveSwitchMaxMm(primaryCfg?.switchTypeId);
+  const maxActUnits = mmToUnits(
+    Math.max(0.2, Number((primarySwitchMaxMm - 0.1).toFixed(2))),
+    unitsPerMm
+  );
 
   const [liveKeyIdx, setLiveKeyIdx] = useState<number | null>(null);
   const lastSeenSeqRef = useRef<number>(lastTravelEvent?.seq ?? 0);
@@ -206,66 +221,81 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
 
   const getKeyLabel = (idx: number | undefined): string => {
     if (idx === undefined) return '—';
+    const def = boardLayout?.keyByIdx.get(idx) ?? (!slotByIdx ? KEY_BY_IDX.get(idx) : undefined);
+    if (def) {
+      if (def.domCode && osLayoutMap.has(def.domCode)) {
+        const ch = osLayoutMap.get(def.domCode);
+        if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
+      }
+      return def.label;
+    }
     if (slotByIdx) {
       const slot = slotByIdx.get(idx);
       if (slot) return slot.label;
-      return `k${idx}`;
     }
-    const def = KEY_BY_IDX.get(idx);
-    if (!def) return `k${idx}`;
-    if (def.domCode && osLayoutMap.has(def.domCode)) {
-      const ch = osLayoutMap.get(def.domCode);
-      if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
-    }
-    return def.label;
+    return `k${idx}`;
   };
 
   const primaryLabel = getKeyLabel(primaryIdx);
+
+  const fpsActUnits = Math.max(minActUnits, mmToUnits(0.3, unitsPerMm));
+  const fpsRtUnits = Math.max(1, mmToUnits(0.15, unitsPerMm));
+  const fpsBotDzUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+  const ultraActUnits = Math.max(minActUnits, mmToUnits(0.1, unitsPerMm));
+  const ultraRtUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+  const ultraBotDzUnits = Math.max(1, mmToUnits(0.05, unitsPerMm));
+  const typingActUnits = Math.min(maxActUnits, mmToUnits(1.8, unitsPerMm));
+  const typingRelUnits = Math.min(maxActUnits, mmToUnits(1.6, unitsPerMm));
+  const typingDzUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
 
   const applyPreset = async (preset: 'fps' | 'ultra' | 'typing' | 'reset') => {
     const targetList = preset === 'reset' ? selectedList : magneticSelectedList;
     if (targetList.length === 0) return;
     if (preset === 'fps') {
-      await onUpdateKeys(targetList, {
-        actuationUnits: mmToUnits(0.3, unitsPerMm),
-        releaseUnits: mmToUnits(0.3, unitsPerMm),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: fpsActUnits,
+        releaseUnits: fpsActUnits,
         rtEnabled: true,
-        rtPressUnits: mmToUnits(0.15, unitsPerMm),
-        rtReleaseUnits: mmToUnits(0.15, unitsPerMm),
-        topDeadzoneUnits: 0,
-        bottomDeadzoneUnits: mmToUnits(0.1, unitsPerMm),
-      });
+        rtPressUnits: fpsRtUnits,
+        rtReleaseUnits: fpsRtUnits,
+        bottomDeadzoneUnits: fpsBotDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
+      await onUpdateKeys(targetList, patch);
     } else if (preset === 'ultra') {
-      await onUpdateKeys(targetList, {
-        actuationUnits: mmToUnits(0.1, unitsPerMm),
-        releaseUnits: mmToUnits(0.1, unitsPerMm),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: ultraActUnits,
+        releaseUnits: ultraActUnits,
         rtEnabled: true,
-        rtPressUnits: mmToUnits(0.1, unitsPerMm),
-        rtReleaseUnits: mmToUnits(0.1, unitsPerMm),
-        topDeadzoneUnits: 0,
-        bottomDeadzoneUnits: mmToUnits(0.05, unitsPerMm),
-      });
+        rtPressUnits: ultraRtUnits,
+        rtReleaseUnits: ultraRtUnits,
+        bottomDeadzoneUnits: ultraBotDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
+      await onUpdateKeys(targetList, patch);
     } else if (preset === 'typing') {
-      await onUpdateKeys(targetList, {
-        actuationUnits: mmToUnits(1.8, unitsPerMm),
-        releaseUnits: mmToUnits(1.6, unitsPerMm),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: typingActUnits,
+        releaseUnits: typingRelUnits,
         rtEnabled: false,
-        topDeadzoneUnits: mmToUnits(0.1, unitsPerMm),
-        bottomDeadzoneUnits: mmToUnits(0.1, unitsPerMm),
-      });
+        bottomDeadzoneUnits: typingDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = typingDzUnits;
+      await onUpdateKeys(targetList, patch);
     } else {
       const modTapIndices = targetList.filter((idx) => keys[idx]?.mode === 3);
-      await onUpdateKeys(targetList, {
-        actuationUnits: mmToUnits(1.6, unitsPerMm),
-        releaseUnits: mmToUnits(1.6, unitsPerMm),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: Math.min(maxActUnits, mmToUnits(1.6, unitsPerMm)),
+        releaseUnits: Math.min(maxActUnits, mmToUnits(1.6, unitsPerMm)),
         rtEnabled: false,
-        rtPressUnits: mmToUnits(0.3, unitsPerMm),
-        rtReleaseUnits: mmToUnits(0.3, unitsPerMm),
+        rtPressUnits: Math.max(1, mmToUnits(0.3, unitsPerMm)),
+        rtReleaseUnits: Math.max(1, mmToUnits(0.3, unitsPerMm)),
         mode: 0,
-        socdPartnerIdx: 0xff,
-        topDeadzoneUnits: 0,
-        bottomDeadzoneUnits: mmToUnits(0.1, unitsPerMm),
-      });
+        bottomDeadzoneUnits: typingDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
+      if (supportsSnapKey) patch.socdPartnerIdx = 0xff;
+      await onUpdateKeys(targetList, patch);
       if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
         await onRestoreDefaultBaseKeys(modTapIndices);
       }
@@ -303,9 +333,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const isWaitingForKey = !hasSelection && !activeLiveCfg;
   const vizKeyIdx = activeLiveCfg ? (liveKeyIdx ?? undefined) : primaryIdx;
   const vizCfg = vizKeyIdx !== undefined ? keys[vizKeyIdx] : undefined;
-  const vizSwitchMaxMm =
-    SWITCH_TYPES.find((sw) => sw.id === normalizeSwitchTypeId(vizCfg?.switchTypeId ?? 0x18))
-      ?.maxTravelMm ?? 3.4;
+  const vizSwitchMaxMm = resolveSwitchMaxMm(vizCfg?.switchTypeId);
   const useDrafts = hasSelection && !showingUnselectedLive;
   const vizKeyLabel = showingUnselectedLive
     ? getKeyLabel(vizKeyIdx)
@@ -342,6 +370,9 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         stabilizerLevel={settings.stabilizerLevel}
         maxTravelMm={vizSwitchMaxMm}
         unitsPerMm={unitsPerMm}
+        supportsTopDeadzone={supportsTopDeadzone}
+        supportsFalsetouchGuard={supportsFalsetouchGuard}
+        supportsRtStabilizer={supportsRtStabilizer}
         autoDetected={showingUnselectedLive}
         waitingForKey={isWaitingForKey}
         isMechanical={isMechanicalSwitch(vizCfg?.switchTypeId)}
@@ -393,7 +424,10 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                     </div>
                     <div
                       ref={stepPill.containerRef}
-                      className="relative grid grid-cols-5 gap-1"
+                      className="relative grid gap-1"
+                      style={{
+                        gridTemplateColumns: `repeat(${Math.max(1, stepOptions.length)}, minmax(0, 1fr))`,
+                      }}
                     >
                       <SlidingPill
                         above
@@ -461,31 +495,37 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <Tooltip content="Actuation 0.30 mm · Rapid Trigger 0.15 mm · 0.10 mm bottom deadzone — balanced for competitive FPS">
+            <Tooltip
+              content={`Actuation ${formatUnitsMm(fpsActUnits, false, unitsPerMm)} mm · Rapid Trigger ${formatUnitsMm(fpsRtUnits, false, unitsPerMm)} mm · ${formatUnitsMm(fpsBotDzUnits, false, unitsPerMm)} mm bottom deadzone — balanced for competitive FPS`}
+            >
               <button
-                disabled={controlsDisabled}
+                disabled={magneticControlsDisabled}
                 onClick={() => applyPreset('fps')}
                 className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
-                <Sparkles className="h-3 w-3" /> FPS Consistent (0.3 / 0.15)
+                <Sparkles className="h-3 w-3" /> FPS Consistent ({formatUnitsMm(fpsActUnits, false, unitsPerMm)} / {formatUnitsMm(fpsRtUnits, false, unitsPerMm)})
               </button>
             </Tooltip>
-            <Tooltip content="Actuation 0.10 mm · Rapid Trigger 0.10 mm — fastest possible response (may require 0.10 mm travel floor)">
+            <Tooltip
+              content={`Actuation ${formatUnitsMm(ultraActUnits, false, unitsPerMm)} mm · Rapid Trigger ${formatUnitsMm(ultraRtUnits, false, unitsPerMm)} mm — fastest possible response${supportsRtStabilizer ? ' (may require 0.10 mm travel floor)' : ''}`}
+            >
               <button
-                disabled={controlsDisabled}
+                disabled={magneticControlsDisabled}
                 onClick={() => applyPreset('ultra')}
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-300 transition hover:border-amber-400/70 hover:bg-amber-500/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
-                Hair-Trigger (0.1 / 0.1)
+                Hair-Trigger ({formatUnitsMm(ultraActUnits, false, unitsPerMm)} / {formatUnitsMm(ultraRtUnits, false, unitsPerMm)})
               </button>
             </Tooltip>
-            <Tooltip content="Actuation 1.80 mm · Release 1.60 mm · Rapid Trigger OFF — comfortable for typing">
+            <Tooltip
+              content={`Actuation ${formatUnitsMm(typingActUnits, false, unitsPerMm)} mm · Release ${formatUnitsMm(typingRelUnits, false, unitsPerMm)} mm · Rapid Trigger OFF — comfortable for typing`}
+            >
               <button
-                disabled={controlsDisabled}
+                disabled={magneticControlsDisabled}
                 onClick={() => applyPreset('typing')}
                 className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800/80 hover:text-zinc-100 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
-                Typing (1.8)
+                Typing ({formatUnitsMm(typingActUnits, false, unitsPerMm)})
               </button>
             </Tooltip>
             <Tooltip content="Restore default 1.60 mm actuation, disable Rapid Trigger & clear special key mode">

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
 import { UK_ISO_KEYS, isMechanicalSwitch, type BoardLayoutDef } from '../data/ukIsoLayout';
 import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
-import type { KeyHallConfig } from '../protocol/types';
+import type { ConnectionType, KeyHallConfig } from '../protocol/types';
 import { Tooltip } from './Tooltip';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
@@ -16,6 +16,8 @@ interface CalibrationWizardModalProps {
   slots?: RongyuanMatrixSlot[];
   keys?: Record<number, KeyHallConfig>;
   unitsPerMm?: number;
+  supportsRawAdc?: boolean;
+  connectionType?: ConnectionType;
   onClose: () => void;
   onTopCal: (active: boolean) => Promise<void>;
   onBottomCal: (active: boolean) => Promise<void>;
@@ -58,6 +60,8 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   slots,
   keys,
   unitsPerMm = 200,
+  supportsRawAdc = true,
+  connectionType = 'usb',
   onClose,
   onTopCal,
   onBottomCal,
@@ -70,7 +74,8 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   slotsRef.current = slots;
   const keysRef = useRef(keys);
   keysRef.current = keys;
-  const isMatrixFallback = Boolean(slots && slots.length > 0);
+  const isMatrixFallback = !boardLayout && Boolean(slots && slots.length > 0);
+  const pollIntervalMs = connectionType === '24g' || connectionType === 'bt' ? 60 : 16;
   const [step, setStep] = useState<WizardStep>('intro');
   const [warningConfirmed, setWarningConfirmed] = useState(false);
   const [topProgress, setTopProgress] = useState(0);
@@ -104,21 +109,25 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   const recordAdcSample = useCallback((sample: Record<number, number>) => {
     setLiveAdc(sample);
     const activeSlots = slotsRef.current;
-    if (activeSlots && activeSlots.length > 0) {
-      // Rongyuan subOp=254 returns live calibration travel units (0..maxTravelUnits)
+    if (!supportsRawAdc) {
+      // RY5088 subOp=254 returns live calibrated travel units (0..maxTravelUnits)
       const thresholdUnits = Math.max(10, Math.round(2.0 * unitsPerMm));
+      const keyList =
+        activeSlots && activeSlots.length > 0
+          ? activeSlots.map((s) => s.keyIdx)
+          : boardKeysRef.current.map((k) => k.keyIdx);
       let bestDelta = 0;
       let bestIdx: number | null = null;
       const newlyCal: number[] = [];
-      for (const s of activeSlots) {
-        if (isMechanicalSwitch(keysRef.current?.[s.keyIdx]?.switchTypeId)) continue;
-        const cur = sample[s.keyIdx] ?? 0;
+      for (const keyIdx of keyList) {
+        if (isMechanicalSwitch(keysRef.current?.[keyIdx]?.switchTypeId)) continue;
+        const cur = sample[keyIdx] ?? 0;
         if (cur > bestDelta) {
           bestDelta = cur;
-          bestIdx = s.keyIdx;
+          bestIdx = keyIdx;
         }
         if (cur >= thresholdUnits) {
-          newlyCal.push(s.keyIdx);
+          newlyCal.push(keyIdx);
         }
       }
       if (bestIdx !== null && bestDelta > 0) {
@@ -135,26 +144,32 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
       return;
     }
 
+    // V509 & YC3121 return raw Hall ADC counts: compare |base - cur| against Step-1 topAdc baseline
     const baseline = topAdcRef.current;
+    const keyList =
+      boardKeysRef.current.length > 0
+        ? boardKeysRef.current.map((k) => k.keyIdx)
+        : (activeSlots ?? []).map((s) => s.keyIdx);
     setMinAdc((prev) => {
       const next = { ...prev };
       let bestDelta = 0;
       let bestIdx: number | null = null;
       const newlyCal: number[] = [];
 
-      for (const k of boardKeysRef.current) {
-        const cur = sample[k.keyIdx];
-        const base = baseline[k.keyIdx];
+      for (const keyIdx of keyList) {
+        if (isMechanicalSwitch(keysRef.current?.[keyIdx]?.switchTypeId)) continue;
+        const cur = sample[keyIdx];
+        const base = baseline[keyIdx];
         if (!cur || !base) continue;
-        const prevMin = next[k.keyIdx] ?? base;
-        if (cur < prevMin) next[k.keyIdx] = cur;
-        const curDrop = base - cur;
-        if (curDrop > 100 && curDrop > bestDelta) {
-          bestDelta = curDrop;
-          bestIdx = k.keyIdx;
+        const curDelta = Math.abs(base - cur);
+        const prevExtreme = next[keyIdx] ?? base;
+        if (curDelta > Math.abs(base - prevExtreme)) next[keyIdx] = cur;
+        if (curDelta > 100 && curDelta > bestDelta) {
+          bestDelta = curDelta;
+          bestIdx = keyIdx;
         }
-        if (base - (next[k.keyIdx] ?? base) >= V509_BOTTOM_DELTA_THRESHOLD) {
-          newlyCal.push(k.keyIdx);
+        if (Math.abs(base - (next[keyIdx] ?? base)) >= V509_BOTTOM_DELTA_THRESHOLD) {
+          newlyCal.push(keyIdx);
         }
       }
 
@@ -171,7 +186,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
       }
       return next;
     });
-  }, [unitsPerMm]);
+  }, [supportsRawAdc, unitsPerMm]);
 
   // Sequential non-overlapping ADC polling loop during Step 2 (~30-40 FPS, zero USB queue pile-up)
   useEffect(() => {
@@ -187,14 +202,14 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
           // ignore transient poll hiccups
         }
         if (cancelled) break;
-        await new Promise((r) => window.setTimeout(r, 16));
+        await new Promise((r) => window.setTimeout(r, pollIntervalMs));
       }
     };
     void loop();
     return () => {
       cancelled = true;
     };
-  }, [open, step, recordAdcSample]);
+  }, [open, step, recordAdcSample, pollIntervalMs]);
 
   // Demo Mode helper: allow physical keyboard presses to simulate bottoming out keys in the wizard
   useEffect(() => {
@@ -271,6 +286,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
 
   const handleSimClickKey = (keyIdx: number) => {
     if (!isSimulator || step !== 'bottom') return;
+    if (isMechanicalSwitch(keys?.[keyIdx]?.switchTypeId)) return;
     const base = topAdc[keyIdx] ?? 2750;
     setMinAdc((prev) => ({ ...prev, [keyIdx]: base - 640 }));
     setCalibratedKeys((prev) => {
@@ -302,8 +318,10 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   );
   const doneCount = calibratedKeys.size;
   const pct = totalKeys > 0 ? Math.round((doneCount / totalKeys) * 100) : 0;
-  const boardW = 16.1 * UNIT_PX;
-  const boardH = 6.25 * UNIT_PX;
+  const maxBoardX = boardKeys.reduce((m, k) => Math.max(m, k.x + k.w), 16.1);
+  const maxBoardY = boardKeys.reduce((m, k) => Math.max(m, k.y + k.h), 6.25);
+  const boardW = maxBoardX * UNIT_PX;
+  const boardH = maxBoardY * UNIT_PX;
 
   return createPortal(
     <div
@@ -472,7 +490,9 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               <div className="flex items-center gap-2.5 font-mono text-xs">
                 {lastActiveKey && (
                   <span className="text-[11px] text-sky-300">
-                    Δ{lastActiveKey.delta} cts
+                    {supportsRawAdc
+                      ? `Δ${lastActiveKey.delta} cts`
+                      : `${(lastActiveKey.delta / unitsPerMm).toFixed(2)} mm`}
                   </span>
                 )}
                 <span className="font-bold text-emerald-400">
@@ -493,24 +513,28 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               <div className="max-h-72 overflow-y-auto rounded-xl border border-zinc-800/90 bg-[#07090e] p-3">
                 <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-9 md:grid-cols-12">
                   {slots!.map((s) => {
-                    const isCalibrated = calibratedKeys.has(s.keyIdx);
+                    const isMech = isMechanicalSwitch(keys?.[s.keyIdx]?.switchTypeId);
+                    const isCalibrated = !isMech && calibratedKeys.has(s.keyIdx);
                     const cur = liveAdc[s.keyIdx] ?? 0;
-                    const isPressing = cur > 0 && !isCalibrated;
+                    const isPressing = !isMech && cur > 0 && !isCalibrated;
                     return (
                       <button
                         key={s.keyIdx}
                         type="button"
+                        disabled={isMech}
                         onClick={() => handleSimClickKey(s.keyIdx)}
                         className={`flex h-10 flex-col justify-between rounded-md border px-1.5 py-1 text-left transition ${
-                          isCalibrated
-                            ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100'
-                            : isPressing
-                              ? 'border-sky-400 bg-sky-500/25 text-sky-100'
-                              : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-600'
+                          isMech
+                            ? 'cursor-default border-amber-500/25 bg-amber-500/[0.06] text-amber-300/70 opacity-65'
+                            : isCalibrated
+                              ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100'
+                              : isPressing
+                                ? 'border-sky-400 bg-sky-500/25 text-sky-100'
+                                : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-zinc-600'
                         }`}
                       >
                         <span className="truncate text-[9.5px] font-bold leading-tight">{s.label}</span>
-                        <span className="font-mono text-[8px] opacity-70">k{s.keyIdx}</span>
+                        <span className="font-mono text-[8px] opacity-70">{isMech ? 'MX' : `k${s.keyIdx}`}</span>
                       </button>
                     );
                   })}
@@ -520,14 +544,19 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
             <div className="overflow-x-auto rounded-xl border border-zinc-800/90 bg-[#07090e] p-3">
               <div className="relative mx-auto" style={{ width: boardW, height: boardH }}>
                 {boardKeys.map((k) => {
+                  const isMech = isMechanicalSwitch(keys?.[k.keyIdx]?.switchTypeId);
                   const base = topAdc[k.keyIdx] ?? 0;
                   const cur = liveAdc[k.keyIdx] ?? base;
                   const lowest = minAdc[k.keyIdx] ?? base;
-                  const liveDrop = Math.max(0, base - cur);
-                  const peakDrop = Math.max(0, base - lowest);
-                  const isCalibrated = calibratedKeys.has(k.keyIdx);
-                  const isPressing = liveDrop > 100 && !isCalibrated;
-                  const fillPct = Math.min(100, Math.round((peakDrop / V509_BOTTOM_DELTA_THRESHOLD) * 100));
+                  const liveDrop = isMech ? 0 : supportsRawAdc ? Math.abs(base - cur) : cur;
+                  const peakDrop = isMech ? 0 : supportsRawAdc ? Math.abs(base - lowest) : cur;
+                  const threshold = supportsRawAdc
+                    ? V509_BOTTOM_DELTA_THRESHOLD
+                    : Math.max(10, Math.round(2.0 * unitsPerMm));
+                  const isCalibrated = !isMech && calibratedKeys.has(k.keyIdx);
+                  const isPressing =
+                    !isMech && (supportsRawAdc ? liveDrop > 100 : liveDrop > 0) && !isCalibrated;
+                  const fillPct = isMech ? 0 : Math.min(100, Math.round((peakDrop / threshold) * 100));
 
                   const w = k.w * UNIT_PX - GAP_PX;
                   const h = k.h * UNIT_PX - GAP_PX;
@@ -604,13 +633,19 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                         <span className="truncate text-[9.5px] font-semibold leading-[1.35]">
                           {getKeyLabel(k)}
                         </span>
-                        {isCalibrated && <Check className="h-2.5 w-2.5 shrink-0 text-emerald-300" />}
+                        {isMech ? (
+                          <span className="rounded bg-amber-500/20 px-1 font-mono text-[7.5px] font-bold text-amber-300">
+                            MX
+                          </span>
+                        ) : (
+                          isCalibrated && <Check className="h-2.5 w-2.5 shrink-0 text-emerald-300" />
+                        )}
                       </div>
                       <span
                         style={{ paddingLeft: k.isIsoEnter ? '22%' : undefined }}
                         className="relative z-10 font-mono text-[7.5px] leading-none opacity-80"
                       >
-                        {peakDrop > 0 ? `Δ${peakDrop}` : base ? `${base}` : ''}
+                        {isMech ? 'Fixed' : peakDrop > 0 ? `Δ${peakDrop}` : base ? `${base}` : ''}
                       </span>
                     </button>
                   );
@@ -629,9 +664,10 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const allIds = isMatrixFallback
+                      const allIds = (isMatrixFallback
                         ? slots!.map((s) => s.keyIdx)
-                        : boardKeys.map((k) => k.keyIdx);
+                        : boardKeys.map((k) => k.keyIdx)
+                      ).filter((id) => !isMechanicalSwitch(keys?.[id]?.switchTypeId));
                       const all = new Set(allIds);
                       const nextMin: Record<number, number> = {};
                       for (const id of allIds) {
@@ -686,7 +722,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-zinc-100">Calibration Saved to Keyboard Flash</h3>
               <p className="mt-1 text-xs text-zinc-400">
-                Top resting baseline updated for all 83 switches; bottom-out endpoints saved for{' '}
+                Top resting baseline updated for all {totalKeys} magnetic switches; bottom-out endpoints saved for{' '}
                 <strong className="text-emerald-300">
                   {doneCount} / {totalKeys}
                 </strong>{' '}

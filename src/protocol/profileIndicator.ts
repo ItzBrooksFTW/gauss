@@ -252,11 +252,21 @@ export function detectProfileSwitchKeys(
   keymaps?: Record<KeymapLayerId, Record<number, number>> | null,
   layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
 ): [number, number, number, number] {
+  const layoutIndices = new Set(layoutKeys.map((k) => k.keyIdx));
+  const fallbackKeys = layoutKeys.slice(0, 4).map((k) => k.keyIdx);
   const result: [number, number, number, number] = [
-    DEFAULT_PROFILE_SWITCH_KEYS[0],
-    DEFAULT_PROFILE_SWITCH_KEYS[1],
-    DEFAULT_PROFILE_SWITCH_KEYS[2],
-    DEFAULT_PROFILE_SWITCH_KEYS[3],
+    layoutIndices.has(DEFAULT_PROFILE_SWITCH_KEYS[0])
+      ? DEFAULT_PROFILE_SWITCH_KEYS[0]
+      : (fallbackKeys[0] ?? DEFAULT_PROFILE_SWITCH_KEYS[0]),
+    layoutIndices.has(DEFAULT_PROFILE_SWITCH_KEYS[1])
+      ? DEFAULT_PROFILE_SWITCH_KEYS[1]
+      : (fallbackKeys[1] ?? fallbackKeys[0] ?? DEFAULT_PROFILE_SWITCH_KEYS[1]),
+    layoutIndices.has(DEFAULT_PROFILE_SWITCH_KEYS[2])
+      ? DEFAULT_PROFILE_SWITCH_KEYS[2]
+      : (fallbackKeys[2] ?? fallbackKeys[0] ?? DEFAULT_PROFILE_SWITCH_KEYS[2]),
+    layoutIndices.has(DEFAULT_PROFILE_SWITCH_KEYS[3])
+      ? DEFAULT_PROFILE_SWITCH_KEYS[3]
+      : (fallbackKeys[3] ?? fallbackKeys[0] ?? DEFAULT_PROFILE_SWITCH_KEYS[3]),
   ];
   for (let slot = 0; slot < 4; slot++) {
     const fKey = layoutKeys.find((k) => k.defaultCode === DEFAULT_F9_TO_F12_KEYCODES[slot]);
@@ -290,9 +300,20 @@ export function detectProfileSwitchKeys(
 }
 
 /** Resolves a Static Color (mode=1) RgbSettings into a concrete RGB triplet */
-export function resolveStaticRgbColor(rgb: RgbSettings): RgbColor {
+export function resolveStaticRgbColor(
+  rgb: RgbSettings,
+  rgbCommonColor?: Record<number, number>
+): RgbColor {
   if (rgb.colorPreset === 8) {
     return { r: clampByte(rgb.r), g: clampByte(rgb.g), b: clampByte(rgb.b) };
+  }
+  if (rgbCommonColor && rgbCommonColor[rgb.colorPreset] !== undefined) {
+    const packed = rgbCommonColor[rgb.colorPreset];
+    return {
+      r: (packed >>> 16) & 0xff,
+      g: (packed >>> 8) & 0xff,
+      b: packed & 0xff,
+    };
   }
   if (rgb.colorPreset >= 0 && rgb.colorPreset < V509_PRESET_PALETTE.length) {
     return { ...V509_PRESET_PALETTE[rgb.colorPreset] };
@@ -348,10 +369,14 @@ export function resolveSlotIndicatorColor(
 export function resolveBasePerKeyMap(
   config: ProfileIndicatorConfig,
   fallbackPerKeyRgb: Record<number, RgbColor>,
-  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS,
+  rgbCommonColor?: Record<number, number>
 ): Record<number, RgbColor> {
   if (config.backgroundOrigin?.kind === 'staticColor') {
-    return buildUniformPerKeyMap(resolveStaticRgbColor(config.backgroundOrigin.rgb), layoutKeys);
+    return buildUniformPerKeyMap(
+      resolveStaticRgbColor(config.backgroundOrigin.rgb, rgbCommonColor),
+      layoutKeys
+    );
   }
   if (config.backgroundOrigin?.kind === 'off') {
     return buildUniformPerKeyMap({ r: 0, g: 0, b: 0 }, layoutKeys);
@@ -379,7 +404,8 @@ export function composePerKeyWithIndicator(
   activeProfile: number,
   keymaps: Record<KeymapLayerId, Record<number, number>> | null | undefined,
   library: LocalProfileLibrary,
-  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS,
+  deviceId?: number
 ): {
   colors: Record<number, RgbColor>;
   activeKeyIdx: number;
@@ -389,7 +415,7 @@ export function composePerKeyWithIndicator(
   const p = activeProfile & 3;
   const profileKeys = detectProfileSwitchKeys(keymaps, layoutKeys);
   const activeKeyIdx = config.targetMode === 'singleKey' ? config.singleKeyIdx : profileKeys[p];
-  const { color: activeColor } = resolveSlotIndicatorColor(p, config, library);
+  const { color: activeColor } = resolveSlotIndicatorColor(p, config, library, deviceId);
 
   const colors: Record<number, RgbColor> = {};
   for (const k of layoutKeys) {
@@ -408,15 +434,16 @@ export function buildHelperIndicatorSyncPayload(
   basePerKeyRgb: Record<number, RgbColor>,
   keymaps: Record<KeymapLayerId, Record<number, number>> | null | undefined,
   library: LocalProfileLibrary,
-  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS,
+  deviceId?: number
 ): HelperProfileIndicatorSync {
   const profileKeys = detectProfileSwitchKeys(keymaps, layoutKeys);
   const slotColors = [0, 1, 2, 3].map((slot) => {
-    const { color } = resolveSlotIndicatorColor(slot, config, library);
+    const { color } = resolveSlotIndicatorColor(slot, config, library, deviceId);
     return [color.r & 0xff, color.g & 0xff, color.b & 0xff] as [number, number, number];
   }) as HelperProfileIndicatorSync['slotColors'];
 
-  const baseColors: [number, number, number][] = Array.from({ length: 90 }, (_, idx) => {
+  const baseColors: [number, number, number][] = Array.from({ length: 128 }, (_, idx) => {
     const c = basePerKeyRgb[idx];
     return c ? [c.r & 0xff, c.g & 0xff, c.b & 0xff] : [0, 0, 0];
   });

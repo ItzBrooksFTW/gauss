@@ -3,6 +3,7 @@ import { Grid3X3, List, Search } from 'lucide-react';
 import {
   formatAkkoKeycode,
   formatUnitsMm,
+  getSwitchMaxTravelMm,
   isMechanicalSwitch,
   mmToUnits,
 } from '../data/ukIsoLayout';
@@ -31,11 +32,13 @@ interface MatrixGridFallbackProps {
   activeLayer: KeymapLayerId;
   activeTab: StudioTab;
   rgb: RgbSettings;
+  ledPowerOff?: boolean;
   perKeyRgb: Record<number, RgbColor>;
   paintBrushActive?: boolean;
   onPaintKey?: (keyIdx: number) => void;
   onPaintStrokeEnd?: () => void;
   selectedKeys: Set<number>;
+  maxSelect?: number;
   liveTravel: Record<number, number>;
   osLayoutMap: Map<string, string>;
   onSelectKeys: (next: Set<number>) => void;
@@ -52,11 +55,13 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
   activeLayer,
   activeTab,
   rgb,
+  ledPowerOff = false,
   perKeyRgb,
   paintBrushActive = false,
   onPaintKey,
   onPaintStrokeEnd,
   selectedKeys,
+  maxSelect,
   liveTravel,
   osLayoutMap,
   onSelectKeys,
@@ -68,8 +73,6 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
 
   const viewPill = useSlidingIndicator(viewMode);
   const unitsPerMm = info.travelMultiplier ?? 200;
-  const maxTravelMm = info.profileMaxTravelMm ?? 3.4;
-  const maxUnits = Math.max(1, mmToUnits(maxTravelMm, unitsPerMm));
   const precisionMm = 1 / unitsPerMm;
 
   const activeLayerMap = keymaps[activeLayer] ?? keymaps.base;
@@ -114,7 +117,10 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
       onPaintKey(keyIdx);
       return;
     }
-    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    const additive = maxSelect !== 1 && (e.ctrlKey || e.metaKey || e.shiftKey);
+    if (additive && maxSelect !== undefined && !selectedKeys.has(keyIdx) && selectedKeys.size >= maxSelect) {
+      return;
+    }
     onToggleKey(keyIdx, additive);
   };
 
@@ -172,7 +178,7 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
   };
 
   const getSlotRgbBg = (keyIdx: number): string | undefined => {
-    if (activeTab !== 'lighting') return undefined;
+    if (activeTab !== 'lighting' || ledPowerOff || rgb.brightness <= 0) return undefined;
     if (rgb.mode === 13) {
       const c = perKeyRgb[keyIdx];
       if (!c || (c.r === 0 && c.g === 0 && c.b === 0)) return undefined;
@@ -227,30 +233,34 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {/* Quick Selection Pills */}
           <div className="flex items-center gap-1 text-[10px]">
-            <button
-              type="button"
-              onClick={() => onSelectKeys(new Set(slots.map((s) => s.keyIdx)))}
-              className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-semibold text-zinc-300 transition hover:border-amber-400/60 hover:text-amber-200 active:scale-95"
-            >
-              All ({slots.length})
-            </button>
-            {wasdIndices.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onSelectKeys(new Set(wasdIndices))}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-semibold text-zinc-300 transition hover:border-sky-400/60 hover:text-sky-200 active:scale-95"
-              >
-                WASD
-              </button>
-            )}
-            {alphaIndices.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onSelectKeys(new Set(alphaIndices))}
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-semibold text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
-              >
-                Alphas
-              </button>
+            {maxSelect === undefined && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectKeys(new Set(slots.map((s) => s.keyIdx)))}
+                  className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-semibold text-zinc-300 transition hover:border-amber-400/60 hover:text-amber-200 active:scale-95"
+                >
+                  All ({slots.length})
+                </button>
+                {wasdIndices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectKeys(new Set(wasdIndices))}
+                    className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-semibold text-zinc-300 transition hover:border-sky-400/60 hover:text-sky-200 active:scale-95"
+                  >
+                    WASD
+                  </button>
+                )}
+                {alphaIndices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectKeys(new Set(alphaIndices))}
+                    className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-semibold text-zinc-300 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
+                  >
+                    Alphas
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"
@@ -329,8 +339,11 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
                   activeLayer === 'base' &&
                   mappedCode !== undefined &&
                   mappedCode !== slot.defaultCode;
+                const isMechKey = isMechanicalSwitch(cfg?.switchTypeId);
+                const keyMaxTravelMm = info.profileMaxTravelMm ?? getSwitchMaxTravelMm(cfg?.switchTypeId);
+                const keyMaxUnits = Math.max(1, mmToUnits(keyMaxTravelMm, unitsPerMm));
                 const travel = liveTravel[slot.keyIdx] ?? 0;
-                const travelFrac = maxUnits > 0 ? Math.min(1, Math.max(0, travel / maxUnits)) : 0;
+                const travelFrac = keyMaxUnits > 0 ? Math.min(1, Math.max(0, travel / keyMaxUnits)) : 0;
                 const rgbTint = getSlotRgbBg(slot.keyIdx);
 
                 return (
@@ -362,7 +375,7 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
                       }`}
                     >
                       {/* Live Travel Fill Bar (direct GPU scaleY, 0ms lag — locked 1:1 with SwitchVisualizer) */}
-                      {travelFrac > 0.002 && (
+                      {!isMechKey && travelFrac > 0.002 && (
                         <div
                           className="pointer-events-none absolute inset-0 origin-bottom bg-sky-400/25"
                           style={{ transform: `scaleY(${travelFrac.toFixed(4)})` }}
@@ -451,8 +464,14 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
                   <div className="flex shrink-0 flex-col items-end gap-0.5">
                     {renderBadge(cfg)}
                     {cfg && (
-                      <span className="font-mono text-[9.5px] text-zinc-400">
-                        {formatUnitsMm(cfg.actuationUnits, false, unitsPerMm)}mm
+                      <span
+                        className={`font-mono text-[9.5px] ${
+                          isMechanicalSwitch(cfg.switchTypeId) ? 'font-semibold text-amber-300' : 'text-zinc-400'
+                        }`}
+                      >
+                        {isMechanicalSwitch(cfg.switchTypeId)
+                          ? 'MX'
+                          : `${formatUnitsMm(cfg.actuationUnits, false, unitsPerMm)}mm`}
                       </span>
                     )}
                   </div>

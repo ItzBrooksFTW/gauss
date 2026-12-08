@@ -1,10 +1,49 @@
 import type { HidLink } from '../desktopHid';
-import type { KeyboardTransport } from '../types';
+import type { BatteryStatus, KeyboardTransport } from '../types';
 import { buildSlotsFromDefaultMatrix, decodeMatrixToKeymap, tupleToAkkoCode } from './matrix';
 import { AKKO_5087V5_HE_3900 } from './profiles/akko-5087v5-he-3900';
 import { RongyuanConfigTransport } from './transport';
 import type { RongyuanBoardProfile } from './types';
+import type { WirelessBatterySource } from './wirelessLink';
 import { Yc3121ConfigTransport } from './yc3121Transport';
+
+function createMockWirelessBatterySource(enabled: boolean): WirelessBatterySource | undefined {
+  if (!enabled) return undefined;
+  let powerSave = false;
+  const listeners = new Set<(status: BatteryStatus) => void>();
+  const build = (): BatteryStatus => ({
+    level: 86,
+    online: true,
+    powerSave,
+    connectionType: '24g',
+    updatedAt: Date.now(),
+  });
+  return {
+    connectionType: '24g',
+    getLatestBattery() {
+      return build();
+    },
+    async refreshBattery() {
+      const s = build();
+      for (const cb of listeners) cb(s);
+      return s;
+    },
+    onBatteryChange(cb: (status: BatteryStatus) => void) {
+      listeners.add(cb);
+      cb(build());
+      return () => listeners.delete(cb);
+    },
+    setPowerSave(active: boolean) {
+      if (powerSave !== active) {
+        powerSave = active;
+        const s = build();
+        for (const cb of listeners) cb(s);
+      }
+    },
+    startPolling() {},
+    stopPolling() {},
+  };
+}
 
 export interface MockRongyuanOptions {
   /** Class Z precision code returned by GET_FEATURE_LIST (0xE6): 0=100(0.01mm), 1=200(0.005mm), 2=1000(0.001mm) */
@@ -326,9 +365,18 @@ export function createMockRongyuanHidLink(
         rgbState.b = pkt[7];
         break;
       case 0x8c: {
-        const chunk = pkt[2] & 7;
-        const start = chunk * 64;
-        reply.set(perKeyRgb.subarray(start, Math.min(384, start + 64)), 0);
+        if (pkt[2] === 0xff) {
+          const chunk = pkt[3] & 7;
+          const start = chunk * 64;
+          reply.set(perKeyRgb.subarray(start, Math.min(384, start + 64)), 0);
+        } else {
+          const off = (pkt[2] & 0x7f) * 3;
+          if (off + 2 < perKeyRgb.length) {
+            reply[0] = perKeyRgb[off];
+            reply[1] = perKeyRgb[off + 1];
+            reply[2] = perKeyRgb[off + 2];
+          }
+        }
         break;
       }
       case 0x0c: {
@@ -552,6 +600,7 @@ export function createMockRongyuanHidLink(
     get devId() {
       return profile.id;
     },
+    batterySource: createMockWirelessBatterySource(Boolean(profile.capabilities.supportsWireless)),
 
     setReportHandler(onReport5) {
       reportHandler = onReport5;
@@ -613,7 +662,7 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
   let pollingRateWire = 3; // 1000 Hz
   let kbOptionFlags = 0;
   let activeFnLayer = 0;
-  const fwVersionNum = 0x0205;
+  const fwVersionNum = 0x0305; // >= 0x0300 enables Snap Key (SOCD) testing in Demo Mode
 
   const rgbState = {
     mode: 1,
@@ -626,36 +675,60 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
   };
 
   const perKeyRgb = new Uint8Array(384);
-  for (let i = 0; i < 128; i++) {
-    perKeyRgb[i * 3] = 245;
-    perKeyRgb[i * 3 + 1] = 158;
-    perKeyRgb[i * 3 + 2] = 11;
-  }
+  const resetPerKeyRgb = () => {
+    for (let i = 0; i < 128; i++) {
+      perKeyRgb[i * 3] = 245;
+      perKeyRgb[i * 3 + 1] = 158;
+      perKeyRgb[i * 3 + 2] = 11;
+    }
+  };
+  resetPerKeyRgb();
 
-  // 1-byte per key Hall tables (x10, 0.1mm step)
-  const actBytes = new Uint8Array(128).fill(19); // 2.0mm
-  const relBytes = new Uint8Array(128).fill(19); // 2.0mm (linked to actuation by default)
-  const rtPressBytes = new Uint8Array(128).fill(2); // 0.3mm
-  const rtRelBytes = new Uint8Array(128).fill(2); // 0.3mm
-  const dksBytes = new Uint8Array(128).fill(1); // 0.3mm
-  const mtBytes = new Uint8Array(128).fill(20); // 200ms
-  const botBytes = new Uint8Array(128).fill(36); // 0.3mm inverted from 40
-  const modeBytes = new Uint8Array(128).fill(0);
-  const socdBytes = new Uint8Array(128).fill(0xff);
-  const dksActions = new Uint8Array(512);
+  // Per-profile 1-byte per key Hall tables (4 profiles, x10 = 0.1mm step)
+  interface YcProfileHall {
+    actBytes: Uint8Array;
+    relBytes: Uint8Array;
+    rtPressBytes: Uint8Array;
+    rtRelBytes: Uint8Array;
+    dksBytes: Uint8Array;
+    mtBytes: Uint8Array;
+    botBytes: Uint8Array;
+    modeBytes: Uint8Array;
+    socdBytes: Uint8Array;
+    dksActions: Uint8Array;
+  }
+  const makeYcProfileHall = (): YcProfileHall => ({
+    actBytes: new Uint8Array(128).fill(19), // 2.0mm
+    relBytes: new Uint8Array(128).fill(19),
+    rtPressBytes: new Uint8Array(128).fill(2), // 0.3mm
+    rtRelBytes: new Uint8Array(128).fill(2),
+    dksBytes: new Uint8Array(128).fill(1), // 0.3mm
+    mtBytes: new Uint8Array(128).fill(20), // 200ms
+    botBytes: new Uint8Array(128).fill(36), // 0.3mm inverted from 40
+    modeBytes: new Uint8Array(128).fill(0),
+    socdBytes: new Uint8Array(128).fill(0xff),
+    dksActions: new Uint8Array(512),
+  });
+  let hallByProfile: YcProfileHall[] = [0, 1, 2, 3].map(() => makeYcProfileHall());
+  const currentHall = (): YcProfileHall => hallByProfile[(activeProfileWire >> 2) & 3];
 
   // 16 keymap layers (4 profiles x 4 sub-layers) + 2 Fn layers
-  const baseLayers: Uint8Array[] = Array.from({ length: 16 }, () => {
-    const buf = new Uint8Array(512);
-    buf.set(profile.defaultMatrix.slice(0, 512));
-    return buf;
-  });
-  const fnLayers: Uint8Array[] = Array.from({ length: 2 }, () => {
-    const buf = new Uint8Array(512);
-    if (profile.defaultFnMatrix) buf.set(profile.defaultFnMatrix.slice(0, 512));
-    return buf;
-  });
-  const macros: Uint8Array[] = Array.from({ length: 16 }, () => new Uint8Array(256));
+  const makeBaseLayers = () =>
+    Array.from({ length: 16 }, (_, idx) => {
+      const buf = new Uint8Array(512);
+      if (idx % 4 === 0) buf.set(profile.defaultMatrix.slice(0, 512));
+      return buf;
+    });
+  const makeFnLayers = () =>
+    Array.from({ length: 2 }, () => {
+      const buf = new Uint8Array(512);
+      if (profile.defaultFnMatrix) buf.set(profile.defaultFnMatrix.slice(0, 512));
+      return buf;
+    });
+  let baseLayers: Uint8Array[] = makeBaseLayers();
+  let fnLayers: Uint8Array[] = makeFnLayers();
+  let macros: Uint8Array[] = Array.from({ length: 16 }, () => new Uint8Array(256));
+  const liveTravelUnits = new Uint8Array(128);
 
   const slots = buildSlotsFromDefaultMatrix(profile.defaultMatrix);
 
@@ -664,6 +737,7 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
       clearInterval(streamTimer);
       streamTimer = null;
     }
+    liveTravelUnits.fill(0);
   };
 
   const startStream = () => {
@@ -681,6 +755,7 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
       const phase = ((nowMs - startMs) / 1000) * 4.2; // ~1.5s smooth press+rest cycle per key
       const target = pool[Math.floor(phase / (Math.PI * 2)) % pool.length];
       if (prevKeyIdx !== -1 && prevKeyIdx !== target.keyIdx) {
+        liveTravelUnits[prevKeyIdx & 127] = 0;
         const zeroReport = new Uint8Array(64);
         zeroReport[0] = 0x1b;
         zeroReport[3] = prevKeyIdx & 0xff;
@@ -689,6 +764,7 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
       prevKeyIdx = target.keyIdx;
       const wave = Math.max(0, Math.sin(phase));
       const travelUnits = Math.round(wave * profile.travelSetting.maxTravelMm * 10);
+      liveTravelUnits[target.keyIdx & 127] = travelUnits & 0xff;
       const ev = new Uint8Array(64);
       ev[0] = 0x1b;
       ev[1] = travelUnits & 0xff;
@@ -808,28 +884,55 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
         res.set(macros[slot].subarray(page * 64, (page + 1) * 64), 0);
         break;
       }
-      case 0x0b: {
+      case 0x16: {
         const slot = pkt[1] & 15;
-        const chunk = pkt[4] & 7;
+        const chunk = pkt[2] & 7;
+        const reqLen = pkt[3] & 0xff;
         const start = chunk * 56;
-        const len = Math.min(56, 256 - start);
+        const len = Math.min(reqLen || 56, 256 - start);
         if (len > 0) macros[slot].set(pkt.subarray(8, 8 + len), start);
+        break;
+      }
+      case 0x02: {
+        // Factory reset: restore all per-profile Hall tables, keymaps, Fn layers, macros, and RGB
+        activeProfileWire = 0;
+        pollingRateWire = 3;
+        kbOptionFlags = 0;
+        activeFnLayer = 0;
+        rgbState.mode = 1;
+        rgbState.speed = 2;
+        rgbState.brightness = 3;
+        rgbState.optionByte = (0 << 4) | (profile.rgbConstants.dazzle & 0x0f);
+        rgbState.r = 245;
+        rgbState.g = 158;
+        rgbState.b = 11;
+        resetPerKeyRgb();
+        hallByProfile = [0, 1, 2, 3].map(() => makeYcProfileHall());
+        baseLayers = makeBaseLayers();
+        fnLayers = makeFnLayers();
+        macros = Array.from({ length: 16 }, () => new Uint8Array(256));
+        break;
+      }
+      case 0x1c:
+      case 0x1e: {
+        // Top / bottom Hall calibration start/commit acknowledged cleanly
         break;
       }
       case 0xe5: {
         const sub = pkt[1];
         const page = pkt[3] & 7;
+        const h = currentHall();
         const src =
-          sub === 0 ? actBytes :
-          sub === 1 ? relBytes :
-          sub === 2 ? rtPressBytes :
-          sub === 3 ? rtRelBytes :
-          sub === 4 ? dksBytes :
-          sub === 5 ? mtBytes :
-          sub === 6 ? botBytes :
-          sub === 7 ? modeBytes :
-          sub === 9 ? socdBytes :
-          sub === 10 ? dksActions :
+          sub === 0 ? h.actBytes :
+          sub === 1 ? h.relBytes :
+          sub === 2 ? h.rtPressBytes :
+          sub === 3 ? h.rtRelBytes :
+          sub === 4 ? h.dksBytes :
+          sub === 5 ? h.mtBytes :
+          sub === 6 ? h.botBytes :
+          sub === 7 ? h.modeBytes :
+          sub === 9 ? h.socdBytes :
+          sub === 10 ? h.dksActions :
           new Uint8Array(128);
         const start = page * 64;
         if (start < src.length) {
@@ -840,20 +943,21 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
       case 0x65: {
         const sub = pkt[1];
         const keyIdx = pkt[3] & 127;
-        if (sub === 0) actBytes[keyIdx] = pkt[8];
-        else if (sub === 1) relBytes[keyIdx] = pkt[8];
-        else if (sub === 2) rtPressBytes[keyIdx] = pkt[8];
-        else if (sub === 3) rtRelBytes[keyIdx] = pkt[8];
-        else if (sub === 4) dksBytes[keyIdx] = pkt[8];
-        else if (sub === 5) mtBytes[keyIdx] = pkt[8];
-        else if (sub === 6) botBytes[keyIdx] = pkt[8];
-        else if (sub === 7) modeBytes[keyIdx] = pkt[8];
+        const h = currentHall();
+        if (sub === 0) h.actBytes[keyIdx] = pkt[8];
+        else if (sub === 1) h.relBytes[keyIdx] = pkt[8];
+        else if (sub === 2) h.rtPressBytes[keyIdx] = pkt[8];
+        else if (sub === 3) h.rtRelBytes[keyIdx] = pkt[8];
+        else if (sub === 4) h.dksBytes[keyIdx] = pkt[8];
+        else if (sub === 5) h.mtBytes[keyIdx] = pkt[8];
+        else if (sub === 6) h.botBytes[keyIdx] = pkt[8];
+        else if (sub === 7) h.modeBytes[keyIdx] = pkt[8];
         else if (sub === 8) {
-          dksActions[keyIdx] = pkt[8];
-          dksActions[128 + keyIdx] = pkt[9];
-          dksActions[256 + keyIdx] = pkt[10];
-          dksActions[384 + keyIdx] = pkt[11];
-        } else if (sub === 9) socdBytes[keyIdx] = pkt[8];
+          h.dksActions[keyIdx] = pkt[8];
+          h.dksActions[128 + keyIdx] = pkt[9];
+          h.dksActions[256 + keyIdx] = pkt[10];
+          h.dksActions[384 + keyIdx] = pkt[11];
+        } else if (sub === 9) h.socdBytes[keyIdx] = pkt[8];
         break;
       }
       case 0x9e: {
@@ -864,9 +968,15 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
         break;
       }
       case 0x9c: {
+        const page = pkt[1] & 3;
+        const maxU = Math.max(10, Math.round(profile.travelSetting.maxTravelMm * 10));
         for (let i = 0; i < 32; i++) {
-          res[i * 2] = 2200 & 0xff;
-          res[i * 2 + 1] = 2200 >> 8;
+          const keyIdx = page * 32 + i;
+          const t = liveTravelUnits[keyIdx] ?? 0;
+          const adcDrop = Math.round((t / maxU) * 700);
+          const val = Math.max(1100, 2200 - adcDrop);
+          res[i * 2] = val & 0xff;
+          res[i * 2 + 1] = (val >> 8) & 0xff;
         }
         break;
       }
@@ -900,6 +1010,7 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
     get devId() {
       return profile.id;
     },
+    batterySource: createMockWirelessBatterySource(Boolean(profile.capabilities.supportsWireless)),
     setReportHandler(cb) {
       reportHandler = cb;
     },

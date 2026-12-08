@@ -21,15 +21,30 @@ pub struct KnobFilterState {
     inner: Mutex<KnobFilterInner>,
 }
 
-#[derive(Default)]
 struct KnobFilterInner {
     enabled: bool,
+    has_knob: bool,
     hook_installed: bool,
     hook_error: Option<String>,
     tracked_vks: Vec<u32>,
     reset_window_ms: u32,
     #[cfg(windows)]
     kbd_hook_raw: usize,
+}
+
+impl Default for KnobFilterInner {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            has_knob: true,
+            hook_installed: false,
+            hook_error: None,
+            tracked_vks: Vec::new(),
+            reset_window_ms: 0,
+            #[cfg(windows)]
+            kbd_hook_raw: 0,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -263,13 +278,12 @@ mod win_hook {
             {
                 let word = (vk_code >> 6) as usize;
                 let bit = 1u64 << (vk_code & 63);
-                if (SUPPRESS_VK_BITS[word].load(Ordering::Relaxed) & bit) != 0 {
-                    if is_down {
-                        SUPPRESS_DOWN_BITS[word].fetch_or(bit, Ordering::Relaxed);
-                        return 1;
-                    } else if is_up
-                        && (SUPPRESS_DOWN_BITS[word].fetch_and(!bit, Ordering::Relaxed) & bit) != 0
-                    {
+                if is_down && (SUPPRESS_VK_BITS[word].load(Ordering::Relaxed) & bit) != 0 {
+                    SUPPRESS_DOWN_BITS[word].fetch_or(bit, Ordering::Relaxed);
+                    return 1;
+                } else if is_up {
+                    let prev = SUPPRESS_DOWN_BITS[word].fetch_and(!bit, Ordering::Relaxed);
+                    if (prev & bit) != 0 {
                         return 1;
                     }
                 }
@@ -366,23 +380,42 @@ impl KnobFilterState {
         let _ = hwnd_raw;
     }
 
+    pub fn set_has_knob(&self, has_knob: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.has_knob = has_knob;
+            #[cfg(windows)]
+            {
+                let active = guard.enabled && has_knob;
+                win_hook::FILTER_ACTIVE.store(active, Ordering::SeqCst);
+                if !active {
+                    win_hook::reset_parity();
+                }
+            }
+        }
+    }
+
     pub fn configure(&self, enabled: bool, vks: Vec<u32>, reset_window_ms: u32) -> KnobFilterStats {
         let clean_vks: Vec<u32> = vks.into_iter().filter(|&v| v > 0 && v < 256).take(2).collect();
-        let clamped_win = reset_window_ms.min(5000);
-
-        #[cfg(windows)]
-        {
-            win_hook::VK_SLOT_0.store(clean_vks.first().copied().unwrap_or(0), Ordering::SeqCst);
-            win_hook::VK_SLOT_1.store(clean_vks.get(1).copied().unwrap_or(0), Ordering::SeqCst);
-            win_hook::RESET_WINDOW_MS.store(clamped_win, Ordering::SeqCst);
-            win_hook::reset_parity();
-            win_hook::FILTER_ACTIVE.store(enabled, Ordering::SeqCst);
-        }
+        let clamped_win = if reset_window_ms == 0 {
+            0
+        } else {
+            reset_window_ms.clamp(80, 5000)
+        };
 
         if let Ok(mut guard) = self.inner.lock() {
             guard.enabled = enabled;
-            guard.tracked_vks = clean_vks;
+            guard.tracked_vks = clean_vks.clone();
             guard.reset_window_ms = clamped_win;
+
+            #[cfg(windows)]
+            {
+                win_hook::VK_SLOT_0.store(clean_vks.first().copied().unwrap_or(0), Ordering::SeqCst);
+                win_hook::VK_SLOT_1.store(clean_vks.get(1).copied().unwrap_or(0), Ordering::SeqCst);
+                win_hook::RESET_WINDOW_MS.store(clamped_win, Ordering::SeqCst);
+                win_hook::reset_parity();
+                win_hook::FILTER_ACTIVE.store(enabled && guard.has_knob, Ordering::SeqCst);
+            }
+
             KnobFilterStats {
                 enabled: guard.enabled,
                 hook_installed: guard.hook_installed,

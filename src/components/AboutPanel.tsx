@@ -68,7 +68,7 @@ interface AboutPanelProps {
 }
 
 const FEATURES = [
-  'Per-Key Actuation (0.10–3.60 mm)',
+  'Per-Key Actuation (0.10–4.00 mm)',
   'Continuous Rapid Trigger',
   'SOCD Snap Key',
   'DKS · Mod-Tap · Toggle',
@@ -102,6 +102,14 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   const helperActive = !isDesktop && isHelperConnected();
   const helperVer = helperActive ? getHelperVersion() : null;
   const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
+  const supportsPollingRate = snapshot.info.capabilities?.supportsPollingRate !== false;
+  const connType = snapshot.info.connectionType ?? 'usb';
+  const connTypeLabel = connType === 'bt' ? 'Bluetooth' : connType === '24g' ? '2.4 GHz' : 'USB';
+  const pollingDisplay = !supportsPollingRate
+    ? 'Fixed'
+    : connType === 'bt'
+      ? 'Bluetooth'
+      : pollDef?.short ?? '—';
   const isBinaryUpdating =
     binaryUpdateProgress?.phase === 'checking' ||
     binaryUpdateProgress?.phase === 'downloading' ||
@@ -121,6 +129,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             : 'Web App'
       })`,
       `Device: ${snapshot.info.productName} (ID ${snapshot.info.deviceId})`,
+      `Protocol: ${snapshot.info.protocolType} | Link: ${connTypeLabel}`,
       `Connection: ${
         isSimulator
           ? 'Demo Mode'
@@ -132,7 +141,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
       }`,
       `Firmware: ${snapshot.info.firmwareVersion}`,
       `Profile: P${snapshot.settings.profile + 1} | OS Mode: ${snapshot.settings.osMode.toUpperCase()}`,
-      `Polling Rate: ${pollDef ? `${pollDef.label} (${pollDef.ms})` : 'Unknown'}`,
+      `Polling Rate: ${!supportsPollingRate ? 'Fixed' : pollDef ? `${pollDef.label} (${pollDef.ms})` : 'Unknown'}`,
       `Keyboard Layout: ${osLayoutLabel}`,
       `Runtime: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     ];
@@ -426,14 +435,16 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
-              <dt className="text-zinc-500">Device ID</dt>
-              <dd className="font-mono text-zinc-300">{snapshot.info.deviceId}</dd>
+              <dt className="text-zinc-500">Device ID &amp; Protocol</dt>
+              <dd className="font-mono text-zinc-300">
+                {snapshot.info.deviceId} · {snapshot.info.protocolType} · {connTypeLabel}
+              </dd>
             </div>
             <div className="flex items-center justify-between gap-2">
               <dt className="text-zinc-500">Active Profile &amp; Polling</dt>
               <dd className="font-mono text-zinc-200">
                 P{snapshot.settings.profile + 1} · {snapshot.settings.osMode.toUpperCase()} ·{' '}
-                {pollDef?.short ?? '—'}
+                {pollingDisplay}
               </dd>
             </div>
           </dl>
@@ -454,7 +465,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
               <dt className="text-zinc-500">Layouts</dt>
-              <dd className="font-medium text-zinc-200">ISO &amp; ANSI · Auto OS Legends</dd>
+              <dd className="font-medium text-zinc-200">ISO / ANSI / JIS · Auto OS Legends</dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
               <dt className="text-zinc-500">Detected Layout</dt>

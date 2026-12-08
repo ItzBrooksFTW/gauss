@@ -65,6 +65,8 @@ export interface RecognizedDevice {
   displayName: string;
   physicalLayout: BoardPhysicalStandard;
   formFactor: BoardFormFactor;
+  hasKnob?: boolean;
+  hasScreen?: boolean;
   tier: 'proven' | 'staged' | 'experimental';
   transportLabel: string;
   connectionType?: ConnectionType;
@@ -235,6 +237,7 @@ export function createConfigurableWebHidLink(
 
     async ensureTelemetry(onReport5) {
       reportHandler = onReport5;
+      if (detectedConnectionType !== 'usb') return;
       if (telemetryDev?.opened || !('hid' in navigator) || !configDev) return;
       try {
         const granted = await navigator.hid.requestDevice({
@@ -272,8 +275,23 @@ export function createConfigurableWebHidLink(
     async sendOutputReport(reportId, data) {
       if (!configDev?.opened) throw new Error('Keyboard not connected');
       const col = configDev.collections.find((c) => c.outputReports && c.outputReports.length > 0);
-      const effectiveReportId = col?.outputReports?.[0]?.reportId ?? reportId;
-      await configDev.sendReport(effectiveReportId, data);
+      const outReport = col?.outputReports?.[0];
+      const effectiveReportId = outReport?.reportId ?? reportId;
+      let reportBytes = 0;
+      if (outReport?.items) {
+        let totalBits = 0;
+        for (const item of outReport.items) {
+          totalBits += (item.reportSize ?? 0) * (item.reportCount ?? 0);
+        }
+        reportBytes = Math.ceil(totalBits / 8);
+      }
+      let payload: Uint8Array<ArrayBuffer> = data;
+      if (reportBytes > 0 && data.length !== reportBytes) {
+        const sized = new Uint8Array(new ArrayBuffer(reportBytes));
+        sized.set(data.subarray(0, Math.min(data.length, reportBytes)));
+        payload = sized;
+      }
+      await configDev.sendReport(effectiveReportId, payload);
     },
 
     async close() {
@@ -322,7 +340,7 @@ async function probeDeviceId(link: HidLink): Promise<number> {
     }
   }
   throw new Error(
-    'Keyboard did not respond to GET_USB_VERSION (0x8F). Make sure it is connected via USB wired cable and no other keyboard driver is open.'
+    'Keyboard did not respond to GET_USB_VERSION (0x8F). Make sure the keyboard is connected/awake and no other keyboard driver is open.'
   );
 }
 
@@ -354,6 +372,8 @@ function mapDevIdToRecognizedDevice(
       displayName: 'MOD007S V3 HE / YOTD V2',
       physicalLayout: 'iso',
       formFactor: '75%',
+      hasKnob: true,
+      hasScreen: false,
       tier: 'proven',
       transportLabel: params.transportLabel,
       connectionType: params.connectionType,
@@ -380,6 +400,8 @@ function mapDevIdToRecognizedDevice(
     displayName: summary.displayName || params.productName || `Device ${params.devId}`,
     physicalLayout: summary.physicalLayout,
     formFactor: summary.formFactor,
+    hasKnob: summary.hasKnob,
+    hasScreen: summary.hasScreen,
     tier: summary.tier,
     transportLabel: params.transportLabel,
     connectionType: params.connectionType,
@@ -439,9 +461,10 @@ export async function listRecognizedDevices(
     const cfgDevices = allDevices.filter(
       (d) =>
         filterSet.has(`${d.vendorId}:${d.productId}`) &&
-        d.collections.some(
+        (d.collections.some(
           (c) => c.usagePage === CONFIG_USAGE_PAGE && c.usage === CONFIG_USAGE
-        )
+        ) ||
+          isBleWebHidDevice(d))
     );
 
     const out: RecognizedDevice[] = [];
@@ -450,38 +473,100 @@ export async function listRecognizedDevices(
     for (let idx = 0; idx < cfgDevices.length; idx++) {
       const dev = cfgDevices[idx];
       const wasOpened = dev.opened;
+      const isBle = isBleWebHidDevice(dev);
+      const isDongle = !isBle && isDongleVidPid(dev.vendorId, dev.productId);
+      const conn: ConnectionType = isBle ? 'bt' : isDongle ? '24g' : 'usb';
+      const connLabel = conn === '24g' ? '2.4 GHz' : conn === 'bt' ? 'Bluetooth' : 'USB';
       let devId = 0;
-      try {
-        if (!wasOpened) await dev.open();
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          await dev.sendFeatureReport(0, pkt);
-          await sleep(attempt === 1 ? 18 : 30);
-          const dv = await dev.receiveFeatureReport(0);
-          const parsed = parseUsbVersionResponse(
-            new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)
-          );
-          if (parsed.valid && parsed.devId > 0) {
-            devId = parsed.devId;
-            break;
+      let battery: BatteryStatus | null = null;
+
+      if (isBle || isDongle) {
+        const rawLink = createConfigurableWebHidLink(filters);
+        let wrappedLink: HidLink | null = null;
+        try {
+          await rawLink.open(() => {}, { webHidDevice: dev } as WebHidConnectOptions);
+          if (isBle) {
+            const btLink = new BluetoothHidLink(rawLink);
+            await btLink.open(() => {});
+            wrappedLink = btLink;
+            const res = await btLink.transactFeatureReport(0, pkt, 40, 0x8f);
+            const parsed = parseUsbVersionResponse(res);
+            if (parsed.valid && parsed.devId > 0) devId = parsed.devId;
+            battery = await btLink.refreshBattery().catch(() => null);
+          } else {
+            const probe = await probeDongleLink(rawLink);
+            if (probe.isDongle) {
+              const dongleLink = new DongleHidLink(rawLink, {
+                legacyFbMode: probe.legacyFbMode,
+                initialBattery: probe.status,
+              });
+              await dongleLink.open(() => {});
+              wrappedLink = dongleLink;
+              const res = await dongleLink.transactFeatureReport(0, pkt, 15, 0x8f);
+              const parsed = parseUsbVersionResponse(res);
+              if (parsed.valid && parsed.devId > 0) devId = parsed.devId;
+              battery = await dongleLink.refreshBattery().catch(() => probe.status);
+            } else {
+              for (let attempt = 1; attempt <= 2; attempt++) {
+                await rawLink.sendFeatureReport(0, pkt);
+                await sleep(attempt === 1 ? 18 : 30);
+                const res = await rawLink.receiveFeatureReport(0);
+                const parsed = parseUsbVersionResponse(res);
+                if (parsed.valid && parsed.devId > 0) {
+                  devId = parsed.devId;
+                  break;
+                }
+              }
+            }
+          }
+        } catch {
+          // wireless device may be asleep, busy, or disconnected
+        } finally {
+          if (wrappedLink) {
+            if (!wasOpened) {
+              await wrappedLink.close().catch(() => {});
+            } else if (wrappedLink instanceof DongleHidLink || wrappedLink instanceof BluetoothHidLink) {
+              wrappedLink.stopPolling();
+            }
+          } else if (!wasOpened) {
+            await rawLink.close().catch(() => {});
           }
         }
-      } catch {
-        // device may be busy or disconnected
-      } finally {
-        if (!wasOpened && dev.opened) {
-          await dev.close().catch(() => {});
+      } else {
+        try {
+          if (!wasOpened) await dev.open();
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            await dev.sendFeatureReport(0, pkt);
+            await sleep(attempt === 1 ? 18 : 30);
+            const dv = await dev.receiveFeatureReport(0);
+            const parsed = parseUsbVersionResponse(
+              new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)
+            );
+            if (parsed.valid && parsed.devId > 0) {
+              devId = parsed.devId;
+              break;
+            }
+          }
+        } catch {
+          // device may be busy or disconnected
+        } finally {
+          if (!wasOpened && dev.opened) {
+            await dev.close().catch(() => {});
+          }
         }
       }
 
       if (devId > 0) {
-        const hasTelemetry = allDevices.some(
-          (t) =>
-            t.vendorId === dev.vendorId &&
-            t.productId === dev.productId &&
-            t.collections.some(
-              (c) => c.usagePage === CONFIG_USAGE_PAGE && c.usage === TELEMETRY_USAGE
-            )
-        );
+        const hasTelemetry =
+          conn === 'usb' &&
+          allDevices.some(
+            (t) =>
+              t.vendorId === dev.vendorId &&
+              t.productId === dev.productId &&
+              t.collections.some(
+                (c) => c.usagePage === CONFIG_USAGE_PAGE && c.usage === TELEMETRY_USAGE
+              )
+          );
         const mapped = mapDevIdToRecognizedDevice(
           {
             id: `webhid-${dev.vendorId}-${dev.productId}-${devId}-${idx}`,
@@ -489,7 +574,9 @@ export async function listRecognizedDevices(
             vid: dev.vendorId,
             pid: dev.productId,
             productName: dev.productName ?? '',
-            transportLabel: 'USB · WebHID',
+            transportLabel: `${connLabel} · WebHID`,
+            connectionType: conn,
+            battery: battery?.level ?? null,
             hasTelemetry,
             webDevice: dev,
           },

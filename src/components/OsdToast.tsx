@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Gamepad2 } from 'lucide-react';
+import { BatteryLow, Gamepad2, Layers } from 'lucide-react';
 import { isTauriDesktop } from '../protocol/desktopHid';
 
 interface OsdToastPayload {
@@ -7,6 +7,8 @@ interface OsdToastPayload {
   subtitle: string;
   active: boolean;
   seq: number;
+  kind?: 'gamepad' | 'profile' | 'battery';
+  badgeText?: string;
 }
 
 export const OsdToast: React.FC = () => {
@@ -54,12 +56,22 @@ export const OsdToast: React.FC = () => {
         <div className="flex min-w-0 items-center gap-2.5">
           <div
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-              payload.active
-                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
-                : 'border-zinc-700/80 bg-zinc-900 text-zinc-400'
+              payload.kind === 'battery'
+                ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                : payload.kind === 'profile'
+                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-300'
+                  : payload.active
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                    : 'border-zinc-700/80 bg-zinc-900 text-zinc-400'
             }`}
           >
-            <Gamepad2 className="h-4 w-4" />
+            {payload.kind === 'battery' ? (
+              <BatteryLow className="h-4 w-4" />
+            ) : payload.kind === 'profile' ? (
+              <Layers className="h-4 w-4" />
+            ) : (
+              <Gamepad2 className="h-4 w-4" />
+            )}
           </div>
           <div className="min-w-0">
             <div className="truncate text-[12.5px] font-bold leading-tight text-zinc-100">
@@ -72,12 +84,16 @@ export const OsdToast: React.FC = () => {
         </div>
         <span
           className={`shrink-0 rounded-full px-2.5 py-0.5 font-mono text-[10.5px] font-bold ${
-            payload.active
-              ? 'bg-emerald-400 text-zinc-950 shadow shadow-emerald-500/25'
-              : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
+            payload.kind === 'battery'
+              ? 'bg-amber-400 text-zinc-950 shadow shadow-amber-500/25'
+              : payload.kind === 'profile'
+                ? 'bg-sky-400 text-zinc-950 shadow shadow-sky-500/25'
+                : payload.active
+                  ? 'bg-emerald-400 text-zinc-950 shadow shadow-emerald-500/25'
+                  : 'border border-zinc-700 bg-zinc-900 text-zinc-400'
           }`}
         >
-          {payload.active ? 'ON' : 'OFF'}
+          {payload.badgeText ?? (payload.active ? 'ON' : 'OFF')}
         </span>
       </div>
     </div>

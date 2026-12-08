@@ -354,7 +354,14 @@ export class AkkoV509Transport implements KeyboardTransport {
         : createWebHidLink();
     }
     await this.link.open((bytes) => this.handleReport5(bytes));
-    return this.readDeviceInfo();
+    const info = await this.readDeviceInfo();
+    if (info.deviceId !== 2704) {
+      await this.link.close().catch(() => {});
+      throw new Error(
+        `Device ID mismatch for AkkoV509Transport: expected 2704 (MOD007S V3 HE / YOTD V2), got ${info.deviceId}.`
+      );
+    }
+    return info;
   }
 
   async disconnect(): Promise<void> {
@@ -646,7 +653,8 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   private parseDeviceInfo(r: Uint8Array): DeviceInfo {
-    const deviceId = r[1] | (r[2] << 8);
+    const deviceId =
+      ((r[1] ?? 0) | ((r[2] ?? 0) << 8) | ((r[3] ?? 0) << 16) | ((r[4] ?? 0) << 24)) >>> 0;
     const resolvedId = deviceId || 2704;
     const fwVerNum = r[7] | (r[8] << 8);
     const validVer = r[0] === 0x8f && fwVerNum >= 0x100 && fwVerNum <= 0x9999;
@@ -672,10 +680,25 @@ export class AkkoV509Transport implements KeyboardTransport {
       vid: this.link.vid ?? AKKO_VID,
       pid: this.link.pid ?? AKKO_PID,
       connectionType: getLinkConnectionType(this.link),
+      profileMaxTravelMm: 3.55,
+      precisionStepMm: 0.005,
       capabilities: {
         allowBootloader: true,
         requiresCalibrationWarning: false,
         usbWiredOnly: true,
+        supportsSnapKey: true,
+        supportsTopDeadzone: true,
+        supportsSwitchTypes: true,
+        supportsRtStabilizer: true,
+        supportsFalsetouchGuard: true,
+        supportsPollingRate: true,
+        maxProfiles: 4,
+        fnLayerCount: 2,
+        supportsSideLed: false,
+        supportsWireless: false,
+        supportsRawAdc: true,
+        supportsPerKeyRgb: true,
+        modTapTickMs: 5,
       },
     };
   }

@@ -29,6 +29,14 @@ function toHex(bytes: Uint8Array, limit = 18): string {
   return bytes.length > limit ? `${s} …` : s;
 }
 
+interface MockProfileBank {
+  keys: Record<number, KeyHallConfig>;
+  rgb: RgbSettings;
+  perKeyRgb: Record<number, RgbColor>;
+  baseMap: Record<number, number>;
+  actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
+}
+
 export class MockAkkoTransport implements KeyboardTransport {
   private connected = false;
   private logListeners = new Set<(e: PacketLogEntry) => void>();
@@ -37,21 +45,29 @@ export class MockAkkoTransport implements KeyboardTransport {
   private liveTravel: Record<number, number> = {};
   private liveAdc: Record<number, number> = {};
   private macroFlash: Record<number, Uint8Array> = {};
-  private state: KeyboardSnapshot;
+  private profileBanks: MockProfileBank[] = [];
+  private fnByOs: Record<'win' | 'mac', { fn1: Record<number, number>; fn2: Record<number, number> }> = {
+    win: { fn1: {}, fn2: {} },
+    mac: { fn1: {}, fn2: {} },
+  };
+  private state!: KeyboardSnapshot;
 
   readonly isSimulator = true;
 
   constructor() {
+    this.initFactoryState();
+  }
+
+  private buildProfileBank(profileIndex: number): MockProfileBank {
     const keys: Record<number, KeyHallConfig> = {};
     const perKeyRgb: Record<number, RgbColor> = {};
     const baseMap: Record<number, number> = {};
-    const fn1Map: Record<number, number> = {};
-    const fn2Map: Record<number, number> = {};
 
     for (const k of UK_ISO_KEYS) {
       const isWasd = WASD_INDICES.includes(k.keyIdx);
       const isA = k.keyIdx === 9;
       const isD = k.keyIdx === 21;
+      const useGamingPreset = profileIndex === 0;
       perKeyRgb[k.keyIdx] = isWasd
         ? { r: 245, g: 158, b: 11 }
         : k.category === 'nav'
@@ -59,40 +75,119 @@ export class MockAkkoTransport implements KeyboardTransport {
           : { r: 24, g: 28, b: 38 };
       keys[k.keyIdx] = {
         keyIdx: k.keyIdx,
-        actuationUnits: isWasd ? 60 : 320,
-        releaseUnits: isWasd ? 60 : 320,
-        rtPressUnits: isWasd ? 30 : 60,
-        rtReleaseUnits: isWasd ? 30 : 60,
-        rtEnabled: isWasd,
-        mode: isA || isD ? 7 : 0,
+        actuationUnits: useGamingPreset && isWasd ? 60 : 320,
+        releaseUnits: useGamingPreset && isWasd ? 60 : 320,
+        rtPressUnits: useGamingPreset && isWasd ? 30 : 60,
+        rtReleaseUnits: useGamingPreset && isWasd ? 30 : 60,
+        rtEnabled: useGamingPreset && isWasd,
+        mode: useGamingPreset && (isA || isD) ? 7 : 0,
         topDeadzoneUnits: 0,
         bottomDeadzoneUnits: 20,
-        socdPartnerIdx: isA ? 21 : isD ? 9 : 0xff,
+        socdPartnerIdx: useGamingPreset ? (isA ? 21 : isD ? 9 : 0xff) : 0xff,
         dksActuationUnits: 200,
         dksActions: [0, 0, 0, 0],
         modTapDelay: 40,
         switchTypeId: 0x18,
       };
       baseMap[k.keyIdx] = k.defaultCode;
-      fn1Map[k.keyIdx] = DEFAULT_WIN_FN_LAYER[k.keyIdx] ?? 0;
-      fn2Map[k.keyIdx] = DEFAULT_WIN_FN_LAYER[k.keyIdx] ?? 0;
       this.liveTravel[k.keyIdx] = 0;
       this.liveAdc[k.keyIdx] = 2680 + ((k.keyIdx * 37) % 240);
     }
     for (const knob of KNOB_ACTIONS) {
       baseMap[knob.keyIdx] = knob.defaultCode;
-      fn1Map[knob.keyIdx] = 0;
-      fn2Map[knob.keyIdx] = 0;
     }
 
-    this.macroFlash[0] = encodeMacroSlot(1, textToMacroEvents('gg', 18));
+    return {
+      keys,
+      rgb: {
+        mode: 13,
+        brightness: 3,
+        speed: 2,
+        colorPreset: 8,
+        direction: 0,
+        r: 245,
+        g: 158,
+        b: 11,
+      },
+      perKeyRgb,
+      baseMap,
+      actionSlots: { 0: { ...baseMap }, 1: {}, 2: {}, 3: {} },
+    };
+  }
 
+  private buildDefaultFnLayer(osMode: 'win' | 'mac'): Record<number, number> {
+    const defaults = osMode === 'mac' ? DEFAULT_MAC_FN_LAYER : DEFAULT_WIN_FN_LAYER;
+    const map: Record<number, number> = {};
+    for (const k of UK_ISO_KEYS) map[k.keyIdx] = defaults[k.keyIdx] ?? 0;
+    for (const knob of KNOB_ACTIONS) map[knob.keyIdx] = 0;
+    return map;
+  }
+
+  private syncActiveBankToState() {
+    const prof = this.state.settings.profile & 3;
+    const bank = this.profileBanks[prof];
+    const osFn = this.fnByOs[this.state.settings.osMode];
+    this.state.keys = bank.keys;
+    this.state.rgb = bank.rgb;
+    this.state.perKeyRgb = bank.perKeyRgb;
+    this.state.keymaps = {
+      base: bank.baseMap,
+      fn1: osFn.fn1,
+      fn2: osFn.fn2,
+    };
+    this.state.actionSlots = bank.actionSlots;
+  }
+
+  private initFactoryState() {
+    this.profileBanks = [0, 1, 2, 3].map((p) => this.buildProfileBank(p));
+    this.fnByOs = {
+      win: {
+        fn1: this.buildDefaultFnLayer('win'),
+        fn2: this.buildDefaultFnLayer('win'),
+      },
+      mac: {
+        fn1: this.buildDefaultFnLayer('mac'),
+        fn2: this.buildDefaultFnLayer('mac'),
+      },
+    };
+    this.macroFlash = {
+      0: encodeMacroSlot(1, textToMacroEvents('gg', 18)),
+    };
+
+    const bank0 = this.profileBanks[0];
     this.state = {
       info: {
         deviceId: 2704,
         firmwareVersion: 'V509 (Simulator)',
         protocolType: 'simulator',
         productName: 'Akko MOD007S V3 HE UK',
+        travelMultiplier: 200,
+        layoutMode: 'mod007-iso',
+        boardTier: 'proven',
+        company: 'akko',
+        vid: 0x3151,
+        pid: 0x5029,
+        connectionType: 'usb',
+        profileMaxTravelMm: 3.55,
+        precisionStepMm: 0.005,
+        capabilities: {
+          allowBootloader: true,
+          requiresCalibrationWarning: false,
+          usbWiredOnly: true,
+          supportsSnapKey: true,
+          supportsTopDeadzone: true,
+          supportsSwitchTypes: true,
+          supportsRtStabilizer: true,
+          supportsFalsetouchGuard: true,
+          supportsPollingRate: true,
+          maxProfiles: 4,
+          fnLayerCount: 2,
+          supportsSideLed: false,
+          supportsWireless: false,
+          supportsRawAdc: true,
+          supportsPerKeyRgb: true,
+          modTapTickMs: 5,
+        },
       },
       settings: {
         profile: 0,
@@ -106,20 +201,15 @@ export class MockAkkoTransport implements KeyboardTransport {
         winLock: false,
         debounceMisc: 0,
       },
-      rgb: {
-        mode: 13,
-        brightness: 3,
-        speed: 2,
-        colorPreset: 8,
-        direction: 0,
-        r: 245,
-        g: 158,
-        b: 11,
+      rgb: bank0.rgb,
+      perKeyRgb: bank0.perKeyRgb,
+      keys: bank0.keys,
+      keymaps: {
+        base: bank0.baseMap,
+        fn1: this.fnByOs.win.fn1,
+        fn2: this.fnByOs.win.fn2,
       },
-      perKeyRgb,
-      keys,
-      keymaps: { base: baseMap, fn1: fn1Map, fn2: fn2Map },
-      actionSlots: { 0: { ...baseMap }, 1: {}, 2: {}, 3: {} },
+      actionSlots: bank0.actionSlots,
     };
   }
 
@@ -175,6 +265,7 @@ export class MockAkkoTransport implements KeyboardTransport {
 
   async setProfile(profile: number): Promise<void> {
     this.state.settings.profile = profile & 3;
+    this.syncActiveBankToState();
     this.log('TX', 0x04, [profile & 3], `Set Profile ${profile}`);
   }
 
@@ -187,11 +278,8 @@ export class MockAkkoTransport implements KeyboardTransport {
     const osChanged = settings.osMode !== this.state.settings.osMode;
     this.state.settings = { ...settings };
     if (osChanged) {
-      const defaults = settings.osMode === 'mac' ? DEFAULT_MAC_FN_LAYER : DEFAULT_WIN_FN_LAYER;
-      const nextFn: Record<number, number> = {};
-      for (const k of UK_ISO_KEYS) nextFn[k.keyIdx] = defaults[k.keyIdx] ?? 0;
-      this.state.keymaps.fn1 = { ...nextFn };
-      this.state.keymaps.fn2 = { ...nextFn };
+      // Preserve custom Fn/knob edits per OS instead of overwriting with defaults
+      this.syncActiveBankToState();
     }
     this.log(
       'TX',
@@ -207,13 +295,16 @@ export class MockAkkoTransport implements KeyboardTransport {
     );
   }
 
-  async setPowerFlags(ledPowerOff: boolean, _winLock: boolean): Promise<void> {
+  async setPowerFlags(ledPowerOff: boolean, winLock: boolean): Promise<void> {
     this.state.settings.ledPowerOff = ledPowerOff;
-    this.log('TX', 0x05, [ledPowerOff ? 1 : 0, 0], 'Set LED Power Cut');
+    this.state.settings.winLock = winLock;
+    this.log('TX', 0x05, [ledPowerOff ? 1 : 0, winLock ? 1 : 0], 'Set Power / WinLock Flags');
   }
 
   async setRgb(rgb: RgbSettings): Promise<void> {
-    this.state.rgb = { ...rgb, direction: rgb.direction ?? 0 };
+    const next = { ...rgb, direction: rgb.direction ?? 0 };
+    this.profileBanks[this.state.settings.profile & 3].rgb = next;
+    this.state.rgb = next;
     const optionByte = (((rgb.direction ?? 0) & 0x0f) << 4) | (rgb.colorPreset & 0x0f);
     this.log(
       'TX',
@@ -224,7 +315,9 @@ export class MockAkkoTransport implements KeyboardTransport {
   }
 
   async writePerKeyRgb(colors: Record<number, RgbColor>, slot = 0): Promise<void> {
-    this.state.perKeyRgb = structuredClone(colors);
+    const cloned = structuredClone(colors);
+    this.profileBanks[this.state.settings.profile & 3].perKeyRgb = cloned;
+    this.state.perKeyRgb = cloned;
     this.log('TX', 0x0c, [slot, 0xff, 6, 48, 1], 'Write Per-Key RGB (384B commit)');
   }
 
@@ -255,17 +348,18 @@ export class MockAkkoTransport implements KeyboardTransport {
   }
 
   async readKeymapLayer(
-    _profile: number,
+    profile: number,
     osMode: 'win' | 'mac',
     layer: KeymapLayerId
   ): Promise<Record<number, number>> {
     if (layer === 'base') {
-      this.log('RX', 0x8a, [0, 0xff, 0, 0], 'Read Base Keymap');
-    } else {
-      const fnIdx = layer === 'fn2' ? 1 : 0;
-      this.log('RX', 0x90, [osMode === 'mac' ? 1 : 0, fnIdx, 0xff, 0], `Read ${osMode.toUpperCase()} Fn${fnIdx + 1}`);
+      const bank = this.profileBanks[profile & 3];
+      this.log('RX', 0x8a, [profile & 3, 0xff, 0, 0], 'Read Base Keymap');
+      return structuredClone(bank.baseMap);
     }
-    return structuredClone(this.state.keymaps[layer]);
+    const fnIdx = layer === 'fn2' ? 1 : 0;
+    this.log('RX', 0x90, [osMode === 'mac' ? 1 : 0, fnIdx, 0xff, 0], `Read ${osMode.toUpperCase()} Fn${fnIdx + 1}`);
+    return structuredClone(this.fnByOs[osMode][layer]);
   }
 
   async writeKeymapEntry(
@@ -276,11 +370,13 @@ export class MockAkkoTransport implements KeyboardTransport {
     code: number,
     _currentLayerMap: Record<number, number>
   ): Promise<void> {
-    this.state.keymaps[layer][keyIdx] = code;
     if (layer === 'base') {
-      this.state.actionSlots[0][keyIdx] = code;
+      const bank = this.profileBanks[profile & 3];
+      bank.baseMap[keyIdx] = code;
+      bank.actionSlots[0][keyIdx] = code;
       this.log('TX', 0x0a, [profile, keyIdx, 0, 4, 1, 0], `Remap Base k${keyIdx}`);
     } else {
+      this.fnByOs[osMode][layer][keyIdx] = code;
       const fnIdx = layer === 'fn2' ? 1 : 0;
       this.log('TX', 0x10, [osMode === 'mac' ? 1 : 0, fnIdx, 0xff, 9, 8, 1], `Write ${osMode.toUpperCase()} Fn${fnIdx + 1} k${keyIdx}`);
     }
@@ -292,19 +388,21 @@ export class MockAkkoTransport implements KeyboardTransport {
     keyIdx: number,
     code: number
   ): Promise<void> {
-    this.state.actionSlots[slot][keyIdx] = code;
-    if (slot === 0) this.state.keymaps.base[keyIdx] = code;
+    const bank = this.profileBanks[profile & 3];
+    bank.actionSlots[slot][keyIdx] = code;
+    if (slot === 0) bank.baseMap[keyIdx] = code;
     this.log('TX', 0x0a, [profile, keyIdx, 0, 4, 1, slot], `Action Slot S${slot} k${keyIdx}`);
   }
 
   async readDksKeyConfig(
-    _profile: number,
+    profile: number,
     keyIdx: number
   ): Promise<{
     dksActions: [number, number, number, number];
     slots: Record<1 | 2 | 3, number>;
   }> {
-    const cfg = this.state.keys[keyIdx];
+    const bank = this.profileBanks[profile & 3];
+    const cfg = bank.keys[keyIdx];
     const actions: [number, number, number, number] = cfg
       ? [...cfg.dksActions]
       : [0, 0, 0, 0];
@@ -312,9 +410,9 @@ export class MockAkkoTransport implements KeyboardTransport {
     return {
       dksActions: actions,
       slots: {
-        1: this.state.actionSlots[1][keyIdx] ?? 0,
-        2: this.state.actionSlots[2][keyIdx] ?? 0,
-        3: this.state.actionSlots[3][keyIdx] ?? 0,
+        1: bank.actionSlots[1][keyIdx] ?? 0,
+        2: bank.actionSlots[2][keyIdx] ?? 0,
+        3: bank.actionSlots[3][keyIdx] ?? 0,
       },
     };
   }
@@ -381,6 +479,7 @@ export class MockAkkoTransport implements KeyboardTransport {
   }
 
   async factoryReset(): Promise<void> {
+    this.initFactoryState();
     this.log('TX', 0x01, [], 'Factory Reset (Simulated)');
   }
 

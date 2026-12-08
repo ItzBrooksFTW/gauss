@@ -32,6 +32,7 @@ import {
   parseClassZFeatureList,
   parseUsbVersionResponse,
   resolveFallbackTravelMultiplier,
+  translateColorPresetFromWire,
 } from './packets';
 import type { RongyuanBoardProfile, RongyuanMatrixSlot } from './types';
 import { getLinkConnectionType } from './wirelessLink';
@@ -164,8 +165,10 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     const val = bytes[1] ?? 0;
     const sub = bytes[2] ?? 0;
     if (code === 0x01) {
-      this.emitLog('IN', '0x01', bytes, `Hardware Profile -> P${(val & 3) + 1}`);
-      this.emitHwEvent({ kind: 'profile', profile: val & 3 });
+      const maxProf = Math.max(1, Math.min(4, this.profile.layers || 4));
+      const prof = Math.max(0, Math.min(maxProf - 1, val & 3));
+      this.emitLog('IN', '0x01', bytes, `Hardware Profile -> P${prof + 1}`);
+      this.emitHwEvent({ kind: 'profile', profile: prof });
     } else if (code === 0x03) {
       if (sub === 8) {
         const fnLayer = (val & 1) as 0 | 1;
@@ -192,7 +195,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       this.emitLog('IN', '0x06', bytes, `Hardware RGB Brightness -> ${Math.min(4, val)}`);
       this.emitHwEvent({ kind: 'rgbBrightness', brightness: Math.min(4, val) });
     } else if (code === 0x07) {
-      const colorPreset = val & 0x0f;
+      const colorPreset = translateColorPresetFromWire(val & 0x0f, this.profile.rgbConstants);
       const direction = (val >> 4) & 0x0f;
       this.emitLog('IN', '0x07', bytes, `Hardware RGB Option -> color=${colorPreset} dir=${direction}`);
       this.emitHwEvent({ kind: 'rgbColorPreset', colorPreset, direction });
@@ -247,42 +250,58 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       if (!this.link.isOpen) throw new Error('Keyboard not connected');
       await this.waitForFlashCooldown();
 
-      const packets = items.map((it) =>
-        buildRongyuanPacket(it.cmd, it.args ?? [], it.dataOffset8 ?? [])
-      );
-      if (this.logListeners.size > 0) {
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          this.emitLog(
-            'TX',
-            `0x${it.cmd.toString(16).toUpperCase().padStart(2, '0')}`,
-            packets[i],
-            it.note
-          );
-        }
-      }
-
-      const hasFlashCommit = items.some((it) =>
-        RongyuanConfigTransport.isFlashCommitWrite(it.cmd, it.args ?? [])
-      );
       const interDelay = this.isSimulator ? 0 : (opts?.interDelayMs ?? 12);
-      const finalDelay = this.isSimulator
-        ? 0
-        : (opts?.commitDelayMs ?? (hasFlashCommit ? 120 : 18));
+      const commitDelay = this.isSimulator ? 0 : (opts?.commitDelayMs ?? 120);
+      const nonCommitFinalDelay = this.isSimulator ? 0 : (opts?.commitDelayMs ?? 18);
 
-      if (this.link.sendFeatureBatch) {
-        await this.link.sendFeatureBatch(0, packets, interDelay, finalDelay);
-      } else {
-        for (let i = 0; i < packets.length; i++) {
-          await this.link.sendFeatureReport(0, packets[i]);
-          const delay = i === packets.length - 1 ? finalDelay : interDelay;
-          if (delay > 0) await sleep(delay);
+      // Split into sub-batches ending at any flash-commit packet so every flash write gets its full settle delay
+      let segStart = 0;
+      while (segStart < items.length) {
+        let segEnd = segStart;
+        while (segEnd < items.length - 1) {
+          const it = items[segEnd];
+          if (RongyuanConfigTransport.isFlashCommitWrite(it.cmd, it.args ?? [])) break;
+          segEnd++;
         }
-      }
+        const segment = items.slice(segStart, segEnd + 1);
+        const lastItem = segment[segment.length - 1];
+        const lastIsCommit = RongyuanConfigTransport.isFlashCommitWrite(
+          lastItem.cmd,
+          lastItem.args ?? []
+        );
 
-      this.lastWriteAt = Date.now();
-      if (hasFlashCommit) {
-        this.lastFlashCommitAt = this.lastWriteAt;
+        const packets = segment.map((it) =>
+          buildRongyuanPacket(it.cmd, it.args ?? [], it.dataOffset8 ?? [])
+        );
+        if (this.logListeners.size > 0) {
+          for (let i = 0; i < segment.length; i++) {
+            const it = segment[i];
+            this.emitLog(
+              'TX',
+              `0x${it.cmd.toString(16).toUpperCase().padStart(2, '0')}`,
+              packets[i],
+              it.note
+            );
+          }
+        }
+
+        const finalDelay = lastIsCommit ? commitDelay : nonCommitFinalDelay;
+
+        if (this.link.sendFeatureBatch) {
+          await this.link.sendFeatureBatch(0, packets, interDelay, finalDelay);
+        } else {
+          for (let i = 0; i < packets.length; i++) {
+            await this.link.sendFeatureReport(0, packets[i]);
+            const delay = i === packets.length - 1 ? finalDelay : interDelay;
+            if (delay > 0) await sleep(delay);
+          }
+        }
+
+        this.lastWriteAt = Date.now();
+        if (lastIsCommit) {
+          this.lastFlashCommitAt = this.lastWriteAt;
+        }
+        segStart = segEnd + 1;
       }
     });
   }
@@ -496,6 +515,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       pid: this.profile.pid,
       connectionType: getLinkConnectionType(this.link),
       profileMaxTravelMm: this.profile.travelSetting.maxTravelMm,
+      precisionStepMm: this.profile.travelSetting.precisionStepMm,
       capabilities: {
         allowBootloader: false,
         requiresCalibrationWarning: true,
@@ -515,6 +535,12 @@ export class RongyuanConfigTransport implements KeyboardTransport {
         maxProfiles: Math.max(1, Math.min(4, this.profile.layers || 4)),
         fnLayerCount: Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2)),
         supportsSideLed: Boolean(this.profile.capabilities.supportsSideLed),
+        supportsRawAdc: false,
+        supportsPerKeyRgb: true,
+        modTapTickMs: 10,
+        ...(this.profile.rgbConstants.commonColor
+          ? { rgbCommonColor: this.profile.rgbConstants.commonColor }
+          : {}),
         ...(this.profile.capabilities.screen ? { screen: this.profile.capabilities.screen } : {}),
       },
     };
@@ -561,7 +587,10 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       const ledPowerOff = this.profile.capabilities.classO8
         ? (rPwr[3] ?? 0) === 1
         : (rPwr[1] ?? 0) !== 0;
-      const powerSave = (rPwr[1] ?? 0) === 1;
+      const powerSave = this.profile.capabilities.classO8
+        ? (rPwr[3] ?? 0) === 1
+        : (rPwr[1] ?? 0) === 1;
+      const winLock = (rPwr[2] ?? 0) !== 0;
       this.link.batterySource?.setPowerSave?.(powerSave);
 
       return {
@@ -572,6 +601,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
         stabilizerLevel: rSys[4] ?? 0,
         wasdArrowSwap: (rSys[5] ?? 0) !== 0,
         ledPowerOff,
+        winLock,
         rgb: decodeRgbResponse(rRgb, this.profile.rgbConstants),
       };
     } catch {
@@ -589,7 +619,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     }
     for (let c = 0; c < chunks.length && c < 8; c++) {
       const res = chunks[c];
-      if (!res || res.length < 64) continue;
+      if (!res || res.length === 0) continue;
       for (let i = 0; i < 16; i++) {
         const keyIdx = c * 16 + i;
         if (keyIdx >= RONGYUAN_MATRIX_SLOTS) break;
@@ -825,15 +855,15 @@ export class RongyuanConfigTransport implements KeyboardTransport {
               dksBulk[384 + idx] ?? 0,
             ]
           : [0, 0, 0, 0],
-        modTapDelay: mtT[idx] ?? 40,
+        modTapDelay: mtT[idx] ?? 20,
         switchTypeId: swT[idx] || 0x18,
       };
     }
 
-    // 3. Per-key custom RGB (GET_USERPIC = 0x8C, 6 chunks = 384 bytes)
+    // 3. Per-key custom RGB (GET_USERPIC = 0x8C, bulk flag 0xFF at args[1], 6 chunks = 384 bytes)
     const rgbPicReqs = Array.from({ length: 6 }, (_, c) => ({
       cmd: 0x8c,
-      args: [0, c],
+      args: [0, 0xff, c],
       note: `Get Per-Key RGB #${c}`,
     }));
     const rgbPicChunks = await this.transactBatch(rgbPicReqs);
@@ -853,11 +883,30 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       }
     }
 
-    // 4. Keymaps (Base + Fn1 + Fn2)
+    // 4. Keymaps (Base + Fn1 + optional Fn2)
+    const fnLayerCount = info.capabilities?.fnLayerCount ?? 2;
     const [baseMap, fn1Map, fn2Map] = await Promise.all([
       this.readKeymapLayer(profile, osMode, 'base'),
       this.readKeymapLayer(profile, osMode, 'fn1'),
-      this.readKeymapLayer(profile, osMode, 'fn2'),
+      fnLayerCount >= 2 ? this.readKeymapLayer(profile, osMode, 'fn2') : Promise.resolve({}),
+    ]);
+
+    // 4b. Conditionally read DKS / Mod-Tap action sub-layers 1..3 via 0x8A
+    const hasDksOrMt = Object.values(keys).some((k) => k.mode === 2 || k.mode === 3);
+    const hasDks = Object.values(keys).some((k) => k.mode === 2);
+    const readActionSubLayer = async (subLayer: 1 | 2 | 3): Promise<Record<number, number>> => {
+      const reqs = Array.from({ length: 8 }, (_, chunk) => ({
+        cmd: 0x8a,
+        args: [profile & 3, 0xff, chunk, subLayer],
+        note: `Get Action Slot S${subLayer} P${profile + 1} #${chunk}`,
+      }));
+      const chunks = await this.transactBatch(reqs);
+      return this.decodeKeymapChunks(chunks);
+    };
+    const [slot1Map, slot2Map, slot3Map] = await Promise.all([
+      hasDksOrMt ? readActionSubLayer(1) : Promise.resolve<Record<number, number>>({}),
+      hasDks ? readActionSubLayer(2) : Promise.resolve<Record<number, number>>({}),
+      hasDks ? readActionSubLayer(3) : Promise.resolve<Record<number, number>>({}),
     ]);
 
     // Optional side LED strip settings (GET_SLEDPARAM = 0x88)
@@ -873,7 +922,6 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       }
     }
 
-    const emptySlot: Record<number, number> = {};
     return {
       info,
       settings,
@@ -882,13 +930,16 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       perKeyRgb,
       keys,
       keymaps: { base: baseMap, fn1: fn1Map, fn2: fn2Map },
-      actionSlots: { 0: baseMap, 1: emptySlot, 2: emptySlot, 3: emptySlot },
+      actionSlots: { 0: baseMap, 1: slot1Map, 2: slot2Map, 3: slot3Map },
       slots: this.slots,
+      defaultFnKeymaps: { win: this.defaultFnWinMap, mac: this.defaultFnMacMap },
     };
   }
 
   async setProfile(profile: number): Promise<void> {
-    await this.sendOnly(0x04, [profile & 3], `Set Profile ${profile}`);
+    const maxProf = Math.max(1, Math.min(4, this.profile.layers || 4));
+    const p = Math.max(0, Math.min(maxProf - 1, Math.trunc(profile)));
+    await this.sendOnly(0x04, [p], `Set Profile ${p}`);
   }
 
   async setPollingRate(code: number): Promise<void> {
@@ -909,20 +960,21 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     );
   }
 
-  async setPowerFlags(ledPowerOff: boolean, _winLock: boolean): Promise<void> {
+  async setPowerFlags(ledPowerOff: boolean, winLock: boolean): Promise<void> {
+    const winLockByte = winLock ? 1 : 0;
     if (this.profile.capabilities.classO8) {
-      // Verified from 4127feb6.js class o8: buf[3] = enabled ? 1 : 0
+      // Verified from 4127feb6.js class o8: buf[2] = winLock, buf[3] = ledPowerOff
       await this.sendOnly(
         0x05,
-        [0, 0, ledPowerOff ? 1 : 0],
-        `Set LED Power Cut (o8) (${ledPowerOff ? 'ON' : 'OFF'})`
+        [0, winLockByte, ledPowerOff ? 1 : 0],
+        `Set Power Flags (o8) (LED off=${ledPowerOff ? 'ON' : 'OFF'}, WinLock=${winLock ? 'ON' : 'OFF'})`
       );
       return;
     }
     await this.sendOnly(
       0x05,
-      [ledPowerOff ? 1 : 0, 0],
-      `Set LED Power Cut (${ledPowerOff ? 'ON' : 'OFF'})`
+      [ledPowerOff ? 1 : 0, winLockByte],
+      `Set Power Flags (LED off=${ledPowerOff ? 'ON' : 'OFF'}, WinLock=${winLock ? 'ON' : 'OFF'})`
     );
   }
 
@@ -962,11 +1014,28 @@ export class RongyuanConfigTransport implements KeyboardTransport {
   }
 
   async setScreenLanguage(isChinese: boolean): Promise<void> {
-    if (!this.profile.capabilities.screen?.canSwitchLanguage) return;
+    const screen = this.profile.capabilities.screen;
+    if (!screen) return;
+    if (screen.canMultiLanguageSwitch && !screen.canSwitchLanguage) {
+      await this.setScreenLanguageIndex(isChinese ? 1 : 0);
+      return;
+    }
+    if (!screen.canSwitchLanguage) return;
     await this.sendOnly(
       0x27,
       [isChinese ? 1 : 0],
       `Set Screen Language (${isChinese ? 'ZH' : 'EN'})`
+    );
+  }
+
+  async setScreenLanguageIndex(langIndex: number): Promise<void> {
+    const screen = this.profile.capabilities.screen;
+    if (!screen?.canMultiLanguageSwitch) return;
+    const idx = Math.max(0, Math.min(255, Math.trunc(langIndex)));
+    await this.sendOnly(
+      0x2f,
+      [idx],
+      `Set Screen Language Index (0x2F -> ${idx})`
     );
   }
 
@@ -979,6 +1048,12 @@ export class RongyuanConfigTransport implements KeyboardTransport {
   ): Promise<void> {
     const spec = this.profile.capabilities.screen;
     if (!spec) throw new Error('This keyboard does not have a supported onboard screen.');
+    if (spec.mode !== '16') {
+      throw new Error(`Unsupported screen color mode '${spec.mode}' (only 16-bit RGB565 is supported).`);
+    }
+    if (layerIndex < 0 || layerIndex >= Math.max(1, spec.layers)) {
+      throw new Error(`Invalid screen layer index ${layerIndex} (board supports ${spec.layers} layer(s)).`);
+    }
     if (width !== spec.width || height !== spec.height) {
       throw new Error(`Expected ${spec.width}×${spec.height} image, got ${width}×${height}.`);
     }
@@ -1070,10 +1145,10 @@ export class RongyuanConfigTransport implements KeyboardTransport {
   }
 
   async writePerKeyRgb(colors: Record<number, RgbColor>, slot = 0): Promise<void> {
-    // Read-modify-write on GET_USERPIC (0x8C) so unmapped LEDs are preserved
+    // Read-modify-write on GET_USERPIC (0x8C, bulk flag 0xFF at args[1]) so unmapped LEDs are preserved
     const readReqs = Array.from({ length: 6 }, (_, c) => ({
       cmd: 0x8c,
-      args: [slot & 3, c],
+      args: [slot & 3, 0xff, c],
       note: `RMW Read Per-Key RGB #${c}`,
     }));
     const existing = await this.transactBatch(readReqs);
@@ -1126,6 +1201,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       sub: number;
       keyIdx: number;
       bytes: number[];
+      prevBytes: number[];
       kind: 'u16' | 'u8' | 'dks4';
       label: string;
     }[]
@@ -1133,7 +1209,40 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     if (ops.length === 0) return;
 
     const MAX_ATTEMPTS = 3;
+    const POLL_GAPS_MS = this.isSimulator ? [0] : [0, 80, 120, 160, 220, 300];
     let pending = ops;
+    let prevAttemptSignature: Map<string, string> | null = null;
+
+    // Build deduplicated 0xE5 readback requests covering every op in this batch
+    const reqMap = new Map<string, { cmd: number; args: number[]; note: string }>();
+    for (const op of ops) {
+      if (op.kind === 'dks4') {
+        const k = `dks:${op.keyIdx}`;
+        if (!reqMap.has(k)) {
+          reqMap.set(k, {
+            cmd: 0xe5,
+            args: [0x08, 0, op.keyIdx & 0xff],
+            note: `Verify DKS k${op.keyIdx}`,
+          });
+        }
+      } else {
+        const perPage = op.kind === 'u16' ? 32 : 64;
+        const page = Math.floor(op.keyIdx / perPage);
+        const k = `${op.sub}:${page}`;
+        if (!reqMap.has(k)) {
+          reqMap.set(k, {
+            cmd: 0xe5,
+            args: [op.sub, 1, page],
+            note: `Verify 0x${op.sub.toString(16)} p${page}`,
+          });
+        }
+      }
+    }
+    const reqKeys = [...reqMap.keys()];
+    const verifyReqs = [
+      { cmd: 0x8f, note: 'Wait MCU ready' },
+      ...reqKeys.map((k) => reqMap.get(k)!),
+    ];
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       const writeItems = pending.map((op, idx) => {
@@ -1146,76 +1255,118 @@ export class RongyuanConfigTransport implements KeyboardTransport {
         };
       });
       await this.sendBatch(writeItems, {
-        interDelayMs: 12,
-        commitDelayMs: 120,
+        interDelayMs: attempt === 1 ? 12 : 12 + (attempt - 1) * 6,
+        commitDelayMs: attempt === 1 ? 120 : 150,
       });
 
-      // Readback verification via deduplicated GET_MULTI_MAGNETISM (0xE5)
-      const reqMap = new Map<string, { cmd: number; args: number[]; note: string }>();
-      for (const op of pending) {
-        if (op.kind === 'dks4') {
-          const k = `dks:${op.keyIdx}`;
-          if (!reqMap.has(k)) {
-            reqMap.set(k, {
-              cmd: 0xe5,
-              args: [0x08, 0, op.keyIdx & 0xff],
-              note: `Verify DKS k${op.keyIdx}`,
-            });
-          }
-        } else {
-          const perPage = op.kind === 'u16' ? 32 : 64;
-          const page = Math.floor(op.keyIdx / perPage);
-          const k = `${op.sub}:${page}`;
-          if (!reqMap.has(k)) {
-            reqMap.set(k, {
-              cmd: 0xe5,
-              args: [op.sub, 1, page],
-              note: `Verify 0x${op.sub.toString(16)} p${page}`,
-            });
-          }
+      let lastResponses: Uint8Array[] = [];
+      let lastMismatched: { op: (typeof ops)[number]; actual: number[] }[] = [];
+      let lastSignature = new Map<string, string>();
+
+      for (let poll = 0; poll < POLL_GAPS_MS.length; poll++) {
+        if (POLL_GAPS_MS[poll] > 0) {
+          await sleep(POLL_GAPS_MS[poll]);
         }
-      }
 
-      const reqKeys = [...reqMap.keys()];
-      const responses = await this.transactBatch(reqKeys.map((k) => reqMap.get(k)!), true);
-      const resByKey = new Map<string, Uint8Array>();
-      reqKeys.forEach((k, i) => resByKey.set(k, responses[i]));
+        const responses = await this.transactBatch(verifyReqs, true);
+        lastResponses = responses;
+        const r8f = responses[0];
 
-      const mismatched: typeof pending = [];
-      for (const op of pending) {
-        if (op.kind === 'dks4') {
-          const res = resByKey.get(`dks:${op.keyIdx}`);
-          const ok =
+        // Guard against a stale 0x8F response leaking into any 0xE5 chunk while flash is busy
+        let staleChunk = false;
+        const resByKey = new Map<string, Uint8Array>();
+        for (let i = 0; i < reqKeys.length; i++) {
+          const res = responses[i + 1];
+          if (
             res &&
-            res[0] === op.bytes[0] &&
-            res[1] === op.bytes[1] &&
-            res[2] === op.bytes[2] &&
-            res[3] === op.bytes[3];
-          if (!ok) mismatched.push(op);
-        } else if (op.kind === 'u16') {
-          const page = Math.floor(op.keyIdx / 32);
-          const off = (op.keyIdx % 32) * 2;
-          const res = resByKey.get(`${op.sub}:${page}`);
-          const ok = res && res[off] === op.bytes[0] && res[off + 1] === op.bytes[1];
-          if (!ok) mismatched.push(op);
-        } else {
-          const page = Math.floor(op.keyIdx / 64);
-          const off = op.keyIdx % 64;
-          const res = resByKey.get(`${op.sub}:${page}`);
-          const ok = res && res[off] === op.bytes[0];
-          if (!ok) mismatched.push(op);
+            r8f &&
+            res.length >= 4 &&
+            r8f.length >= 4 &&
+            res[0] === 0x8f &&
+            res[1] === r8f[1] &&
+            res[2] === r8f[2]
+          ) {
+            staleChunk = true;
+            break;
+          }
+          resByKey.set(reqKeys[i], res);
         }
+        if (staleChunk) continue;
+
+        const mismatched: { op: (typeof ops)[number]; actual: number[] }[] = [];
+        const currentSignature = new Map<string, string>();
+        let matchedCount = 0;
+
+        for (const op of ops) {
+          let actual: number[];
+          if (op.kind === 'dks4') {
+            const res = resByKey.get(`dks:${op.keyIdx}`);
+            actual = res ? [res[0] ?? 0, res[1] ?? 0, res[2] ?? 0, res[3] ?? 0] : [];
+          } else if (op.kind === 'u16') {
+            const page = Math.floor(op.keyIdx / 32);
+            const off = (op.keyIdx % 32) * 2;
+            const res = resByKey.get(`${op.sub}:${page}`);
+            actual = res ? [res[off] ?? 0, res[off + 1] ?? 0] : [];
+          } else {
+            const page = Math.floor(op.keyIdx / 64);
+            const off = op.keyIdx % 64;
+            const res = resByKey.get(`${op.sub}:${page}`);
+            actual = res ? [res[off] ?? 0] : [];
+          }
+
+          const opId = `${op.sub}:${op.keyIdx}`;
+          currentSignature.set(opId, actual.join(','));
+
+          const matches =
+            actual.length === op.bytes.length && actual.every((b, idx) => b === op.bytes[idx]);
+          if (matches) {
+            matchedCount += 1;
+          } else {
+            mismatched.push({ op, actual });
+          }
+        }
+
+        lastMismatched = mismatched;
+        lastSignature = currentSignature;
+
+        if (mismatched.length === 0) return;
+        if (matchedCount > 0 && poll >= 3) break;
       }
 
-      if (mismatched.length === 0) return;
+      // Accept stable firmware-clamped values across two write attempts instead of throwing false write errors
+      const allStableClamped =
+        attempt >= 2 &&
+        prevAttemptSignature !== null &&
+        lastMismatched.length > 0 &&
+        lastMismatched.every(({ op, actual }) => {
+          const opId = `${op.sub}:${op.keyIdx}`;
+          const sameAsLastAttempt = prevAttemptSignature!.get(opId) === actual.join(',');
+          const isOldValue =
+            actual.length === op.prevBytes.length &&
+            actual.every((b, idx) => b === op.prevBytes[idx]);
+          return sameAsLastAttempt && !isOldValue;
+        });
+
+      if (allStableClamped) {
+        this.emitLog(
+          'RX',
+          '0xE5',
+          lastResponses[1] ?? new Uint8Array(0),
+          `Hardware clamped ${lastMismatched.length} Hall field(s)`
+        );
+        return;
+      }
+
+      prevAttemptSignature = lastSignature;
+
       if (attempt < MAX_ATTEMPTS) {
-        pending = mismatched;
+        pending = lastMismatched.length > 0 ? lastMismatched.map((m) => m.op) : ops;
         if (!this.isSimulator) await sleep(60 * attempt);
       } else {
         throw new Error(
-          `Keyboard did not confirm ${mismatched.length} Hall setting(s) after ${MAX_ATTEMPTS} attempts (${mismatched
+          `Keyboard did not confirm ${lastMismatched.length} Hall setting(s) after ${MAX_ATTEMPTS} attempts (${lastMismatched
             .slice(0, 3)
-            .map((m) => m.label)
+            .map((m) => m.op.label)
             .join(', ')})`
         );
       }
@@ -1231,11 +1382,14 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       sub: number;
       keyIdx: number;
       bytes: number[];
+      prevBytes: number[];
       kind: 'u16' | 'u8' | 'dks4';
       label: string;
     };
     const hallOps: HallOp[] = [];
     const switchOps: HallOp[] = [];
+    const supportsTopDeadzone = this.profile.capabilities.classZ || this.fwVersionNum >= 1024;
+    const supportsSwitchTypes = this.profile.capabilities.supportsSwitchTypes !== false;
 
     for (const { keyIdx, base, next } of entries) {
       if (next.actuationUnits !== base.actuationUnits) {
@@ -1243,6 +1397,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x00,
           keyIdx,
           bytes: [next.actuationUnits & 0xff, (next.actuationUnits >> 8) & 0xff],
+          prevBytes: [base.actuationUnits & 0xff, (base.actuationUnits >> 8) & 0xff],
           kind: 'u16',
           label: `Actuation k${keyIdx}`,
         });
@@ -1252,6 +1407,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x01,
           keyIdx,
           bytes: [next.releaseUnits & 0xff, (next.releaseUnits >> 8) & 0xff],
+          prevBytes: [base.releaseUnits & 0xff, (base.releaseUnits >> 8) & 0xff],
           kind: 'u16',
           label: `Release k${keyIdx}`,
         });
@@ -1261,6 +1417,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x02,
           keyIdx,
           bytes: [next.rtPressUnits & 0xff, (next.rtPressUnits >> 8) & 0xff],
+          prevBytes: [base.rtPressUnits & 0xff, (base.rtPressUnits >> 8) & 0xff],
           kind: 'u16',
           label: `RT Press k${keyIdx}`,
         });
@@ -1270,6 +1427,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x03,
           keyIdx,
           bytes: [next.rtReleaseUnits & 0xff, (next.rtReleaseUnits >> 8) & 0xff],
+          prevBytes: [base.rtReleaseUnits & 0xff, (base.rtReleaseUnits >> 8) & 0xff],
           kind: 'u16',
           label: `RT Release k${keyIdx}`,
         });
@@ -1279,6 +1437,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x04,
           keyIdx,
           bytes: [next.dksActuationUnits & 0xff, (next.dksActuationUnits >> 8) & 0xff],
+          prevBytes: [base.dksActuationUnits & 0xff, (base.dksActuationUnits >> 8) & 0xff],
           kind: 'u16',
           label: `DKS Shallow k${keyIdx}`,
         });
@@ -1288,16 +1447,19 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x05,
           keyIdx,
           bytes: [next.modTapDelay & 0xff],
+          prevBytes: [base.modTapDelay & 0xff],
           kind: 'u8',
           label: `MT Delay k${keyIdx}`,
         });
       }
       if (next.rtEnabled !== base.rtEnabled || next.mode !== base.mode) {
         const modeByte = (next.rtEnabled ? 0x80 : 0) | (next.mode & 0x07);
+        const prevModeByte = (base.rtEnabled ? 0x80 : 0) | (base.mode & 0x07);
         hallOps.push({
           sub: 0x07,
           keyIdx,
           bytes: [modeByte],
+          prevBytes: [prevModeByte],
           kind: 'u8',
           label: `Mode/RT k${keyIdx}`,
         });
@@ -1307,6 +1469,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x09,
           keyIdx,
           bytes: [next.socdPartnerIdx & 0xff],
+          prevBytes: [base.socdPartnerIdx & 0xff],
           kind: 'u8',
           label: `SOCD Partner k${keyIdx}`,
         });
@@ -1321,16 +1484,18 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x08,
           keyIdx,
           bytes: next.dksActions.map((b) => b & 0xff),
+          prevBytes: base.dksActions.map((b) => b & 0xff),
           kind: 'dks4',
           label: `DKS Actions k${keyIdx}`,
         });
       }
-      if (next.topDeadzoneUnits !== base.topDeadzoneUnits) {
+      if (supportsTopDeadzone && next.topDeadzoneUnits !== base.topDeadzoneUnits) {
         if (this.profile.capabilities.classZ) {
           hallOps.push({
             sub: 0xfb,
             keyIdx,
             bytes: [next.topDeadzoneUnits & 0xff, (next.topDeadzoneUnits >> 8) & 0xff],
+            prevBytes: [base.topDeadzoneUnits & 0xff, (base.topDeadzoneUnits >> 8) & 0xff],
             kind: 'u16',
             label: `Top DZ(Z) k${keyIdx}`,
           });
@@ -1339,6 +1504,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
             sub: 0xfb,
             keyIdx,
             bytes: [next.topDeadzoneUnits & 0xff],
+            prevBytes: [base.topDeadzoneUnits & 0xff],
             kind: 'u8',
             label: `Top DZ k${keyIdx}`,
           });
@@ -1349,15 +1515,17 @@ export class RongyuanConfigTransport implements KeyboardTransport {
           sub: 0x06,
           keyIdx,
           bytes: [next.bottomDeadzoneUnits & 0xff, (next.bottomDeadzoneUnits >> 8) & 0xff],
+          prevBytes: [base.bottomDeadzoneUnits & 0xff, (base.bottomDeadzoneUnits >> 8) & 0xff],
           kind: 'u16',
           label: `Bottom DZ k${keyIdx}`,
         });
       }
-      if (next.switchTypeId !== base.switchTypeId) {
+      if (supportsSwitchTypes && next.switchTypeId !== base.switchTypeId) {
         switchOps.push({
           sub: 0xfc,
           keyIdx,
           bytes: [next.switchTypeId & 0xff],
+          prevBytes: [base.switchTypeId & 0xff],
           kind: 'u8',
           label: `Switch Type k${keyIdx}`,
         });
@@ -1427,6 +1595,8 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     }
 
     // Verified single-key Fn write (setFnKeyConfigSimple in 8b4d8711.js)
+    const fnLayerCount = Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2));
+    if (layer === 'fn2' && fnLayerCount < 2) return;
     const osIdx = osMode === 'mac' ? 1 : 0;
     const fnLayerIdx = layer === 'fn2' ? 1 : 0;
     await this.sendOnly(
@@ -1471,6 +1641,10 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     enabled: boolean,
     onEvent?: (ev: TelemetryEvent) => void
   ): Promise<void> {
+    if (enabled && getLinkConnectionType(this.link) !== 'usb') {
+      this.telemetryCb = null;
+      return;
+    }
     this.telemetryCb = enabled && onEvent ? onEvent : null;
     if (enabled && !this.link.hasTelemetry) {
       await this.link.ensureTelemetry((bytes) => this.handleReport5(bytes));
