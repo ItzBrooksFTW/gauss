@@ -212,7 +212,7 @@ mod win_hook {
         extra_info: usize,
     }
 
-    fn recompute_mode_mask() -> u32 {
+    pub fn recompute_mode_mask() -> u32 {
         let mut mask = 0u32;
         if FILTER_ACTIVE.load(Ordering::SeqCst) {
             mask |= MODE_FILTER;
@@ -616,6 +616,7 @@ pub fn set_gamepad_hotkey_suspended(suspended: bool) {
     #[cfg(windows)]
     {
         win_hook::GP_HOTKEY_SUSPENDED.store(suspended, Ordering::SeqCst);
+        win_hook::recompute_mode_mask();
         win_hook::post_sync_hotkeys();
     }
     #[cfg(not(windows))]

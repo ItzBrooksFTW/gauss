@@ -515,14 +515,29 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   const [installError, setInstallError] = useState<string | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
 
-  // Suspend global hotkey interception while actively recording a new shortcut
+  const onChangeHotkeyRef = useRef(onChangeHotkey);
+  onChangeHotkeyRef.current = onChangeHotkey;
+  const onCapturingHotkeyChangeRef = useRef(onCapturingHotkeyChange);
+  onCapturingHotkeyChangeRef.current = onCapturingHotkeyChange;
+  const resumeTimerRef = useRef<number | null>(null);
+
+  // Suspend global hotkey interception while actively recording a new shortcut.
+  // Uses refs for callbacks so parent re-renders never tear down & re-arm the global hotkey mid-capture.
   useEffect(() => {
     if (!recordingHotkey) return;
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
     void gamepadSetHotkeySuspended(true);
+
+    let capturedCode: string | null = null;
 
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+
+      if (e.repeat) return;
 
       if (e.code === 'Escape' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
         setRecordingHotkey(false);
@@ -566,23 +581,46 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
       }
       parts.push(mapped.name);
 
-      onChangeHotkey({ vk: mapped.vk, mods, label: parts.join(' + ') });
+      capturedCode = e.code;
+      onChangeHotkeyRef.current({ vk: mapped.vk, mods, label: parts.join(' + ') });
       setRecordingHotkey(false);
     };
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
-      void gamepadSetHotkeySuspended(false);
+      if (capturedCode) {
+        // Wait until the captured key is physically released (or 450 ms safety fallback)
+        // before re-arming the global hotkey so holding the key can never trigger Gamepad Mode.
+        const releaseCode = capturedCode;
+        let resumed = false;
+        const finishResume = () => {
+          if (resumed) return;
+          resumed = true;
+          window.removeEventListener('keyup', onKeyUp, true);
+          if (resumeTimerRef.current !== null) {
+            window.clearTimeout(resumeTimerRef.current);
+            resumeTimerRef.current = null;
+          }
+          void gamepadSetHotkeySuspended(false);
+        };
+        const onKeyUp = (ev: KeyboardEvent) => {
+          if (ev.code === releaseCode) finishResume();
+        };
+        window.addEventListener('keyup', onKeyUp, true);
+        resumeTimerRef.current = window.setTimeout(finishResume, 450);
+      } else {
+        void gamepadSetHotkeySuspended(false);
+      }
     };
-  }, [recordingHotkey, onChangeHotkey]);
+  }, [recordingHotkey]);
 
   useEffect(() => {
-    onCapturingHotkeyChange?.(recordingHotkey);
+    onCapturingHotkeyChangeRef.current?.(recordingHotkey);
     return () => {
-      onCapturingHotkeyChange?.(false);
+      onCapturingHotkeyChangeRef.current?.(false);
     };
-  }, [recordingHotkey, onCapturingHotkeyChange]);
+  }, [recordingHotkey]);
 
   const probeDriver = async () => {
     if (!hasNative) return;

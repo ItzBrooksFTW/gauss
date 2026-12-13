@@ -357,9 +357,11 @@ mod win_tray {
                 0
             }
             WM_APP_GP_HOTKEY => {
-                if let Some(st) = GLOBAL_STATE.get() {
-                    let st_clone = Arc::clone(st);
-                    std::thread::spawn(move || st_clone.toggle_gamepad_autonomous());
+                if !crate::knob_filter::is_gamepad_hotkey_suspended() {
+                    if let Some(st) = GLOBAL_STATE.get() {
+                        let st_clone = Arc::clone(st);
+                        std::thread::spawn(move || st_clone.toggle_gamepad_autonomous());
+                    }
                 }
                 0
             }

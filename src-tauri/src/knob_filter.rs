@@ -255,7 +255,7 @@ mod win_hook {
         extra_info: usize,
     }
 
-    fn recompute_mode_mask() -> u32 {
+    pub fn recompute_mode_mask() -> u32 {
         let mut mask = 0u32;
         if FILTER_ACTIVE.load(Ordering::SeqCst) {
             mask |= MODE_FILTER;
@@ -702,8 +702,10 @@ mod win_hook {
             return 0;
         }
         if msg == WM_APP_GP_HOTKEY {
-            if let Some(app) = APP_HANDLE.get() {
-                crate::on_gamepad_hotkey_pressed(app);
+            if !GP_HOTKEY_SUSPENDED.load(Ordering::Relaxed) {
+                if let Some(app) = APP_HANDLE.get() {
+                    crate::on_gamepad_hotkey_pressed(app);
+                }
             }
             return 0;
         }
@@ -796,6 +798,7 @@ pub fn set_gamepad_hotkey_suspended(suspended: bool) {
     #[cfg(windows)]
     {
         win_hook::GP_HOTKEY_SUSPENDED.store(suspended, Ordering::SeqCst);
+        win_hook::recompute_mode_mask();
         win_hook::post_sync_hotkeys();
     }
     #[cfg(not(windows))]

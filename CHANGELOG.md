@@ -4,6 +4,11 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.3] - 2026-12-13
+
+### Fixed
+- **Gamepad Hotkey Recording:** Fixed a React effect dependency loop (`onChangeHotkey` / `onCapturingHotkeyChange`) that prematurely re-armed the global Gamepad toggle hotkey during recording (requiring holding a key and accidentally activating Gamepad Mode), and deferred re-arming until `keyup` so capturing a hotkey on a single tap never triggers Gamepad Mode.
+
 ## [v2.0.2] - 2026-12-13
 
 ### Changed
