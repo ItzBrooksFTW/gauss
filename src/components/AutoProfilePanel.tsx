@@ -32,6 +32,7 @@ import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import { SlidingPill } from './SlidingPill';
 import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
+import { HelperRequiredNotice } from './HelperRequiredNotice';
 
 interface PendingRuleDraft {
   name: string;
@@ -526,13 +527,26 @@ export const AutoProfilePanel: React.FC<AutoProfilePanelProps> = ({
       </div>
 
       {!hasNative ? (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5 text-xs text-zinc-400">
-          Automatic game detection requires{' '}
-          <strong className="text-zinc-200">Gauss Helper</strong> or{' '}
-          <strong className="text-zinc-200">Gauss Desktop</strong> because browsers cannot read
-          active Windows applications. Connect Gauss Helper above to enable per-game profile
-          switching — it even keeps switching automatically when this browser tab is closed.
-        </div>
+        <HelperRequiredNotice
+          onNotify={onNotify}
+          description={
+            <>
+              Automatic game detection requires{' '}
+              <strong className="text-zinc-200">Gauss Helper</strong> or{' '}
+              <strong className="text-zinc-200">Gauss Desktop</strong> because browsers cannot read
+              active Windows applications. Launch or install Gauss Helper to enable per-game profile
+              switching — it even keeps switching automatically when this browser tab is closed.
+            </>
+          }
+          nonWindowsDescription={
+            <>
+              Automatic game detection requires{' '}
+              <strong className="text-zinc-200">Gauss Helper</strong> or{' '}
+              <strong className="text-zinc-200">Gauss Desktop</strong> (Windows-only) because
+              browsers cannot read active Windows applications.
+            </>
+          }
+        />
       ) : (
         <>
           {/* Fallback & Timing Controls */}

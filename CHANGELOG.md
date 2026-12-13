@@ -4,6 +4,9 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+### Changed
+- **Profile Indicator LED & Auto-Profile Web-Only Gating:** Gated **Profile Indicator LED** behind `hasNative` (**Gauss Helper** or **Gauss Desktop**), showing a `Helper` badge, hiding the indicator controls/toggle in Web-only mode, and guarding all hardware apply/overlay paths so cached Helper configs do not run without Helper. Replaced the stale `"Connect Gauss Helper above"` copy in `AutoProfilePanel` with an inline **Launch Helper / Download Setup** prompt (`HelperRequiredNotice`) shared by both cards, and gated the top-bar `Auto` pill's active state on `hasNative`.
+
 ## [v2.0.0] - 2026-12-13
 
 ### Added

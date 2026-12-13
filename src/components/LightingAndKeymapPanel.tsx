@@ -51,6 +51,7 @@ import { StudioColorPicker } from './StudioColorPicker';
 import { StudioSelect } from './StudioSelect';
 import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
+import { HelperRequiredNotice } from './HelperRequiredNotice';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
 export type LightingSubTab = 'edit' | 'gallery';
@@ -76,6 +77,7 @@ interface LightingPanelProps {
   busy: boolean;
   onUpdateRgb: (next: RgbSettings) => Promise<void>;
   onSetLedPowerOff: (off: boolean) => Promise<void>;
+  hasNative: boolean;
   activeProfile: 0 | 1 | 2 | 3;
   profileNames: [string, string, string, string];
   keymaps: Record<KeymapLayerId, Record<number, number>>;
@@ -158,6 +160,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   busy,
   onUpdateRgb,
   onSetLedPowerOff,
+  hasNative,
   activeProfile,
   profileNames,
   keymaps,
@@ -801,7 +804,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
       {/* Profile Indicator LED Card */}
       <div
         className={`rounded-2xl border p-5 transition ${
-          profileIndicator.enabled
+          hasNative && profileIndicator.enabled
             ? 'border-amber-500/30 bg-gradient-to-b from-amber-500/[0.04] to-[#0d1017]'
             : 'border-zinc-800/80 bg-[#0d1017]'
         }`}
@@ -814,7 +817,11 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-semibold text-zinc-100">Profile Indicator LED</h3>
-                {profileIndicator.enabled && (
+                {!hasNative ? (
+                  <span className="animate-badge-in rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-400">
+                    Helper
+                  </span>
+                ) : profileIndicator.enabled ? (
                   <span className="animate-badge-in rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
                     P{activeProfile + 1} ·{' '}
                     {formatKeyIdxLabel(
@@ -823,7 +830,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                         : detectedProfileKeys[activeProfile]
                     )}
                   </span>
-                )}
+                ) : null}
               </div>
               <p className="text-[11px] text-zinc-400">
                 Highlight the active profile key (e.g. F9–F12) or a dedicated key in a per-profile color.
@@ -831,32 +838,60 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            {profileIndicator.enabled &&
-              (profileIndicator.backgroundOrigin?.kind === 'staticColor' ||
-                profileIndicator.backgroundOrigin?.kind === 'off') &&
-              profileIndicator.savedPerKeyCustom && (
-                <Tooltip content="Restore your backed-up Per-Key Custom paint as the background layer (keeps the Profile Indicator LED active)">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void onRestoreSavedPerKeyCustom()}
-                    className="animate-badge-in inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Use Saved Per-Key Paint
-                  </button>
-                </Tooltip>
-              )}
+          {hasNative && (
+            <div className="flex items-center gap-2.5">
+              {profileIndicator.enabled &&
+                (profileIndicator.backgroundOrigin?.kind === 'staticColor' ||
+                  profileIndicator.backgroundOrigin?.kind === 'off') &&
+                profileIndicator.savedPerKeyCustom && (
+                  <Tooltip content="Restore your backed-up Per-Key Custom paint as the background layer (keeps the Profile Indicator LED active)">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void onRestoreSavedPerKeyCustom()}
+                      className="animate-badge-in inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Use Saved Per-Key Paint
+                    </button>
+                  </Tooltip>
+                )}
 
-            <StudioSwitch
-              checked={profileIndicator.enabled}
-              disabled={busy}
-              onChange={() => void onToggleProfileIndicator(!profileIndicator.enabled)}
-              label="Toggle Profile Indicator LED"
-            />
-          </div>
+              <StudioSwitch
+                checked={profileIndicator.enabled}
+                disabled={busy}
+                onChange={() => void onToggleProfileIndicator(!profileIndicator.enabled)}
+                label="Toggle Profile Indicator LED"
+              />
+            </div>
+          )}
         </div>
+
+        {!hasNative ? (
+          <HelperRequiredNotice
+            className="mt-4"
+            onNotify={onNotify}
+            description={
+              <>
+                Profile Indicator LED requires{' '}
+                <strong className="text-zinc-200">Gauss Helper</strong> or{' '}
+                <strong className="text-zinc-200">Gauss Desktop</strong> because the keyboard
+                firmware has no onboard indicator LED and needs the background service to update
+                per-key lighting when you switch profiles.
+              </>
+            }
+            nonWindowsDescription={
+              <>
+                Profile Indicator LED requires{' '}
+                <strong className="text-zinc-200">Gauss Helper</strong> or{' '}
+                <strong className="text-zinc-200">Gauss Desktop</strong> (Windows-only) because the
+                keyboard firmware has no onboard indicator LED and browsers cannot run background
+                profile-switch sync.
+              </>
+            }
+          />
+        ) : (
+          <>
 
         {/* V509 Hardware Mode Notice when an animated effect is active */}
         {!ledPowerOff && rgb.mode !== 13 && rgb.mode !== 1 && rgb.mode !== 0 && (
@@ -1161,6 +1196,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             })()}
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Dedicated Side LED Strip Card (matches LightingPanel design) */}

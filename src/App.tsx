@@ -170,6 +170,7 @@ import {
   getHelperUpdateStatus,
   getHelperVersion,
   getWebAppActive,
+  hasNativeBackend,
   hideToTray,
   installDesktopUpdate,
   isDesktopAppDetected,
@@ -1205,7 +1206,7 @@ function GaussApp() {
                 applyGamepadForProfileRef.current(refreshed.settings.profile, {
                   reason: 'switch',
                 });
-                if (profileIndicatorRef.current.enabled) {
+                if (hasNativeBackend() && profileIndicatorRef.current.enabled) {
                   await applyProfileIndicatorRef.current(profileIndicatorRef.current, refreshed, {
                     quiet: true,
                   });
@@ -1280,7 +1281,7 @@ function GaussApp() {
           .catch(() => {});
       }
 
-      if (!transport.isSimulator && profileIndicatorRef.current.enabled) {
+      if (!transport.isSimulator && hasNativeBackend() && profileIndicatorRef.current.enabled) {
         void applyProfileIndicatorRef.current(profileIndicatorRef.current, snap, { quiet: true });
       }
       setActiveLayer('base');
@@ -1743,7 +1744,7 @@ function GaussApp() {
   };
 
   const disableProfileIndicatorForModeSwitch = async (snap: KeyboardSnapshot) => {
-    if (!profileIndicatorRef.current.enabled) {
+    if (!hasNativeBackend() || !profileIndicatorRef.current.enabled) {
       return { disabled: false, restoredPerKey: snap.perKeyRgb };
     }
     setPickingIndicatorKey(false);
@@ -1793,6 +1794,7 @@ function GaussApp() {
         ledPowerOff &&
         !prevLedOff &&
         snap.rgb.mode === 13 &&
+        hasNativeBackend() &&
         profileIndicatorRef.current.enabled;
       const { disabled: indicatorTurnedOff, restoredPerKey } = turningOffFromPerKey
         ? await disableProfileIndicatorForModeSwitch(snap)
@@ -1898,6 +1900,7 @@ function GaussApp() {
       const turningOffFromPerKey =
         !snap.settings.ledPowerOff &&
         snap.rgb.mode === 13 &&
+        hasNativeBackend() &&
         profileIndicatorRef.current.enabled;
       const { disabled: indicatorTurnedOff, restoredPerKey } = turningOffFromPerKey
         ? await disableProfileIndicatorForModeSwitch(snap)
@@ -1991,7 +1994,7 @@ function GaussApp() {
         void syncAutoProfileActiveProfile(refreshed.settings.profile, true);
       }
       applyGamepadForProfileRef.current(refreshed.settings.profile, { reason: 'switch' });
-      if (profileIndicatorRef.current.enabled) {
+      if (hasNativeBackend() && profileIndicatorRef.current.enabled) {
         await applyProfileIndicatorRef.current(profileIndicatorRef.current, refreshed, {
           quiet: true,
         });
@@ -2224,6 +2227,7 @@ function GaussApp() {
     const activeOrigin = profileIndicatorRef.current.backgroundOrigin;
     if (
       rgb.mode === 13 &&
+      hasNativeBackend() &&
       profileIndicatorRef.current.enabled &&
       (activeOrigin?.kind === 'staticColor' || activeOrigin?.kind === 'off')
     ) {
@@ -2337,6 +2341,7 @@ function GaussApp() {
         !snap.settings.ledPowerOff &&
         snap.rgb.mode === 13 &&
         rgb.mode !== 13 &&
+        hasNativeBackend() &&
         profileIndicatorRef.current.enabled;
       const { disabled: indicatorTurnedOff, restoredPerKey } = switchingAwayFromPerKey
         ? await disableProfileIndicatorForModeSwitch(snap)
@@ -2392,7 +2397,7 @@ function GaussApp() {
       ledPowerOff: snap.settings.ledPowerOff,
       perKeyRgb: structuredClone(
         opts?.prevSnapshot ??
-          (profileIndicatorRef.current.enabled
+          (hasNativeBackend() && profileIndicatorRef.current.enabled
             ? resolveBasePerKeyMap(
                 profileIndicatorRef.current,
                 snap.perKeyRgb,
@@ -2408,7 +2413,7 @@ function GaussApp() {
     setError(null);
     try {
       let nextColorsToWrite = nextColors;
-      if (profileIndicatorRef.current.enabled) {
+      if (hasNativeBackend() && profileIndicatorRef.current.enabled) {
         const boardKeys = getBoardKeysForSnapshot(snap);
         const updatedInd = commitProfileIndicator((prev) => ({
           ...prev,
@@ -2584,7 +2589,7 @@ function GaussApp() {
     opts?: { forceSwitchToPerKey?: boolean; quiet?: boolean; captureFreshBase?: boolean }
   ) => {
     const snap = targetSnap ?? snapshotRef.current;
-    if (!transportRef.current?.isConnected || !snap || !cfg.enabled) return;
+    if (!hasNativeBackend() || !transportRef.current?.isConnected || !snap || !cfg.enabled) return;
 
     const isPerKey = !snap.settings.ledPowerOff && snap.rgb.mode === 13;
     const isStatic = !snap.settings.ledPowerOff && snap.rgb.mode === 1;
@@ -2737,6 +2742,7 @@ function GaussApp() {
   applyProfileIndicatorRef.current = applyProfileIndicatorToHardware;
 
   const handleToggleProfileIndicator = async (enabled: boolean) => {
+    if (!hasNativeBackend()) return;
     const snap = snapshotRef.current;
     const beforeState = snap
       ? {
@@ -2893,6 +2899,7 @@ function GaussApp() {
       >
     >
   ) => {
+    if (!hasNativeBackend()) return;
     const snap = snapshotRef.current;
     const beforeInd = structuredClone(profileIndicatorRef.current);
     const beforeState = snap
@@ -2949,6 +2956,7 @@ function GaussApp() {
   };
 
   const handleSwitchIndicatorToPerKeyCustom = async () => {
+    if (!hasNativeBackend()) return;
     const snap = snapshotRef.current;
     if (!snap || !transportRef.current?.isConnected) return;
     const beforeState = {
@@ -2988,6 +2996,7 @@ function GaussApp() {
   };
 
   const handleRestoreSavedPerKeyCustom = async () => {
+    if (!hasNativeBackend()) return;
     const snap = snapshotRef.current;
     if (!snap || !transportRef.current?.isConnected) return;
     const beforeState = {
@@ -3105,7 +3114,7 @@ function GaussApp() {
           setActiveLayer('base');
           void syncAutoProfileActiveProfile(refreshed.settings.profile, true);
           applyGamepadForProfileRef.current(refreshed.settings.profile, { reason: 'switch' });
-          if (profileIndicatorRef.current.enabled) {
+          if (hasNativeBackend() && profileIndicatorRef.current.enabled) {
             await applyProfileIndicatorRef.current(profileIndicatorRef.current, refreshed, {
               quiet: true,
             });
@@ -5013,6 +5022,7 @@ function GaussApp() {
     prevProfileLibraryForIndicatorRef.current = profileLibrary;
     const cfg = profileIndicatorRef.current;
     if (
+      !hasNativeBackend() ||
       !cfg.enabled ||
       cfg.colorSource !== 'savedProfiles' ||
       !transportRef.current?.isConnected ||
@@ -6911,9 +6921,11 @@ function GaussApp() {
                   </Tooltip>
                   <Tooltip
                     content={
-                      autoProfileConfig.enabled
-                        ? `Auto Profile Switching ON (${autoProfileConfig.rules.filter((r) => r.enabled).length} rules) — click to manage in Profiles`
-                        : 'Automatic per-game profile switching can be configured in Profiles'
+                      !hasNative
+                        ? 'Automatic per-game profile switching requires Gauss Helper or Gauss Desktop — click to view in Profiles'
+                        : autoProfileConfig.enabled
+                          ? `Auto Profile Switching ON (${autoProfileConfig.rules.filter((r) => r.enabled).length} rules) — click to manage in Profiles`
+                          : 'Automatic per-game profile switching can be configured in Profiles'
                     }
                   >
                     <button
@@ -6927,7 +6939,7 @@ function GaussApp() {
                         }, 80);
                       }}
                       className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition active:scale-95 ${
-                        autoProfileConfig.enabled
+                        hasNative && autoProfileConfig.enabled
                           ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                           : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-amber-500/50 hover:text-amber-300'
                       }`}
@@ -7750,6 +7762,7 @@ function GaussApp() {
                   onSetLedPowerOff={(off) =>
                     handleUpdatePowerFlags(off, snapshot.settings.winLock)
                   }
+                  hasNative={hasNative}
                   activeProfile={activeProfileIdx}
                   profileNames={autoProfileConfig.profileNames}
                   keymaps={snapshot.keymaps}
