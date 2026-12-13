@@ -44,11 +44,11 @@ function toHex(bytes: Uint8Array, limit = 20): string {
 }
 
 /**
- * Config-only KeyboardTransport for legacy Rongyuan `yc3121` (`CommonKbYc500`)
- * Akko / MonsGeek Hall-Effect boards (e.g. MOD007B V3 HE, MOD007B HE PC,
- * MOD007PC-CX, MOD007B HE Rev B/C, MonsGeek M1W HE, MonsGeek MG75S HE).
+ * Config-only KeyboardTransport for legacy Rongyuan `yc3121` Hall-Effect boards
+ * (e.g. MOD007B V3 HE, MOD007B HE PC, MOD007PC-CX, MOD007B HE Rev B/C,
+ * MonsGeek M1W HE, MonsGeek MG75S HE).
  *
- * Verified against Akko webapp `71be7e02.js`, `4a1b585c.js`, and `c1ee566a.js`:
+ * Protocol notes:
  * - Device ID discovery still uses GET_USB_VERSION (0x8F) res[1..4] uint32 LE.
  * - Firmware version uses GET_REV (0x80 base, 0xF0 class l) -> res[2]<<8 | res[1].
  * - Profile index is multiplied by 4 on HE boards (SET_PROFILE=0x05, GET_PROFILE=0x85).
@@ -159,7 +159,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     const code = bytes[0];
     if (code === 0x1b) {
       if (this.telemetryCb) {
-        // Verified from db09bebc.js: travelMultiplier === 10 uses 1-byte travel at bytes[1]
+        // travelMultiplier === 10 uses 1-byte travel at bytes[1]
         const travelUnits = bytes[1] ?? 0;
         const keyIdx = bytes[3] ?? 0;
         this.telemetryCb({ keyIdx, travelUnits });
@@ -425,7 +425,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         supportsMechanicalSwitch: this.profile.capabilities.supportsMechanicalSwitch,
         yc500: true,
         yc500ClassL: Boolean(this.profile.capabilities.yc500ClassL),
-        supportsSnapKey: fwVersionNum >= 0x300,
+        supportsSocd: fwVersionNum >= 0x300,
         supportsTopDeadzone: false,
         supportsSwitchTypes: false,
         supportsRtStabilizer: false,
@@ -826,7 +826,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     const maxProf = Math.max(1, Math.min(4, this.profile.layers || 4));
     const p = Math.max(0, Math.min(maxProf - 1, Math.trunc(profile)));
     this.cachedProfile = p;
-    // CommonKbYc500 magnetism boards multiply profile index by 4
+    // Legacy yc3121 HE boards multiply profile index by 4
     await this.sendOnly(0x05, [p * 4], `Set YC3121 Profile P${p + 1} (wire ${p * 4})`);
   }
 
@@ -909,7 +909,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       }
     }
 
-    // 4a1b585c.js _setLightPic: buf[0]=0x0C, buf[1]=0, buf[2..3]=totalLen LE (384), buf[4]=chunk (0..6)
+    // Legacy per-key RGB write: buf[0]=0x0C, buf[1]=0, buf[2..3]=totalLen LE (384), buf[4]=chunk (0..6)
     const totalLen = 384;
     const batch: Array<{ cmd: number; args: number[]; dataOffset8: number[]; note: string }> = [];
     for (let chunk = 0; chunk < 7; chunk++) {
@@ -944,8 +944,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     next: KeyHallConfig
   ): Array<{ subOp: number; payload: number[] }> {
     const ops: Array<{ subOp: number; payload: number[] }> = [];
-    const supportsSnapKey = this.cachedFwVersionNum >= 0x300;
-    const effectiveMode = !supportsSnapKey && next.mode === 7 ? base.mode : next.mode;
+    const supportsSocd = this.cachedFwVersionNum >= 0x300;
+    const effectiveMode = !supportsSocd && next.mode === 7 ? base.mode : next.mode;
     if (effectiveMode !== base.mode || next.rtEnabled !== base.rtEnabled) {
       const modeByte = (effectiveMode & 0x7f) | (next.rtEnabled ? 0x80 : 0);
       ops.push({ subOp: 7, payload: [modeByte] });
@@ -979,7 +979,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     if (dksChanged) {
       ops.push({ subOp: 8, payload: [...next.dksActions] });
     }
-    if (supportsSnapKey && next.socdPartnerIdx !== base.socdPartnerIdx) {
+    if (supportsSocd && next.socdPartnerIdx !== base.socdPartnerIdx) {
       ops.push({ subOp: 9, payload: [next.socdPartnerIdx & 0xff] });
     }
     void keyIdx;
@@ -1222,7 +1222,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
   }
 
   async factoryReset(): Promise<void> {
-    // CommonKbYc500 uses FEA_CMD_SET_RESERT = 2
+    // Legacy yc3121 factory reset uses opcode 0x02
     await this.sendOnly(0x02, [], 'YC3121 Factory Reset (0x02)', [], 2000);
   }
 

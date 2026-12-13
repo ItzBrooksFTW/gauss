@@ -995,7 +995,7 @@ impl HidManager {
 
         if candidates.is_empty() {
             return Err(
-                "Could not find a supported Akko/Rongyuan keyboard (USB wired, 2.4 GHz dongle, or Bluetooth). Make sure the keyboard is awake/connected and the official Akko Cloud Driver is closed."
+                "Could not find a supported Hall-effect keyboard (USB wired, 2.4 GHz dongle, or Bluetooth). Make sure the keyboard is awake/connected and any official vendor software (such as Akko Cloud Driver) is closed."
                     .to_string(),
             );
         }
@@ -1053,7 +1053,7 @@ impl HidManager {
 
         let (cfg_dev, cand, dev_id, initial_battery, is_legacy_fb) = chosen.or(fallback).ok_or_else(|| {
             format!(
-                "Could not open keyboard config interface ({}). Close the Akko Cloud Driver and try again.",
+                "Could not open keyboard config interface ({}). Close any official vendor software (such as Akko Cloud Driver) and try again.",
                 last_open_err.unwrap_or_else(|| "access denied".to_string())
             )
         })?;

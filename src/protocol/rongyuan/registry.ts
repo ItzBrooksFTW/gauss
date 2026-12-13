@@ -129,8 +129,7 @@ export interface HidVidPidFilter {
 }
 
 /**
- * Verified Akko / MonsGeek / Rongyuan 2.4 GHz wireless receiver VID/PIDs
- * (from web.akkogear.com/js/db09bebc.js `type: "dongle"`, UsagePage 0xFFFF / Usage 0x02).
+ * Known 2.4 GHz wireless receiver VID/PIDs (UsagePage 0xFFFF / Usage 0x02).
  */
 export const RONGYUAN_DONGLE_FILTERS: readonly HidVidPidFilter[] = [
   // 0x3151 (Akko / MonsGeek / Rongyuan) 2.4 GHz receivers
@@ -180,8 +179,7 @@ export const RONGYUAN_DONGLE_FILTERS: readonly HidVidPidFilter[] = [
 ];
 
 /**
- * Verified Akko / MonsGeek / Rongyuan Bluetooth HID vendor interface VID/PIDs
- * (from web.akkogear.com/js/db09bebc.js `type: "ble"`, UsagePage 0xFF55 / 0xFF66, Usage 0x0202).
+ * Known Bluetooth HID vendor interface VID/PIDs (UsagePage 0xFF55 / 0xFF66, Usage 0x0202).
  */
 export const RONGYUAN_BLE_FILTERS: readonly (HidVidPidFilter & { usagePage: number; usage: number })[] = [
   { vid: 0x3151, pid: 0x4012, usagePage: 0xff66, usage: 0x0202 },

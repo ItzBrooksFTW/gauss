@@ -1,7 +1,7 @@
 import type { RongyuanMatrixSlot, RongyuanScreenSpec } from './rongyuan/types';
 
 export type KeyActionMode = 0 | 2 | 3 | 4 | 5 | 7;
-// 0 = Normal, 2 = DKS, 3 = Mod-Tap, 4 = Toggle, 5 = Toggle Alt, 7 = SOCD (Snap Key)
+// 0 = Normal, 2 = DKS, 3 = Mod-Tap, 4 = Toggle, 5 = Toggle Alt, 7 = SOCD
 
 export type KeymapLayerId = 'base' | 'fn1' | 'fn2';
 
@@ -65,12 +65,12 @@ export interface DeviceCapabilities {
   usbWiredOnly?: boolean;
   /** Hybrid magnetic + mechanical switch socket support (switchTypeId 0x07) */
   supportsMechanicalSwitch?: boolean;
-  /** Legacy yc3121 CommonKbYc500 protocol family (1-byte x10 Hall travel, no top deadzone / switch LUT / stabilizer) */
+  /** Legacy yc3121 protocol family (1-byte x10 Hall travel, no top deadzone / switch LUT / stabilizer) */
   yc500?: boolean;
-  /** Legacy yc3121 CommonKbYc500 subclass `l` (supports 0x04/0x84 polling rate) */
+  /** Legacy yc3121 protocol subclass `l` (supports 0x04/0x84 polling rate) */
   yc500ClassL?: boolean;
-  /** Snap Key / SOCD (mode=7, subOp=9) support; gated to FW >= 0x300 on legacy yc3121 */
-  supportsSnapKey?: boolean;
+  /** SOCD (mode=7, subOp=9) support; gated to FW >= 0x300 on legacy yc3121 */
+  supportsSocd?: boolean;
   /** Top deadzone (subOp=251) support */
   supportsTopDeadzone?: boolean;
   /** Per-key switch profile / axis LUT (subOp=252) support */

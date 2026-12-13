@@ -45,7 +45,7 @@ interface PerformancePanelProps {
   supportsMechanicalSwitch?: boolean;
   supportsTopDeadzone?: boolean;
   supportsSwitchTypes?: boolean;
-  supportsSnapKey?: boolean;
+  supportsSocd?: boolean;
   supportsRtStabilizer?: boolean;
   supportsFalsetouchGuard?: boolean;
   profileMaxTravelMm?: number;
@@ -77,7 +77,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   supportsMechanicalSwitch = false,
   supportsTopDeadzone = true,
   supportsSwitchTypes = true,
-  supportsSnapKey = true,
+  supportsSocd = true,
   supportsRtStabilizer = true,
   supportsFalsetouchGuard = true,
   profileMaxTravelMm,
@@ -296,7 +296,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         bottomDeadzoneUnits: typingDzUnits,
       };
       if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
-      if (supportsSnapKey) patch.socdPartnerIdx = 0xff;
+      if (supportsSocd) patch.socdPartnerIdx = 0xff;
       const executeReset = async () => {
         await onUpdateKeys(targetList, patch);
         if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {

@@ -2,7 +2,7 @@ import { GAUSS_RELEASES_URL } from './desktopHid';
 
 const LATEST_RELEASE_API = 'https://api.github.com/repos/ItzBrooksFTW/gauss/releases/latest';
 const RELEASES_LIST_API = 'https://api.github.com/repos/ItzBrooksFTW/gauss/releases?per_page=5';
-const CACHE_KEY = 'gauss-latest-release-cache-v2';
+const CACHE_KEY = 'gauss-latest-release-cache-v3';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 
 export interface LatestReleaseInfo {
@@ -11,6 +11,7 @@ export interface LatestReleaseInfo {
   releaseUrl: string;
   downloadUrl: string;
   publishedAt: string | null;
+  releaseNotes: string | null;
   fetchedAt: number;
 }
 
@@ -22,6 +23,7 @@ export interface UpdateCheckResult {
   releaseUrl: string;
   downloadUrl: string;
   publishedAt: string | null;
+  releaseNotes: string | null;
   checkedAt: number;
 }
 
@@ -41,6 +43,8 @@ export interface AllUpdatesStatus {
   binary: UpdateCheckResult | null;
   /** Web App update (in Web mode, comparing deployed version.json against the currently loaded bundle). */
   web: WebUpdateResult | null;
+  /** Latest GitHub release metadata (including cleaned release notes) when fetched. */
+  latestRelease?: LatestReleaseInfo | null;
   /** Whether the GitHub release check failed (e.g. offline, private repo, or rate-limited). */
   binaryCheckFailed?: boolean;
   /** Specific reason why the GitHub release check failed, when `binaryCheckFailed` is true. */
@@ -48,6 +52,25 @@ export interface AllUpdatesStatus {
   /** Whether the Web App version.json check failed. */
   webCheckFailed?: boolean;
   checkedAt: number;
+}
+
+/**
+ * Cleans GitHub release markdown for in-app display by stripping the standard
+ * "Which file should I download?" asset table preamble above the first `---` divider.
+ */
+export function cleanReleaseNotes(rawBody?: string | null): string | null {
+  if (!rawBody || typeof rawBody !== 'string') return null;
+  let text = rawBody.replace(/\r\n/g, '\n').trim();
+  if (!text) return null;
+
+  if (/^#{1,3}\s+which file should i download\?/i.test(text)) {
+    const dividerIdx = text.search(/\n-{3,}\s*(?:\n|$)/);
+    if (dividerIdx !== -1) {
+      text = text.slice(dividerIdx).replace(/^\n-{3,}\s*/, '').trim();
+    }
+  }
+
+  return text.length > 0 ? text : null;
 }
 
 export function formatBinaryCheckErrorBadge(err?: BinaryUpdateCheckError): string {
@@ -115,6 +138,7 @@ function readCache(): LatestReleaseInfo | null {
         releaseUrl: parsed.releaseUrl ?? GAUSS_RELEASES_URL,
         downloadUrl: parsed.downloadUrl,
         publishedAt: parsed.publishedAt ?? null,
+        releaseNotes: typeof parsed.releaseNotes === 'string' ? parsed.releaseNotes : null,
         fetchedAt: parsed.fetchedAt,
       };
     }
@@ -135,6 +159,7 @@ function writeCache(info: LatestReleaseInfo) {
 interface GithubReleaseApiItem {
   tag_name?: string;
   html_url?: string;
+  body?: string;
   published_at?: string;
   draft?: boolean;
   prerelease?: boolean;
@@ -171,6 +196,7 @@ function extractDownloadableRelease(
     releaseUrl: data.html_url || GAUSS_RELEASES_URL,
     downloadUrl: chosenAsset.browser_download_url,
     publishedAt: data.published_at ?? null,
+    releaseNotes: cleanReleaseNotes(data.body),
     fetchedAt: Date.now(),
   };
 }
@@ -340,26 +366,33 @@ export async function checkForUpdates(opts: {
     ? fetchLatestGithubReleaseDetailed(force, preferredAsset)
     : Promise.resolve(null);
 
-  const [web, releaseRes] = await Promise.all([webPromise, releasePromise]);
+  let [web, releaseRes] = await Promise.all([webPromise, releasePromise]);
+
+  // In Web-only mode, if a Web App update is available, also fetch latest GitHub release notes
+  // so the launch update popup can display the changelog.
+  if (!shouldCheckBinary && web?.hasUpdate) {
+    releaseRes = await fetchLatestGithubReleaseDetailed(force);
+  }
 
   let binary: UpdateCheckResult | null = null;
   let binaryCheckFailed = false;
   let binaryCheckError: BinaryUpdateCheckError | undefined;
+  const latestRelease = releaseRes?.release ?? null;
 
   if (shouldCheckBinary) {
     const target: 'desktop' | 'helper' = isDesktop ? 'desktop' : 'helper';
     const currentVersion = normalizeVersion(isDesktop ? appVersion : helperVersion!);
 
-    if (releaseRes?.release) {
-      const release = releaseRes.release;
+    if (latestRelease) {
       binary = {
         target,
         currentVersion,
-        latestVersion: release.version,
-        hasUpdate: compareSemver(release.version, currentVersion) > 0,
-        releaseUrl: release.releaseUrl,
-        downloadUrl: release.downloadUrl,
-        publishedAt: release.publishedAt,
+        latestVersion: latestRelease.version,
+        hasUpdate: compareSemver(latestRelease.version, currentVersion) > 0,
+        releaseUrl: latestRelease.releaseUrl,
+        downloadUrl: latestRelease.downloadUrl,
+        publishedAt: latestRelease.publishedAt,
+        releaseNotes: latestRelease.releaseNotes,
         checkedAt: Date.now(),
       };
     } else {
@@ -371,6 +404,7 @@ export async function checkForUpdates(opts: {
   return {
     binary,
     web,
+    latestRelease,
     binaryCheckFailed,
     binaryCheckError,
     webCheckFailed: !isDesktop && web === null,

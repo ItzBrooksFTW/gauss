@@ -195,7 +195,7 @@ export function createConfigurableWebHidLink(
         ) ?? searchPool.find((d) => isBleWebHidDevice(d));
       if (!cfg) {
         throw new Error(
-          'Could not find the Vendor Config interface (UsagePage 0xFFFF/0x02 or Bluetooth vendor interface). Make sure the keyboard is connected/awake and the official Akko Cloud Driver is completely closed.'
+          'Could not find the Vendor Config interface (UsagePage 0xFFFF/0x02 or Bluetooth vendor interface). Make sure the keyboard is connected/awake and any official vendor software (such as Akko Cloud Driver) is completely closed.'
         );
       }
 

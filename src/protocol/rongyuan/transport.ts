@@ -525,7 +525,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
         usbWiredOnly: !this.profile.capabilities.supportsWireless,
         supportsWireless: Boolean(this.profile.capabilities.supportsWireless),
         supportsMechanicalSwitch: this.profile.capabilities.supportsMechanicalSwitch,
-        supportsSnapKey: true,
+        supportsSocd: true,
         supportsTopDeadzone:
           this.profile.capabilities.classZ || this.fwVersionNum >= 1024,
         supportsSwitchTypes: this.profile.capabilities.supportsSwitchTypes !== false,
@@ -709,7 +709,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
 
     const rgb = decodeRgbResponse(rRgb, this.profile.rgbConstants);
 
-    // 2. Hall-effect tables (0xE5, verified from 8b4d8711.js enum et):
+    // 2. Hall-effect tables (CMD 0xE5):
     // u16 LE (4 pages): 0x00 Actuation, 0x01 Release, 0x02 RT Press, 0x03 RT Release, 0x04 DKS Shallow, 0x06 Bottom DZ
     // u8 (2 pages): 0x05 MT Delay, 0x07 Mode+RT, 0x09 SOCD Partner, 0xFC Switch Type
     // 0xFB Top DZ: class Z = uint16 LE (4 pages, tolerating empty/failed pages 2..3), base t = uint8 (2 pages)
@@ -758,7 +758,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
     // Read subOp = 0xFB (251) topDeadZoneTravel separately so 2-page vs 4-page firmware differences never abort snapshot
     const topDzArr = new Uint16Array(RONGYUAN_MATRIX_SLOTS);
     if (this.profile.capabilities.classZ) {
-      // Verified from 4127feb6.js: class Z writes uint16 LE; read pages 0..3 safely
+      // class Z writes uint16 LE; read pages 0..3 safely
       for (let p = 0; p < 4; p++) {
         try {
           const page = await this.transact(0xe5, [0xfb, 1, p], `Hall TopDZ(Z) p${p}`);
@@ -964,7 +964,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
   async setPowerFlags(ledPowerOff: boolean, winLock: boolean): Promise<void> {
     const winLockByte = winLock ? 1 : 0;
     if (this.profile.capabilities.classO8) {
-      // Verified from 4127feb6.js class o8: buf[2] = winLock, buf[3] = ledPowerOff
+      // class o8: buf[2] = winLock, buf[3] = ledPowerOff
       await this.sendOnly(
         0x05,
         [0, winLockByte, ledPowerOff ? 1 : 0],
@@ -1167,7 +1167,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       raw[off + 2] = c.b & 0xff;
     }
 
-    // Verified from _setLightPic in 8b4d8711.js: 7 chunks (0..5 = 56B, chunk 6 = 42B -> 378B = 126 * 3, commit=1)
+    // Per-key RGB write: 7 chunks (0..5 = 56B, chunk 6 = 42B -> 378B = 126 * 3, commit=1)
     const items = Array.from({ length: 7 }, (_, chunk) => {
       const start = chunk * 56;
       const len = chunk === 6 ? 42 : 56;
@@ -1595,7 +1595,7 @@ export class RongyuanConfigTransport implements KeyboardTransport {
       return;
     }
 
-    // Verified single-key Fn write (setFnKeyConfigSimple in 8b4d8711.js)
+    // Single-key Fn layer write (CMD 0x10)
     const fnLayerCount = Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2));
     if (layer === 'fn2' && fnLayerCount < 2) return;
     const osIdx = osMode === 'mac' ? 1 : 0;

@@ -639,7 +639,7 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
           title: `Slow ${linkLabel} Config HID responses (avg ${deepScan.usbAvgMs.toFixed(1)} ms/pkt · peak ${deepScan.usbMaxMs.toFixed(1)} ms/pkt)`,
           detail: isWireless
             ? 'Config HID round-trips over the wireless link are elevated. Move closer to the receiver or switch to USB wired for fastest configuration writes.'
-            : 'Feature report round-trips on the USB control pipe are unusually slow or retrying. Verify Akko Cloud Driver is closed and try a rear motherboard port.',
+            : 'Feature report round-trips on the USB control pipe are unusually slow or retrying. Verify official vendor keyboard software (such as Akko Cloud Driver) is closed and try a rear motherboard port.',
         });
       } else {
         outPassed.push({

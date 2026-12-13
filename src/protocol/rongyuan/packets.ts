@@ -3,7 +3,7 @@ import type { RongyuanRgbConstants } from './types';
 
 /**
  * Build a 64-byte Rongyuan HID Feature Report packet (no Report ID prefix).
- * Checksum rules (verified from Akko webapp 8b4d8711.js):
+ * Checksum rules:
  * - CMD 0x07 (SET_LEDPARAM) & 0x08 (SET_SLEDPARAM): Bit8 checksum at buf[8] = 0xFF - (sum(buf[0..7]) & 0xFF)
  * - CMD 0x0D & 0x0E: None (no checksum byte)
  * - All other commands: Bit7 checksum at buf[7] = 0xFF - (sum(buf[0..6]) & 0xFF)
@@ -95,7 +95,7 @@ export function parseClassZFeatureList(res: Uint8Array): number | null {
 
 /**
  * Fallback travel multiplier when GET_FEATURE_LIST (0xE6) is unavailable or not class Z.
- * Verified from Akko webapp 8b4d8711.js (base class t) & 4127feb6.js (class Z default "0.01mm").
+ * Fallback travel multiplier (base class t vs. class Z default "0.01mm").
  */
 export function resolveFallbackTravelMultiplier(fwVersionNum: number, classZ: boolean): number {
   if (classZ) return 100;
@@ -157,7 +157,7 @@ export function encodeRgbArgs(rgb: RgbSettings, rgbConstants: RongyuanRgbConstan
   const speed = Math.max(0, Math.min(4, rgb.speed & 0xff));
   const brightness = Math.max(0, Math.min(4, rgb.brightness & 0xff));
   if (mode === 13) {
-    // LightUserPicture: option = slot << 4, RGB fixed to [0, 200, 200] per Akko 8b4d8711.js
+    // Per-key custom mode: option = slot << 4, fixed RGB [0, 200, 200]
     const optionByte = ((rgb.direction ?? 0) & 0x0f) << 4;
     return [mode, speed, brightness, optionByte, 0, 200, 200];
   }

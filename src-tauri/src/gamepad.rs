@@ -191,7 +191,7 @@ fn resolve_axis(pos: f32, pos_seq: u64, neg: f32, neg_seq: u64, mode: StickSocdM
     match mode {
         StickSocdMode::Classic => pos - neg,
         StickSocdMode::Snappy => {
-            // Wooting-style Snappy Joystick: deeper opposing key wins at full analog output;
+            // Snappy Joystick: deeper opposing key wins at full analog output;
             // if tied (e.g. both bottomed out at 100%), most recently pressed direction wins.
             if pos <= 0.0 && neg <= 0.0 {
                 0.0

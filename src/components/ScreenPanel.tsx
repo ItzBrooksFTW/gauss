@@ -35,9 +35,8 @@ const MULTI_SCREEN_LANGUAGES: { index: number; label: string }[] = [
 ];
 
 /**
- * Encode an HTMLCanvasElement's exact pixel data into Rongyuan TFT RGB565 Big-Endian,
- * column-major scan order (`x` outer loop, `y` inner loop), verified from Akko `db09bebc.js`
- * (`cImageDataToScreenData` + `numToRgb565Num`).
+ * Encode an HTMLCanvasElement's exact pixel data into RGB565 Big-Endian,
+ * column-major scan order (`x` outer loop, `y` inner loop).
  */
 function encodeCanvasToRgb565BeColMajor(canvas: HTMLCanvasElement): Uint8Array {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });

@@ -747,7 +747,7 @@ export function createMockRongyuanHidLink(
 }
 
 /**
- * In-memory legacy `yc3121` (`CommonKbYc500`) HID emulator implementing HidLink
+ * In-memory legacy `yc3121` HID emulator implementing HidLink
  * so Demo Mode exercises the real Yc3121ConfigTransport end-to-end.
  */
 export function createMockYc3121HidLink(profile: RongyuanBoardProfile): MockHidLink {
@@ -764,7 +764,7 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): MockHidL
   let pollingRateWire = 3; // 1000 Hz
   let kbOptionFlags = 0;
   let activeFnLayer = 0;
-  const fwVersionNum = 0x0305; // >= 0x0300 enables Snap Key (SOCD) testing in Demo Mode
+  const fwVersionNum = 0x0305; // >= 0x0300 enables SOCD testing in Demo Mode
 
   const rgbState = {
     mode: 1,

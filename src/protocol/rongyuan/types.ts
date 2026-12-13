@@ -41,9 +41,9 @@ export interface RongyuanCapabilities {
   supportsMechanicalSwitch: boolean;
   /** Whether per-key switch profile / axis LUT (subOp 252) is supported (other.isSwitchReplaceable) */
   supportsSwitchTypes?: boolean;
-  /** Legacy yc3121 CommonKbYc500 protocol family (1-byte x10 Hall travel, profile*4, different opcodes) */
+  /** Legacy yc3121 protocol family (1-byte x10 Hall travel, profile*4, different opcodes) */
   yc500?: boolean;
-  /** Legacy yc3121 CommonKbYc500 subclass `l` (0xF0 FW rev + 0x04/0x84 polling rate) */
+  /** Legacy yc3121 protocol subclass `l` (0xF0 FW rev + 0x04/0x84 polling rate) */
   yc500ClassL?: boolean;
   /** Dedicated side LED strip (SET_SLEDPARAM 0x08 / GET_SLEDPARAM 0x88) */
   supportsSideLed?: boolean;
@@ -60,10 +60,8 @@ export interface RongyuanBoardProfile {
   pid: number;
   company: string;
   displayName: string;
-  internalName: string;
   protocolFamily: string;
   keyLayout: string;
-  classChain: string[];
   tier: 'staged' | 'experimental';
   layers: number;
   fnSysLayers: { win: number; mac: number };

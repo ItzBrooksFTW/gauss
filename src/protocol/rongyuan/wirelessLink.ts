@@ -32,8 +32,7 @@ export interface WirelessBatterySource {
 }
 
 /**
- * Parse 2.4 GHz dongle status response to CMD 0xF7 (247).
- * Verified from Akko Cloud Driver web.akkogear.com/js/db09bebc.js (`___dongleCheck24GStatusByF7`):
+ * Parse 2.4 GHz dongle status response to CMD 0xF7 (247):
  * - res[0] === 1: response buffer ready to read (`isCanRead`)
  * - res[1]: keyboard battery level (0..100)
  * - res[2]: mouse battery level (0..100)
@@ -69,8 +68,7 @@ export function isLegacyDongleFdMatch(res: Uint8Array): boolean {
 }
 
 /**
- * Parse legacy 2.4 GHz dongle status response to CMD 0xFB (251).
- * Verified from Akko Cloud Driver (`___check24GStatusByFB`):
+ * Parse legacy 2.4 GHz dongle status response to CMD 0xFB (251):
  * - res[0] === 1: isCanRead
  * - res[1]: battery (0..100)
  * - res[2] === 0: online
@@ -756,7 +754,7 @@ export class BluetoothHidLink implements HidLink, WirelessBatterySource {
   }
 
   private frameBtCommand(data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-    // Verified from db09bebc.js: BLE framing is [0x55, ...cmd64] (65 bytes);
+    // BLE framing is [0x55, ...cmd64] (65 bytes);
     // hidTransport / native hid.rs pads or trims to the HID output report's exact byte length.
     const framed = new Uint8Array(new ArrayBuffer(65));
     framed[0] = 0x55;

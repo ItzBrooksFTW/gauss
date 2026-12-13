@@ -686,7 +686,7 @@ export class AkkoV509Transport implements KeyboardTransport {
         allowBootloader: true,
         requiresCalibrationWarning: false,
         usbWiredOnly: true,
-        supportsSnapKey: true,
+        supportsSocd: true,
         supportsTopDeadzone: true,
         supportsSwitchTypes: true,
         supportsRtStabilizer: true,

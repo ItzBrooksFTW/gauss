@@ -878,7 +878,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   </span>
                 </Tooltip>
               )}
-              <Tooltip content="SOCD Snap Key (last-input priority pair)">
+              <Tooltip content="SOCD (last-input priority pair)">
                 <span className="inline-flex items-center gap-1">
                   <ModeBadgeIcons.SOCD className="h-3 w-3 text-emerald-400" /> SOCD
                 </span>
@@ -1814,7 +1814,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     />
                   )}
 
-                  {/* Top Row: Compact Icon/Legend + Wooting-style Mode Micro-Icons */}
+                  {/* Top Row: Compact Icon/Legend + Mode Micro-Icons */}
                   <div className="relative z-10 flex w-full items-start justify-between gap-0.5">
                     <span
                       className={`inline-flex min-w-0 items-baseline gap-1 font-semibold leading-[1.32] tracking-tight ${

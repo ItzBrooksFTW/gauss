@@ -4,7 +4,7 @@
 
 # Gauss
 
-Open-source Hall-effect keyboard configurator for the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
+Unofficial, open-source Hall-effect keyboard configurator for supported Akko & MonsGeek Hall-effect keyboards — proven on the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2** (`AT32F405` / V509 firmware).
 
 - **Live Web App:** https://itzbrooksftw.github.io/gauss/
 - **Windows Installer (`Gauss-Setup.exe`):** https://github.com/ItzBrooksFTW/gauss/releases/latest
@@ -33,7 +33,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 
 ### Hall Effect & Keyboard Configuration
 - **Per-Key Hall Effect Tuning**: Actuation point (`0.10–3.60 mm`), Continuous Rapid Trigger, top/bottom deadzones, switch profiles, and an interactive switch travel visualizer.
-- **Advanced Key Modes**: SOCD Snap Key, Dynamic Keystroke (DKS), Mod-Tap (MT), and Toggle Key (TGL).
+- **Advanced Key Modes**: SOCD (Simultaneous Opposing Cardinal Directions), Dynamic Keystroke (DKS), Mod-Tap (MT), and Toggle Key (TGL).
 - **Multi-Layer Remapping & Rotary Knob**: Full Base, Fn Layer 1, and Fn Layer 2 remapping (including rotary knob turn/press actions) with automatic OS keyboard layout detection and ISO/ANSI physical geometry.
 - **Onboard Hardware Macros**: 16 onboard flash slots (`M1`–`M16`) with live keystroke recording, timeline editor, mouse clicks, text insertion, and Play N× / Toggle Loop / Hold to Loop modes.
 - **Lighting & Per-Key RGB Painter**: Built-in lighting modes, brightness/speed controls, and an interactive per-key brush painter with undo/redo.
@@ -43,7 +43,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 
 ### Windows Native Background Features *(Gauss Helper or Desktop App)*
 - **Analog Gamepad Mode (Virtual Xbox 360)**: Pure-software Hall-effect analog sticks, triggers, and buttons over Microsoft WHQL-signed **ViGEmBus v1.22.0** (with 1-click SHA-256-verified in-app install & uninstall in Settings) — never modifies your onboard keyboard profiles.
-  - **Snappy Joystick & Analog SOCD**: Choose between **Classic** (`pos − neg`), Wooting-style **Snappy** (deeper opposing key wins at full analog value with last-pressed tie-breaker), or **Last Input** (newest opposing key immediately takes over).
+  - **Snappy Joystick & Analog SOCD**: Choose between **Classic** (`pos − neg`), **Snappy** (deeper opposing key wins at full analog value with last-pressed tie-breaker), or **Last Input** (newest opposing key immediately takes over).
   - **Circular / Square Stick Clamp**, custom response curves, deadzone & full-travel sliders, 1-click presets (**Movement**, **Racing**, **Dual-Stick**), and lock-free keyboard key suppression.
   - **Global Toggle Hotkey**: Toggle Gamepad Mode anywhere (even in-game or when bound modifiers are suppressed), with optional subtle audio chime and click-through non-focus-stealing **OSD popup**.
 - **Rotary Knob 2:1 Click Filter**: Fixes the MOD007S V3 HE encoder sending two volume pulses per tactile detent by filtering the in-between pulse cleanly via a Windows `WH_KEYBOARD_LL` hook — zero profile edits and zero volume-bar flicker.
@@ -55,7 +55,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 
 ## Installation (Windows)
 
-> Close the official Akko Cloud Driver before connecting so Gauss can access the keyboard's vendor HID interfaces.
+> Close any official vendor keyboard software (such as Akko Cloud Driver) before connecting so Gauss can access the keyboard's vendor HID interfaces.
 
 1. Download **`Gauss-Setup.exe`** from the [latest GitHub Release](https://github.com/ItzBrooksFTW/gauss/releases/latest).
 2. Run `Gauss-Setup.exe` (installs per-user to `%LOCALAPPDATA%\Gauss`, no UAC admin prompt required) and pick **Gauss Desktop App**, **Gauss Helper (Web Companion)**, or both.
@@ -70,7 +70,7 @@ All onboard keyboard configuration features (actuation, Rapid Trigger, DKS/MT/TG
 
 - **Linux (`udev` rule required):** Linux blocks non-root browser access to `/dev/hidraw*` by default. Run this once in a terminal, then unplug and replug your keyboard:
   ```bash
-  echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", ATTRS{idProduct}=="5029", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/99-akko-mod007.rules && sudo udevadm control --reload-rules && sudo udevadm trigger
+  printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", MODE="0660", TAG+="uaccess"\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="38ee", MODE="0660", TAG+="uaccess"\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="39ab", MODE="0660", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/99-gauss-keyboards.rules && sudo udevadm control --reload-rules && sudo udevadm trigger
   ```
   *(Use a native `.deb` / `.rpm` / distro Chromium package — Snap and Flatpak browsers often sandbox raw USB HID access even after adding a `udev` rule.)*
 - **macOS:** Use Chrome, Edge, or Opera (Safari and Firefox do not support WebHID). If the browser cannot open the keyboard, enable it under **System Settings → Privacy & Security → Input Monitoring** and restart the browser.
@@ -109,4 +109,4 @@ Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
 
 ## Disclaimer
 
-Independent open-source project — not affiliated with or endorsed by Akko.
+Unofficial, independent open-source project — not affiliated with, endorsed by, or sponsored by Akko, MonsGeek, Veekos, or Rongyuan. All product names, trademarks, and registered trademarks are property of their respective owners.

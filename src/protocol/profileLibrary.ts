@@ -2267,14 +2267,14 @@ export function analyzeProfileCompatibility(
   }
 
   if (includesAdvancedKeys) {
-    if (sourceSocdKeys > 0 && targetCaps?.supportsSnapKey === false) {
-      cannotTransfer.push('Snap Key (SOCD) — not supported on this keyboard firmware');
+    if (sourceSocdKeys > 0 && targetCaps?.supportsSocd === false) {
+      cannotTransfer.push('SOCD — not supported on this keyboard firmware');
     } else if (droppedSocdPairs > 0) {
       cannotTransfer.push(
-        `${droppedSocdPairs} Snap Key (SOCD) binding(s) whose partner key does not exist on this layout`
+        `${droppedSocdPairs} SOCD binding(s) whose partner key does not exist on this layout`
       );
     } else if (sourceSocdKeys > 0 && !isSameBoard) {
-      adaptations.push('Snap Key (SOCD) partner indices auto-remapped to target layout');
+      adaptations.push('SOCD partner indices auto-remapped to target layout');
     }
   }
 
@@ -2382,7 +2382,7 @@ export function adaptKeyHallConfigForTarget(
   }
 
   if (normalized.mode === 7) {
-    if (targetCaps?.supportsSnapKey === false) {
+    if (targetCaps?.supportsSocd === false) {
       normalized.mode = 0;
       normalized.socdPartnerIdx = 0xff;
     } else if (normalized.socdPartnerIdx !== 0xff) {

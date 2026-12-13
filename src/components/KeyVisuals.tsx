@@ -355,7 +355,7 @@ export function getKeycodeVisual(
   };
 }
 
-/** Crisp Wooting-style micro-icons for keycap badges and legend pills */
+/** Crisp micro-icons for keycap badges and legend pills */
 export const ModeBadgeIcons = {
   RT: (props: { className?: string }) => <Zap className={props.className ?? 'h-2.5 w-2.5 text-sky-400'} />,
   SOCD: (props: { className?: string }) => (

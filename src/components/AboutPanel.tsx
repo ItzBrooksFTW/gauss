@@ -6,6 +6,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  FileText,
   Globe,
   HardDrive,
   Keyboard,
@@ -65,12 +66,13 @@ interface AboutPanelProps {
   onCheckUpdates: (force?: boolean) => Promise<void>;
   binaryUpdateProgress: AppUpdateSnapshot | null;
   onInstallDesktopUpdate: () => Promise<void>;
+  onOpenChangelog: () => void;
 }
 
 const FEATURES = [
   'Per-Key Actuation (0.10–4.00 mm)',
   'Continuous Rapid Trigger',
-  'SOCD Snap Key',
+  'SOCD (Opposing Key Priority)',
   'DKS · Mod-Tap · Toggle',
   'Analog Gamepad Mode (Xbox 360)',
   'Snappy Joystick & Analog SOCD',
@@ -94,10 +96,11 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   onCheckUpdates,
   binaryUpdateProgress,
   onInstallDesktopUpdate,
+  onOpenChangelog,
 }) => {
   const [copied, setCopied] = useState(false);
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.0';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.0';
   const isDesktop = isTauriDesktop();
   const helperActive = !isDesktop && isHelperConnected();
   const helperVer = helperActive ? getHelperVersion() : null;
@@ -176,9 +179,9 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                 )}
               </div>
               <p className="mt-1 max-w-md text-xs text-zinc-400">
-                Open-source Hall-effect keyboard configurator for Akko &amp; MonsGeek HE keyboards —
-                available as a zero-install WebHID app, with an optional lightweight Windows Helper
-                companion or standalone Desktop App.
+                Unofficial, independent open-source Hall-effect keyboard configurator for supported
+                Akko &amp; MonsGeek HE keyboards — available as a zero-install WebHID app, with an
+                optional lightweight Windows Helper companion or standalone Desktop App.
               </p>
             </div>
           </div>
@@ -369,6 +372,14 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                 Download Gauss Setup
               </a>
             )}
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-amber-400/60 hover:text-amber-200 active:scale-[0.98]"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Changelog
+            </button>
             <a
               href={updateStatus?.binary?.releaseUrl ?? GAUSS_RELEASES_URL}
               target="_blank"
@@ -388,6 +399,20 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             </button>
           </div>
         </div>
+        {isBinaryUpdating && (
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-amber-500/20">
+            <div
+              className="h-full rounded-full bg-amber-400 transition-all duration-150"
+              style={{
+                width: `${
+                  binaryUpdateProgress?.phase === 'downloading'
+                    ? Math.max(6, binaryUpdateProgress.percent)
+                    : 100
+                }%`,
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Connected Hardware + Environment Grid */}
@@ -523,13 +548,29 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
         </div>
       </div>
 
-      {/* Privacy & Disclaimer Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 text-[11px] text-zinc-500">
-        <span className="inline-flex items-center gap-1.5">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
-          100% local HID — no accounts, no analytics, no telemetry (only checks GitHub Releases for updates).
-        </span>
-        <span>Licensed under AGPL-3.0 · Not affiliated with Akko.</span>
+      {/* Privacy & Legal Notice Footer (AGPL-3.0 §5(d)) */}
+      <div className="space-y-1.5 rounded-2xl border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 text-[11px] text-zinc-500">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
+            100% local HID — no accounts, no analytics, no telemetry (only checks GitHub Releases for updates).
+          </span>
+          <span>
+            © ItzBrooksFTW ·{' '}
+            <a
+              href="https://github.com/ItzBrooksFTW/gauss/blob/main/LICENSE"
+              target="_blank"
+              rel="noreferrer"
+              className="text-zinc-400 underline decoration-zinc-700 underline-offset-2 hover:text-zinc-200"
+            >
+              GNU AGPL-3.0
+            </a>{' '}
+            · Provided with no warranty.
+          </span>
+        </div>
+        <p className="text-[10.5px] text-zinc-500/90">
+          Unofficial third-party open-source project — not affiliated with, endorsed by, or sponsored by Akko, MonsGeek, Veekos, or Rongyuan. All trademarks belong to their respective owners.
+        </p>
       </div>
     </div>
   );

@@ -27,6 +27,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AboutPanel, GaussMark } from './components/AboutPanel';
+import { UpdateModal, type UpdateModalMode } from './components/UpdateModal';
 import {
   AdvancedKeysPanel,
   getFirstAdvancedTabForKey,
@@ -4454,13 +4455,48 @@ function GaussApp() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.0';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.0';
   const buildId = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
   const [updateStatus, setUpdateStatus] = useState<AllUpdatesStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [binaryUpdateProgress, setBinaryUpdateProgress] = useState<AppUpdateSnapshot | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateModalMode, setUpdateModalMode] = useState<UpdateModalMode>('prompt');
+  const promptedUpdateKeyRef = useRef<string | null>(null);
   const lastAutoCheckRef = useRef<number>(0);
   const prevHelperVersionRef = useRef<string | null>(null);
+
+  const SKIPPED_UPDATE_STORAGE_KEY = 'gauss-skipped-update-version';
+  const getUpdateVersionKey = (status: AllUpdatesStatus | null): string | null => {
+    if (status?.binary?.hasUpdate) {
+      return `binary:${status.binary.target}:${status.binary.latestVersion}`;
+    }
+    if (status?.web?.hasUpdate) {
+      return `web:${status.web.latestVersion}:${status.web.latestBuildId}`;
+    }
+    return null;
+  };
+  const hasAvailableUpdate = Boolean(
+    updateStatus?.web?.hasUpdate || updateStatus?.binary?.hasUpdate
+  );
+
+  const handleOpenChangelog = useCallback(() => {
+    setUpdateModalMode('changelog');
+    setUpdateModalOpen(true);
+  }, []);
+
+  const handleSkipUpdateVersion = useCallback(() => {
+    const versionKey = getUpdateVersionKey(updateStatus);
+    if (versionKey) {
+      try {
+        localStorage.setItem(SKIPPED_UPDATE_STORAGE_KEY, versionKey);
+      } catch {
+        // ignore storage errors
+      }
+      promptedUpdateKeyRef.current = versionKey;
+    }
+    setUpdateModalOpen(false);
+  }, [updateStatus]);
 
   const isBinaryUpdating =
     binaryUpdateProgress?.phase === 'checking' ||
@@ -4612,6 +4648,25 @@ function GaussApp() {
   useEffect(() => {
     void handleCheckUpdates(false);
   }, [isDesktop, helperConnected, handleCheckUpdates]);
+
+  // Show launch update popup once per session when a new version is found (unless user skipped this version)
+  useEffect(() => {
+    if (instanceConflict) return;
+    const versionKey = getUpdateVersionKey(updateStatus);
+    if (!versionKey) return;
+    if (promptedUpdateKeyRef.current === versionKey) return;
+    try {
+      if (localStorage.getItem(SKIPPED_UPDATE_STORAGE_KEY) === versionKey) {
+        promptedUpdateKeyRef.current = versionKey;
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    promptedUpdateKeyRef.current = versionKey;
+    setUpdateModalMode('prompt');
+    setUpdateModalOpen(true);
+  }, [updateStatus, instanceConflict]);
 
   // In Web App mode, quietly check for freshly deployed web builds when returning to the tab (>5 min)
   useEffect(() => {
@@ -5979,7 +6034,7 @@ function GaussApp() {
       id: 'advanced',
       label: 'Advanced Keys',
       icon: Layers,
-      tooltip: 'SOCD Snap Key, Dynamic Keystroke (DKS), Mod-Tap & Toggle',
+      tooltip: 'SOCD, Dynamic Keystroke (DKS), Mod-Tap & Toggle',
     },
     {
       id: 'keymap',
@@ -6126,8 +6181,11 @@ function GaussApp() {
                   )}
                 </div>
                 <h1 className="mb-1.5 text-3xl font-bold tracking-tight text-zinc-100">Gauss</h1>
-                <p className="mx-auto mb-6 max-w-md text-sm text-zinc-400">
-                  Connect a supported Hall-effect keyboard via USB or wireless (with Akko Cloud Driver closed), or explore in Demo Mode.
+                <p className="mx-auto mb-1.5 max-w-md text-sm text-zinc-400">
+                  Unofficial open-source Hall-effect keyboard configurator. Connect via USB or wireless (with official vendor software closed), or explore in Demo Mode.
+                </p>
+                <p className="mx-auto mb-6 max-w-md text-[11px] text-zinc-500">
+                  Independent AGPL-3.0 project — not affiliated with Akko, MonsGeek, or Veekos.
                 </p>
               </>
             )}
@@ -6543,6 +6601,17 @@ function GaussApp() {
           </div>
           </div>
           )}
+          <UpdateModal
+            open={updateModalOpen}
+            mode={updateModalMode}
+            isDesktop={isDesktop}
+            appVersion={appVersion}
+            updateStatus={updateStatus}
+            binaryUpdateProgress={binaryUpdateProgress}
+            onInstallDesktopUpdate={handleInstallDesktopUpdate}
+            onClose={() => setUpdateModalOpen(false)}
+            onSkipVersion={handleSkipUpdateVersion}
+          />
           {instanceConflict && (
             <InstanceConflictOverlay
               isDesktop={isDesktop}
@@ -6980,6 +7049,14 @@ function GaussApp() {
                           {hostOs === 'windows' ? 'Helper' : 'Win Only'}
                         </span>
                       )}
+                      {item.id === 'about' && hasAvailableUpdate && (
+                        <span
+                          aria-label="Update available"
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            updateStatus?.binary?.hasUpdate ? 'bg-amber-400' : 'bg-sky-400'
+                          }`}
+                        />
+                      )}
                     </button>
                   </Tooltip>
                 );
@@ -7232,7 +7309,7 @@ function GaussApp() {
                         if (isDesktop) {
                           void handleInstallDesktopUpdate();
                         } else {
-                          setActiveTab('appSettings');
+                          setActiveTab('about');
                         }
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25 disabled:opacity-75"
@@ -7484,7 +7561,7 @@ function GaussApp() {
                   supportsMechanicalSwitch={snapshot.info.capabilities?.supportsMechanicalSwitch ?? false}
                   supportsTopDeadzone={snapshot.info.capabilities?.supportsTopDeadzone ?? true}
                   supportsSwitchTypes={snapshot.info.capabilities?.supportsSwitchTypes ?? true}
-                  supportsSnapKey={snapshot.info.capabilities?.supportsSnapKey ?? true}
+                  supportsSocd={snapshot.info.capabilities?.supportsSocd ?? true}
                   supportsRtStabilizer={snapshot.info.capabilities?.supportsRtStabilizer ?? true}
                   supportsFalsetouchGuard={snapshot.info.capabilities?.supportsFalsetouchGuard ?? true}
                   profileMaxTravelMm={snapshot.info.profileMaxTravelMm}
@@ -7518,7 +7595,7 @@ function GaussApp() {
                   profileMaxTravelMm={snapshot.info.profileMaxTravelMm}
                   supportsSwitchTypes={snapshot.info.capabilities?.supportsSwitchTypes ?? true}
                   supportsFalsetouchGuard={snapshot.info.capabilities?.supportsFalsetouchGuard ?? true}
-                  supportsSnapKey={snapshot.info.capabilities?.supportsSnapKey ?? true}
+                  supportsSocd={snapshot.info.capabilities?.supportsSocd ?? true}
                   modTapTickMs={snapshot.info.capabilities?.modTapTickMs ?? 5}
                   isYc500={Boolean(snapshot.info.capabilities?.yc500)}
                   firmwareVersion={snapshot.info.firmwareVersion}
@@ -7821,11 +7898,6 @@ function GaussApp() {
                   onSetOsLayoutOverride={handleSetOsLayoutOverride}
                   onHideToTray={() => void hideToTray()}
                   onQuitDesktop={() => void quitDesktopApp()}
-                  updateStatus={updateStatus}
-                  checkingUpdate={checkingUpdate}
-                  onCheckUpdates={handleCheckUpdates}
-                  binaryUpdateProgress={binaryUpdateProgress}
-                  onInstallDesktopUpdate={handleInstallDesktopUpdate}
                   onNotify={flashStatus}
                 />
               )}
@@ -7841,6 +7913,7 @@ function GaussApp() {
                   onCheckUpdates={handleCheckUpdates}
                   binaryUpdateProgress={binaryUpdateProgress}
                   onInstallDesktopUpdate={handleInstallDesktopUpdate}
+                  onOpenChangelog={handleOpenChangelog}
                 />
               )}
             </div>
@@ -7981,6 +8054,17 @@ function GaussApp() {
           )}
         </div>
       )}
+        <UpdateModal
+          open={updateModalOpen}
+          mode={updateModalMode}
+          isDesktop={isDesktop}
+          appVersion={appVersion}
+          updateStatus={updateStatus}
+          binaryUpdateProgress={binaryUpdateProgress}
+          onInstallDesktopUpdate={handleInstallDesktopUpdate}
+          onClose={() => setUpdateModalOpen(false)}
+          onSkipVersion={handleSkipUpdateVersion}
+        />
         {instanceConflict && (
           <InstanceConflictOverlay
             isDesktop={isDesktop}

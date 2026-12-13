@@ -47,7 +47,7 @@ interface AdvancedKeysPanelProps {
   profileMaxTravelMm?: number;
   supportsSwitchTypes?: boolean;
   supportsFalsetouchGuard?: boolean;
-  supportsSnapKey?: boolean;
+  supportsSocd?: boolean;
   modTapTickMs?: 5 | 10;
   isYc500?: boolean;
   firmwareVersion?: string;
@@ -101,7 +101,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   profileMaxTravelMm,
   supportsSwitchTypes = true,
   supportsFalsetouchGuard = true,
-  supportsSnapKey = true,
+  supportsSocd = true,
   modTapTickMs = 5,
   isYc500 = false,
   firmwareVersion,
@@ -268,10 +268,10 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   const filteredPickerKeys = getFilteredRemapKeycodes(pickerGroup, pickerSearch, osLayoutMap);
 
   useEffect(() => {
-    if (!supportsSnapKey && subTab === 'socd') {
+    if (!supportsSocd && subTab === 'socd') {
       onSubTabChange('dks');
     }
-  }, [supportsSnapKey, subTab, onSubTabChange]);
+  }, [supportsSocd, subTab, onSubTabChange]);
 
   const renderSlotButton = (
     slot: 0 | 1 | 2 | 3,
@@ -319,11 +319,11 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
         />
         {(
           [
-            ...(supportsSnapKey
+            ...(supportsSocd
               ? [
                   {
                     id: 'socd' as const,
-                    label: 'SOCD Snap Key',
+                    label: 'SOCD',
                     icon: Link2,
                     badge: `${socdPairs.length}`,
                     tip: 'Pair two opposing keys with last-input priority (zero counter-strafe overlap)',
@@ -378,11 +378,11 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
         })}
       </div>
 
-      {!supportsSnapKey && (
+      {!supportsSocd && (
         <div className="animate-panel-in flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2 text-[11px] text-amber-200/90">
           <Link2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           <span>
-            <strong>SOCD / Snap Key</strong> is hidden on this keyboard&apos;s current firmware
+            <strong>SOCD</strong> is hidden on this keyboard&apos;s current firmware
             {firmwareVersion ? ` (${firmwareVersion})` : ''} — requires firmware <span className="font-mono">V300+</span> on legacy YC3121 boards.
           </span>
         </div>

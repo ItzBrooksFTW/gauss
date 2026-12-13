@@ -129,7 +129,7 @@ export function createDemoSandboxState(
   const now = Date.now();
   const unitsPerMm = snapshot.info.travelMultiplier || 200;
   const maxProfiles = Math.max(1, Math.min(4, snapshot.info.capabilities?.maxProfiles ?? 4));
-  const supportsSnapKey = snapshot.info.capabilities?.supportsSnapKey !== false;
+  const supportsSocd = snapshot.info.capabilities?.supportsSocd !== false;
   const { wasd, keyA, keyD } = findBoardIndicesByDomCode(boardLayout);
 
   const u = (mm: number) => Math.max(1, Math.round(mm * unitsPerMm));
@@ -209,7 +209,7 @@ export function createDemoSandboxState(
   const tacSnap = cloneSnapWithOverrides(snapshot, {
     profileSlot: Math.min(1, maxProfiles - 1),
     mutateKey: (cfg) => {
-      const isStrafe = supportsSnapKey && keyA !== null && keyD !== null && (cfg.keyIdx === keyA || cfg.keyIdx === keyD);
+      const isStrafe = supportsSocd && keyA !== null && keyD !== null && (cfg.keyIdx === keyA || cfg.keyIdx === keyD);
       if (wasd.has(cfg.keyIdx)) {
         return {
           ...cfg,
@@ -280,7 +280,7 @@ export function createDemoSandboxState(
       id: 'demo-prof-tac',
       name: 'Tac-Shooter · SOCD',
       author: 'Gauss Demo',
-      notes: '0.25 mm actuation with Rapid Trigger and A/D Snap Key (SOCD) counter-strafing.',
+      notes: '0.25 mm actuation with Rapid Trigger and A/D SOCD counter-strafing.',
       tags: ['Tac-Shooter', 'FPS'],
       color: 'rose',
       createdAt: now - 3_600_000 * 3,
