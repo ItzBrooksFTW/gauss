@@ -1,6 +1,6 @@
 [package]
 name = "gauss-setup"
-version = "2.0.0"
+version = "2.0.1"
 description = "Custom unified Windows installer for Gauss Desktop App & Gauss Helper"
 authors = ["ItzBrooksFTW"]
 license = "AGPL-3.0-only"

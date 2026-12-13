@@ -33,7 +33,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 ## Features
 
 ### Hall Effect & Multi-Board Keyboard Configuration
-- **Multi-Board Catalog (118 Boards, Config-Only)**: Supports proven `akko-v509` (`MOD007S V3 HE / YOTD V2`), modern Rongyuan `ry5088` (110 staged/experimental boards), and legacy `yc3121` (`CommonKbYc500`, 7 experimental boards) with live **Homepage Recognized Devices** discovery and automatic per-board capability gating.
+- **Multi-Board Catalog (102 Hardware Revisions, Config-Only)**: Supports proven `akko-v509` (`MOD007S V3 HE / YOTD V2`), modern Rongyuan `ry5088` (95 staged/experimental boards), and legacy `yc3121` (`CommonKbYc500`, 6 experimental boards) with live **Homepage Recognized Devices** discovery and automatic per-board capability gating.
 - **Precision-Aware Hall Effect Tuning**: Per-key actuation, Continuous Rapid Trigger, top/bottom deadzones, switch profiles, and an interactive switch travel visualizer — dynamically scaled across `0.1 mm`, `0.01 mm`, `0.005 mm`, and `0.001 mm` boards.
 - **Hybrid Mechanical Switch (`MX`) Support**: Per-key mechanical switch profile (`0x07`) on hybrid TMR / `MOD68` boards, automatically excluding mechanical keys from magnetic controls, calibration counts, and Hall health warnings.
 - **Advanced Key Modes**: SOCD (Simultaneous Opposing Cardinal Directions), Dynamic Keystroke (DKS), Mod-Tap (MT), and Toggle Key (TGL).
@@ -45,7 +45,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 - **Wireless (`2.4 GHz` & Bluetooth) Battery & Status**: Live battery badge, sleep/wake recovery, and low-battery OSD notifications on supported tri-mode keyboards.
 - **App-Wide Undo & Redo (`Ctrl+Z` / `Ctrl+Y`)**: Unified 50-step command history across every editable tab (including cross-profile hardware undo).
 - **Live Telemetry, Diagnostics & Guided Calibration**: Automated Performance Health Check (resting drift, dynamic magnetic sensor baseline & noise floor, link latency, and config bottlenecks), 60+ FPS anti-aliased `<canvas>` live oscilloscope, input timing / chatter / micro-drop monitor, and USB-wired guided Hall sensor calibration wizard.
-- **Isolated Demo Sandbox & Visual Board Picker**: Explore all 118 catalog keyboards in a self-contained in-memory sandbox without touching your real profiles or settings, with opt-in interactive keyboard input and one-click Reset Demo.
+- **Isolated Demo Sandbox & Visual Board Picker**: Explore deduplicated catalog models (covering all 102 hardware revisions) in a self-contained in-memory sandbox without touching your real profiles or settings, with opt-in interactive keyboard input and one-click Reset Demo.
 - **In-App Report Issue Button**: Opens GitHub's structured Board Test Report with your connected board's model, `dev_id`, firmware version, `VID:PID`, connection mode, and runtime mode pre-filled.
 
 ### Windows Native Background Features *(Gauss Helper or Desktop App)*

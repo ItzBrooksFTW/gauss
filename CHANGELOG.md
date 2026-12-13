@@ -4,7 +4,10 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.1] - 2026-12-13
+
 ### Changed
+- **Catalog Cleanup & Deduplicated Demo Picker:** Excluded 16 non-magnetic retail prototypes (`Mineral01`/`Mineral02`, `Gem 01`/`Gem 02`, `Armor Alice`, `TAC87`, non-HE `M2 V5`/`M3 V5`) and internal factory/OEM codenames (`K0039`, `KF105`/`KF106`, `MOD007PC-CX`) from the active experimental profile catalog (archiving them locally to a gitignored `excluded-experimental-archive.json` for future reference), bringing active catalog coverage to 102 hardware revisions (1 proven, 1 staged, 100 experimental). Deduplicated redundant PCB/firmware revision cards in `BoardPickerPage` by model, physical layout, and HE/TMR type (showing `N revs` badges while keeping every `dev_id` searchable and active for real USB auto-detection) and hid empty size filters (such as `Alice`).
 - **Profile Indicator LED & Auto-Profile Web-Only Gating:** Gated **Profile Indicator LED** behind `hasNative` (**Gauss Helper** or **Gauss Desktop**), showing a `Helper` badge, hiding the indicator controls/toggle in Web-only mode, and guarding all hardware apply/overlay paths so cached Helper configs do not run without Helper. Replaced the stale `"Connect Gauss Helper above"` copy in `AutoProfilePanel` with an inline **Launch Helper / Download Setup** prompt (`HelperRequiredNotice`) shared by both cards, and gated the top-bar `Auto` pill's active state on `hasNative`.
 
 ## [v2.0.0] - 2026-12-13

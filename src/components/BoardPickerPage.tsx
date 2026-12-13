@@ -57,10 +57,45 @@ interface CatalogBoardEntry {
   hasKnob: boolean;
   hasScreen: boolean;
   isMod007?: boolean;
+  /** All underlying firmware dev_ids represented by this deduplicated model card */
+  revisionIds: number[];
 }
 
 function fmtHex4(v: number): string {
   return `0x${v.toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
+function normalizeModelGroupName(displayName: string, isTmr: boolean): string {
+  let s = displayName
+    .toLowerCase()
+    .replace(/\(us\)|\(uk\)/g, '')
+    .replace(/\b(iso|uk|us|jp)\b/g, '');
+  if (isTmr) {
+    s = s.replace(/\btmr\b/g, '');
+  }
+  return s.replace(/[-_\s]+/g, ' ').trim();
+}
+
+function pickRepresentativeBoard(group: CatalogBoardEntry[]): CatalogBoardEntry {
+  // Prefer richer demo capabilities (screen, wireless, knob), then newest firmware dev_id
+  const sorted = [...group].sort((a, b) => {
+    const score = (x: CatalogBoardEntry) =>
+      (x.hasScreen ? 4 : 0) + (x.supportsWireless ? 2 : 0) + (x.hasKnob ? 1 : 0);
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    return b.id - a.id;
+  });
+  const best = sorted[0];
+  const revisionIds = group.map((g) => g.id).sort((a, b) => a - b);
+  return {
+    ...best,
+    // Strip noisy internal revision tags (e.g. "Rev D · Wired · #2304") when collapsed into one model card
+    variantTag: undefined,
+    supportsWireless: group.some((g) => g.supportsWireless),
+    hasKnob: group.some((g) => g.hasKnob),
+    hasScreen: group.some((g) => g.hasScreen),
+    revisionIds,
+  };
 }
 
 const SIZE_FILTERS: readonly SizeFilter[] = ['all', '60%', '65%', '75%', 'TKL', '98%', '100%', 'Alice'];
@@ -100,7 +135,7 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
   const filterPill = useSlidingIndicator(filter, []);
   const sizePill = useSlidingIndicator(sizeFilter, []);
 
-  const allBoards = useMemo<CatalogBoardEntry[]>(() => {
+  const { allBoards, totalProfileCount, availableSizeFilters } = useMemo(() => {
     const proven: CatalogBoardEntry = {
       id: MOD007_PROVEN_DEV_ID,
       vid: MOD007_VID,
@@ -115,6 +150,7 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
       hasKnob: true,
       hasScreen: false,
       isMod007: true,
+      revisionIds: [MOD007_PROVEN_DEV_ID],
     };
     const staged = getStagedBoardSummaries().map<CatalogBoardEntry>((s) => ({
       id: s.id,
@@ -130,8 +166,9 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
       supportsWireless: Boolean(s.supportsWireless),
       hasKnob: Boolean(s.hasKnob),
       hasScreen: Boolean(s.hasScreen),
+      revisionIds: [s.id],
     }));
-    const experimental = getExperimentalBoardSummaries().map<CatalogBoardEntry>((s) => ({
+    const rawExperimental = getExperimentalBoardSummaries().map<CatalogBoardEntry>((s) => ({
       id: s.id,
       vid: s.vid,
       pid: s.pid,
@@ -145,8 +182,36 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
       supportsWireless: Boolean(s.supportsWireless),
       hasKnob: Boolean(s.hasKnob),
       hasScreen: Boolean(s.hasScreen),
+      revisionIds: [s.id],
     }));
-    return [proven, ...staged, ...experimental];
+
+    // Deduplicate experimental PCB/firmware revisions in the Demo Picker by model + layout + HE/TMR
+    // (all underlying dev_ids remain active in the protocol registry for USB hardware auto-detection)
+    const expGroups = new Map<string, CatalogBoardEntry[]>();
+    for (const entry of rawExperimental) {
+      const key = [
+        entry.company.toLowerCase(),
+        normalizeModelGroupName(entry.displayName, entry.supportsMechanicalSwitch),
+        entry.physicalLayout,
+        entry.formFactor,
+        entry.supportsMechanicalSwitch ? 'tmr' : 'he',
+      ].join('|');
+      const list = expGroups.get(key);
+      if (list) list.push(entry);
+      else expGroups.set(key, [entry]);
+    }
+    const experimental = [...expGroups.values()].map((group) =>
+      group.length === 1 ? group[0] : pickRepresentativeBoard(group)
+    );
+
+    const combined = [proven, ...staged, ...experimental];
+    const presentSizes = new Set<SizeFilter>(combined.map((b) => b.formFactor));
+    const sizes = SIZE_FILTERS.filter((sz) => sz === 'all' || presentSizes.has(sz));
+    return {
+      allBoards: combined,
+      totalProfileCount: 1 + staged.length + rawExperimental.length,
+      availableSizeFilters: sizes,
+    };
   }, []);
 
   const isoCount = useMemo(
@@ -174,7 +239,7 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
         b.formFactor,
         b.tier,
         b.variantTag ?? '',
-        String(b.id),
+        b.revisionIds.join(' '),
         `${fmtHex4(b.vid)}:${fmtHex4(b.pid)}`,
         b.supportsMechanicalSwitch ? 'mech mechanical hybrid tmr' : '',
         b.supportsWireless ? 'wireless 2.4g bluetooth bt tri-mode' : '',
@@ -223,7 +288,7 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
                   Keyboard Catalog &amp; Demo Picker
                 </h1>
                 <p className="text-[11px] text-zinc-400">
-                  Simulated offline via Gauss&apos;s real protocol transports · {allBoards.length} boards
+                  Simulated offline via Gauss&apos;s real protocol transports · {allBoards.length} models ({totalProfileCount} hardware revisions)
                 </p>
               </div>
             </div>
@@ -309,7 +374,7 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
               rect={sizePill.rect}
               className="rounded-lg bg-zinc-800/90 ring-1 ring-inset ring-zinc-600/60"
             />
-            {SIZE_FILTERS.map((sz) => (
+            {availableSizeFilters.map((sz) => (
               <button
                 key={sz}
                 type="button"
@@ -494,10 +559,19 @@ export const BoardPickerPage: React.FC<BoardPickerPageProps> = ({
                         <span className="font-medium capitalize text-zinc-400">{board.company}</span>
                         <span className="text-zinc-700">·</span>
                         <span className="font-mono text-[10px] text-zinc-500">id {board.id}</span>
-                        {board.variantTag && (
-                          <span className="ml-auto rounded border border-zinc-700/70 bg-zinc-900/80 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
-                            {board.variantTag}
+                        {board.revisionIds.length > 1 ? (
+                          <span
+                            title={`Covers ${board.revisionIds.length} hardware revisions: ${board.revisionIds.join(', ')}`}
+                            className="ml-auto rounded border border-zinc-700/70 bg-zinc-900/80 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300"
+                          >
+                            {board.revisionIds.length} revs
                           </span>
+                        ) : (
+                          board.variantTag && (
+                            <span className="ml-auto rounded border border-zinc-700/70 bg-zinc-900/80 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                              {board.variantTag}
+                            </span>
+                          )
                         )}
                       </div>
                     </div>

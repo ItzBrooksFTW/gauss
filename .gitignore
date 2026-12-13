@@ -21,3 +21,6 @@ yarn-debug.log*
 .DS_Store
 Thumbs.db
 todo.md
+
+# Local archive of excluded/prototype board profiles (kept for future reference)
+src/protocol/rongyuan/profiles/excluded-experimental-archive.json

@@ -1,6 +1,6 @@
 # Hardware Compatibility List
 
-Tracks real-hardware test status for every keyboard in Gauss (**118** total boards).
+Tracks real-hardware test status for every keyboard in Gauss (**102** total boards).
 
 > [!IMPORTANT]
 > Currently, only the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2 (`dev_id 2704`)** is 100% tested and proven on real hardware. All other boards are **Untested** and staged strictly as config-only profiles.
@@ -16,7 +16,7 @@ Tracks real-hardware test status for every keyboard in Gauss (**118** total boar
 
 Want to test your board? Follow the step-by-step checklist in **[TESTING.md](TESTING.md)** and submit a **[Keyboard Test Report on GitHub](https://github.com/ItzBrooksFTW/gauss/issues/new/choose)** (or click the **Report Issue** button inside Gauss to auto-fill your `dev_id`, firmware version, and `VID:PID`).
 
-**Summary:** `1` Proven · `0` Partial · `117` Untested · `0` Incompatible (`118` Total)
+**Summary:** `1` Proven · `0` Partial · `101` Untested · `0` Incompatible (`102` Total)
 
 ---
 
@@ -38,20 +38,17 @@ Matched automatically in Gauss without enabling the **Experimental HE Boards** t
 
 ---
 
-## Experimental HE Boards — Untested (116)
+## Experimental HE Boards — Untested (100)
 
 Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settings**). Strictly matched by firmware `dev_id`, USB wired only, config-only (no flashing).
 
-### Akko (71)
+### Akko (57)
 
 | dev_id | Model | Variant | Form Factor | Layout | VID:PID | Hybrid MX | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `847` | MOD007B V3 HE | — | 75% | ANSI | `0x3151:0x4035` | — | ⬜ Untested |  |
-| `1304` | MOD007PC-CX | — | 75% | ANSI | `0x3151:0x4015` | — | ⬜ Untested |  |
 | `1637` | MOD007B HE PC | — | 75% | ANSI | `0x3151:0x4035` | — | ⬜ Untested |  |
 | `2453` | MOD007 V5 HE | SoC | 75% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `2581` | Mineral02 | — | 100% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `2619` | Gem02 | — | 100% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2683` | MOD007S V3-HE | — | 75% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2743` | RAY68 | — | 65% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2782` | TAC75 HE | — | 75% | ANSI | `0x3151:0x502D` | — | ⬜ Untested |  |
@@ -60,12 +57,8 @@ Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settin
 | `2839` | MOD007 V5 HE | Tri-Mode | 75% | ANSI | `0x3151:0x502F` | — | ⬜ Untested |  |
 | `2871` | MOD007B V3-HE(US) | — | 75% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2872` | MOD007B V3-HE ISO | — | 75% | ISO | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `2881` | K0039 | — | TKL | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `2885` | Mineral02 | — | 100% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `2903` | Mineral01 | — | 75% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2924` | RAY68 | Dual-Mode | 65% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `3052` | FUN60 KizunaAI SE | — | 60% | JIS | `0x3151:0x5029` | — | ⬜ Untested |  |
-| `3105` | Armor Alice | — | Alice | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `3113` | MOD007 V5 HE | Wired | 75% | ANSI | `0x3151:0x5029` | — | ⬜ Untested |  |
 | `3129` | 5075 V3 HE | Wired | 75% | ANSI | `0x3151:0x502D` | — | ⬜ Untested |  |
 | `3131` | 5087 V3 HE | Wired | TKL | ANSI | `0x3151:0x5029` | — | ⬜ Untested |  |
@@ -74,9 +67,6 @@ Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settin
 | `3162` | MOD68 | Tri-Mode | 65% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `3163` | MOD68 | Wired | 65% | ANSI | `0x3151:0x5029` | — | ⬜ Untested |  |
 | `3187` | FUN87 KizunaAI PE | — | TKL | JIS | `0x3151:0x5029` | — | ⬜ Untested |  |
-| `3200` | TAC87 | — | TKL | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `3273` | Gem 02 | — | 100% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
-| `3275` | Gem 01 | — | 75% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `3300` | M1 V5 HE | — | 75% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `3321` | MOD007S V3-HE US | — | 75% | ANSI | `0x3151:0x5029` | — | ⬜ Untested |  |
 | `3322` | MOD007S V3-HE UK | — | 75% | ISO | `0x3151:0x5029` | — | ⬜ Untested |  |
@@ -105,20 +95,16 @@ Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settin
 | `3951` | 5075 V5 HE-B | — | 75% | ANSI | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `3956` | 5098 V5 HE | — | 98% | ANSI | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `3964` | 5075 V5 HE ISO | Tri-Mode | 75% | ISO | `0x38EE:0x0001` | — | ⬜ Untested |  |
-| `4030` | KF105 | — | 65% | ANSI | `0x38EE:0x0001` | — | ⬜ Untested |  |
-| `4031` | KF106 | — | 75% | ANSI | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `4049` | RAID 75 HE | — | 75% | ANSI | `0x38EE:0x0016` | — | ⬜ Untested |  |
 | `4060` | 5075 V5 HE ISO | Rev B · Wired | 75% | ISO | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `4134` | 5075 V5 HE | ARGB · Wired · V400 | 75% | ISO | `0x39AB:0x9016` | — | ⬜ Untested |  |
-| `4176` | KF105 TMR | — | 65% | ANSI | `0x38EE:0x0001` | Yes | ⬜ Untested |  |
-| `4177` | KF106 TMR | — | 75% | ANSI | `0x38EE:0x0001` | Yes | ⬜ Untested |  |
 | `4208` | 5098 V5 TMR | — | 98% | ANSI | `0x38EE:0x0040` | Yes | ⬜ Untested |  |
 | `4341` | MOD007 PC HE | — | 75% | ANSI | `0x38EE:0x0040` | — | ⬜ Untested |  |
 | `4466` | 5075 V5 HE ISO | Rev D · Tri-Mode | 75% | ISO | `0x38EE:0x0040` | — | ⬜ Untested |  |
 | `4467` | 5075 V5 HE ISO | Rev C · Tri-Mode | 75% | ISO | `0x38EE:0x0040` | — | ⬜ Untested |  |
 | `4505` | LUX75 HE | — | 75% | ANSI | `0x38EE:0x0040` | — | ⬜ Untested |  |
 
-### MonsGeek (43)
+### MonsGeek (41)
 
 | dev_id | Model | Variant | Form Factor | Layout | VID:PID | Hybrid MX | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -135,9 +121,7 @@ Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settin
 | `2387` | FUN60 Ultra | — | 60% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2464` | FUN60 PRO | Dual-Mode | 60% | ANSI | `0x3151:0x502D` | — | ⬜ Untested |  |
 | `2536` | M1 V5 TMR | Tri-Mode | 75% | ISO | `0x3151:0x5030` | Yes | ⬜ Untested |  |
-| `2585` | M3 V5 | — | TKL | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2600` | FUN60 PRO | Wired | 60% | ANSI | `0x3151:0x5029` | — | ⬜ Untested |  |
-| `2601` | M2 V5 | — | 98% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2648` | FUN75 | — | 75% | ANSI | `0x3151:0x502D` | — | ⬜ Untested |  |
 | `2679` | M1 V5 TMR | SoC | 75% | ANSI | `0x3151:0x5030` | Yes | ⬜ Untested |  |
 | `2721` | Verve68 | — | 65% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
