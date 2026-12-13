@@ -14,7 +14,7 @@ Tracks real-hardware test status for every keyboard in Gauss (**118** total boar
 | ⬜ **Untested** | Protocol/layout metadata is staged from the Rongyuan catalog, but has **not** been tested on physical hardware yet. |
 | ❌ **Incompatible** | Known not to work or uses an unsupported transport/protocol. |
 
-Tested a board? Open an issue on GitHub with your `dev_id` (shown on the Connect screen or **About**), firmware version, and which features worked or failed.
+Want to test your board? Follow the step-by-step checklist in **[TESTING.md](TESTING.md)** and submit a **[Keyboard Test Report on GitHub](https://github.com/ItzBrooksFTW/gauss/issues/new/choose)** (or click the **Report Issue** button inside Gauss to auto-fill your `dev_id`, firmware version, and `VID:PID`).
 
 **Summary:** `1` Proven · `0` Partial · `117` Untested · `0` Incompatible (`118` Total)
 

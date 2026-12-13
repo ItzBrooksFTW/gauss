@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Activity,
   AlertTriangle,
+  Bug,
   Download,
   FolderKanban,
   Gamepad2,
@@ -27,6 +28,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AboutPanel, GaussMark } from './components/AboutPanel';
+import { buildGitHubIssueUrl } from './utils/githubIssue';
 import { UpdateModal, type UpdateModalMode } from './components/UpdateModal';
 import {
   AdvancedKeysPanel,
@@ -7095,7 +7097,7 @@ function GaussApp() {
               );
             })()}
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               <Tooltip
                 content={
                   keyWriteToast
@@ -7121,6 +7123,21 @@ function GaussApp() {
                 >
                   <Terminal className="h-3.5 w-3.5" />
                 </button>
+              </Tooltip>
+              <Tooltip content="Report an Issue or Submit Board Test Report on GitHub">
+                <a
+                  href={buildGitHubIssueUrl({
+                    info: snapshot.info,
+                    isSimulator: transportRef.current?.isSimulator ?? false,
+                    isDesktop: isTauriDesktop(),
+                    helperActive: !isTauriDesktop() && isHelperConnected(),
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 transition hover:border-amber-400/70 hover:bg-amber-500/10 hover:text-amber-300 active:scale-95"
+                >
+                  <Bug className="h-3.5 w-3.5" />
+                </a>
               </Tooltip>
               <Tooltip content="Disconnect from keyboard">
                 <button

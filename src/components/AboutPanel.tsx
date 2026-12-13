@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bug,
   CheckCircle2,
   ClipboardCheck,
   Copy,
@@ -25,6 +26,7 @@ import {
   type AppUpdateSnapshot,
 } from '../protocol/desktopHid';
 import type { KeyboardSnapshot } from '../protocol/types';
+import { buildGitHubIssueUrl } from '../utils/githubIssue';
 import {
   formatBinaryCheckErrorBadge,
   formatBinaryCheckErrorDetail,
@@ -194,6 +196,19 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
             >
               GitHub <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <a
+              href={buildGitHubIssueUrl({
+                info: snapshot.info,
+                isSimulator,
+                isDesktop,
+                helperActive,
+              })}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:border-amber-400/70 hover:bg-amber-500/20 hover:text-amber-100"
+            >
+              <Bug className="h-3.5 w-3.5" /> Report Issue <ExternalLink className="h-3 w-3 opacity-75" />
             </a>
             <button
               type="button"

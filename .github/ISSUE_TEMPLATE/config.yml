@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Keyboard Tester Guide & Checklist (TESTING.md)
+    url: https://github.com/ItzBrooksFTW/gauss/blob/main/TESTING.md
+    about: Step-by-step safety guide, testing checklist, and instructions for reporting board test results.
+  - name: Hardware Compatibility List (COMPATIBILITY.md)
+    url: https://github.com/ItzBrooksFTW/gauss/blob/main/COMPATIBILITY.md
+    about: Check whether your keyboard is currently Proven, Partial, or Untested.

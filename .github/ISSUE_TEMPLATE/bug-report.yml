@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug in the Gauss Web App, Gauss Helper, or Gauss Desktop
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: app_mode
+    attributes:
+      label: Gauss Runtime Mode
+      options:
+        - Web Only (WebHID)
+        - Web + Gauss Helper
+        - Gauss Desktop (.exe)
+        - Installer (Gauss-Setup.exe)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Keyboard, OS & Browser (if Web)
+      placeholder: e.g. MOD007S V3 HE, Windows 11, Chrome 134
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Connect keyboard
+        2. Go to '...'
+        3. Click '...'
+        4. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: System Info, Logs, or Screenshots
+      description: Paste About → Copy System Info, Hex Packet Log (>_ button), browser F12 console errors, or drag/paste screenshots here.
+    validations:
+      required: false
