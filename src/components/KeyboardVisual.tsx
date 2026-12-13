@@ -657,31 +657,43 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       rafId = window.requestAnimationFrame(tick);
     };
 
+    const shouldRun = () => !document.hidden && document.hasFocus();
+
+    const stopLoop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const startLoop = () => {
-      if (rafId === null && !document.hidden) {
+      if (rafId === null && shouldRun()) {
         lastTs = performance.now();
         rafId = window.requestAnimationFrame(tick);
       }
     };
 
-    const onVisibility = () => {
-      if (document.hidden) {
-        if (rafId !== null) {
-          window.cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-      } else {
+    const syncLoop = () => {
+      if (shouldRun()) {
         startLoop();
+      } else {
+        stopLoop();
       }
     };
 
+    // Render one initial frame even if unfocused, then animate only while focused & visible
+    // (zero WebView2/DWM GPU overhead if Gauss is left open on a second monitor while gaming).
+    engine.writeFrame(rgbBufRef.current, keyRgbMetas, rgbRef.current, perKeyRgbRef.current);
+    applyRgbFrameToDom(rgbBufRef.current);
     startLoop();
-    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('visibilitychange', syncLoop);
+    window.addEventListener('focus', syncLoop);
+    window.addEventListener('blur', stopLoop);
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
+      document.removeEventListener('visibilitychange', syncLoop);
+      window.removeEventListener('focus', syncLoop);
+      window.removeEventListener('blur', stopLoop);
+      stopLoop();
     };
   }, [
     isRgbActive,

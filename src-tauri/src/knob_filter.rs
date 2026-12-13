@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::AppHandle;
 
 #[derive(Serialize)]
@@ -23,12 +23,8 @@ pub struct KnobFilterState {
 struct KnobFilterInner {
     enabled: bool,
     has_knob: bool,
-    hook_installed: bool,
-    hook_error: Option<String>,
     tracked_vks: Vec<u32>,
     reset_window_ms: u32,
-    #[cfg(windows)]
-    kbd_hook_raw: usize,
 }
 
 impl Default for KnobFilterInner {
@@ -36,12 +32,8 @@ impl Default for KnobFilterInner {
         Self {
             enabled: false,
             has_knob: true,
-            hook_installed: false,
-            hook_error: None,
             tracked_vks: Vec::new(),
             reset_window_ms: 0,
-            #[cfg(windows)]
-            kbd_hook_raw: 0,
         }
     }
 }
@@ -50,8 +42,10 @@ impl Default for KnobFilterInner {
 mod win_hook {
     use super::*;
     use std::ffi::c_void;
+    use std::thread::JoinHandle;
 
     const WH_KEYBOARD_LL: i32 = 13;
+    const WM_QUIT: u32 = 0x0012;
     const WM_KEYDOWN: usize = 0x0100;
     const WM_KEYUP: usize = 0x0101;
     const WM_SYSKEYDOWN: usize = 0x0104;
@@ -62,6 +56,15 @@ mod win_hook {
     const WM_APP_GP_HOTKEY: u32 = 0x8003;
     const GWLP_WNDPROC: i32 = -4;
     const LLKHF_INJECTED: u32 = 0x0000_0010;
+    const THREAD_PRIORITY_HIGHEST: i32 = 2;
+    const PM_NOREMOVE: u32 = 0x0000;
+
+    // Win32 RegisterHotKey modifier flags
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_WIN: u32 = 0x0008;
+    const MOD_NOREPEAT: u32 = 0x4000;
 
     const VK_SHIFT: i32 = 0x10;
     const VK_CONTROL: i32 = 0x11;
@@ -77,6 +80,7 @@ mod win_hook {
 
     const ID_HK_0: i32 = 0x4701;
     const ID_HK_1: i32 = 0x4702;
+    const ID_HK_GP: i32 = 0x4703;
 
     const VK_VOLUME_MUTE: u32 = 0xAD;
     const VK_VOLUME_DOWN: u32 = 0xAE;
@@ -94,8 +98,30 @@ mod win_hook {
     const APPCOMMAND_MEDIA_STOP: u32 = 13;
     const APPCOMMAND_MEDIA_PLAY_PAUSE: u32 = 14;
 
+    // Packed bitmask for single-load hot-path branching inside keyboard_proc
+    const MODE_FILTER: u32 = 1 << 0;
+    const MODE_SUPPRESS: u32 = 1 << 1;
+    const MODE_GP_HOTKEY: u32 = 1 << 2;
+
     type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
     type WndProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: *mut c_void,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+        l_private: u32,
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -117,6 +143,22 @@ mod win_hook {
         ) -> isize;
         fn DefWindowProcW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> isize;
         fn PostMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn GetMessageW(
+            lp_msg: *mut Msg,
+            hwnd: *mut c_void,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
+        fn PeekMessageW(
+            lp_msg: *mut Msg,
+            hwnd: *mut c_void,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+            w_remove_msg: u32,
+        ) -> i32;
+        fn TranslateMessage(lp_msg: *const Msg) -> i32;
+        fn DispatchMessageW(lp_msg: *const Msg) -> isize;
         fn RegisterHotKey(hwnd: *mut c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
         fn UnregisterHotKey(hwnd: *mut c_void, id: i32) -> i32;
         fn GetAsyncKeyState(v_key: i32) -> i16;
@@ -125,11 +167,14 @@ mod win_hook {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+        fn GetCurrentThread() -> *mut c_void;
+        fn GetCurrentThreadId() -> u32;
+        fn SetThreadPriority(h_thread: *mut c_void, n_priority: i32) -> i32;
         fn GetLastError() -> u32;
         fn GetTickCount64() -> u64;
     }
 
-    // Lock-free shared hook state (installed directly on Tauri's main Win32 UI thread)
+    // Lock-free shared hook state (read by dedicated high-priority hook thread)
     pub static FILTER_ACTIVE: AtomicBool = AtomicBool::new(false);
     pub static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
     static HOTKEYS_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -145,10 +190,15 @@ mod win_hook {
     pub static GP_HOTKEY_VK: AtomicU32 = AtomicU32::new(0);
     pub static GP_HOTKEY_MODS: AtomicU32 = AtomicU32::new(0);
     pub static GP_HOTKEY_SUSPENDED: AtomicBool = AtomicBool::new(false);
+    // True when idle Gamepad hotkey is handled natively via Win32 RegisterHotKey (zero LL hook!)
+    static GP_HOTKEY_OS_REGISTERED: AtomicBool = AtomicBool::new(false);
     static GP_HOTKEY_HELD: AtomicBool = AtomicBool::new(false);
-    // Physical modifier tracking (survives key suppression when LCtrl/LShift/LAlt is bound to Gamepad!)
-    // Bits: 0=LCtrl, 1=RCtrl, 2=LShift, 3=RShift, 4=LAlt, 5=RAlt, 6=LWin, 7=RWin
-    static PHYS_MOD_BITS: AtomicU32 = AtomicU32::new(0);
+
+    // Single packed active-feature mask read once per keystroke in keyboard_proc
+    static HOOK_MODE_MASK: AtomicU32 = AtomicU32::new(0);
+
+    // Physical modifier tracking (only mutated on the single dedicated hook thread -> zero atomic RMW!)
+    static mut PHYS_MOD_BITS: u32 = 0;
 
     // Lock-free 256-bit VK suppression bitmap used by Gamepad Mode (no profile flash writes!)
     static SUPPRESS_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -165,6 +215,37 @@ mod win_hook {
         AtomicU64::new(0),
     ];
 
+    pub static VK_SLOT_0: AtomicU32 = AtomicU32::new(VK_VOLUME_DOWN);
+    pub static VK_SLOT_1: AtomicU32 = AtomicU32::new(VK_VOLUME_UP);
+
+    // Per-direction 2:1 state: false = next pulse is 1st (in-between, BLOCK), true = 2nd (detent click, PASS)
+    static PASS_NEXT_0: AtomicBool = AtomicBool::new(false);
+    static LAST_MS_0: AtomicU64 = AtomicU64::new(0);
+
+    static PASS_NEXT_1: AtomicBool = AtomicBool::new(false);
+    static LAST_MS_1: AtomicU64 = AtomicU64::new(0);
+
+    // Dedicated WH_KEYBOARD_LL thread manager (never touched by keyboard_proc)
+    struct HookThreadState {
+        thread_id: u32,
+        join_handle: Option<JoinHandle<()>>,
+        installed: bool,
+        last_error: Option<String>,
+    }
+
+    static HOOK_MGR: OnceLock<Mutex<HookThreadState>> = OnceLock::new();
+
+    fn hook_mgr() -> &'static Mutex<HookThreadState> {
+        HOOK_MGR.get_or_init(|| {
+            Mutex::new(HookThreadState {
+                thread_id: 0,
+                join_handle: None,
+                installed: false,
+                last_error: None,
+            })
+        })
+    }
+
     #[repr(C)]
     struct KbdLlHookStruct {
         vk_code: u32,
@@ -172,6 +253,153 @@ mod win_hook {
         flags: u32,
         time: u32,
         extra_info: usize,
+    }
+
+    fn recompute_mode_mask() -> u32 {
+        let mut mask = 0u32;
+        if FILTER_ACTIVE.load(Ordering::SeqCst) {
+            mask |= MODE_FILTER;
+        }
+        if SUPPRESS_ACTIVE.load(Ordering::SeqCst) {
+            mask |= MODE_SUPPRESS;
+        }
+        if GP_HOTKEY_VK.load(Ordering::SeqCst) != 0
+            && !GP_HOTKEY_SUSPENDED.load(Ordering::SeqCst)
+            && !GP_HOTKEY_OS_REGISTERED.load(Ordering::SeqCst)
+        {
+            mask |= MODE_GP_HOTKEY;
+        }
+        HOOK_MODE_MASK.store(mask, Ordering::SeqCst);
+        mask
+    }
+
+    /// Dynamically installs or uninstalls WH_KEYBOARD_LL on its dedicated high-priority thread.
+    /// When no feature needs LL interception (knob filter off, gamepad suppression off, and
+    /// idle gamepad hotkey either unset or handled by OS RegisterHotKey), the hook is completely
+    /// uninstalled so Gauss adds literally zero per-keystroke OS overhead during gaming.
+    pub fn sync_ll_hook() {
+        let need_ll = recompute_mode_mask() != 0;
+        let Ok(mut mgr) = hook_mgr().lock() else {
+            return;
+        };
+
+        if need_ll {
+            if mgr.installed && mgr.join_handle.is_some() {
+                return;
+            }
+            // Clean up any stale exited handle
+            if let Some(h) = mgr.join_handle.take() {
+                let _ = h.join();
+            }
+            mgr.thread_id = 0;
+            mgr.installed = false;
+
+            let ready = std::sync::Arc::new((
+                Mutex::new(None::<Result<u32, String>>),
+                Condvar::new(),
+            ));
+            let ready_clone = std::sync::Arc::clone(&ready);
+
+            let spawn_res = std::thread::Builder::new()
+                .name("gauss-kbd-hook".to_string())
+                .spawn(move || unsafe {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                    PHYS_MOD_BITS = 0;
+                    GP_HOTKEY_HELD.store(false, Ordering::Relaxed);
+
+                    // Ensure this thread's Win32 message queue exists before signaling ready
+                    let mut msg: Msg = std::mem::zeroed();
+                    PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+
+                    let tid = GetCurrentThreadId();
+                    let hmod = GetModuleHandleW(std::ptr::null());
+                    let hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, hmod, 0);
+
+                    if hook.is_null() {
+                        let err = GetLastError();
+                        let (lock, cvar) = &*ready_clone;
+                        if let Ok(mut g) = lock.lock() {
+                            *g = Some(Err(format!(
+                                "Failed to install low-level keyboard hook (Win32 error {err})"
+                            )));
+                            cvar.notify_one();
+                        }
+                        return;
+                    }
+
+                    {
+                        let (lock, cvar) = &*ready_clone;
+                        if let Ok(mut g) = lock.lock() {
+                            *g = Some(Ok(tid));
+                            cvar.notify_one();
+                        }
+                    }
+
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+
+                    UnhookWindowsHookEx(hook);
+                    PHYS_MOD_BITS = 0;
+                    GP_HOTKEY_HELD.store(false, Ordering::Relaxed);
+                });
+
+            match spawn_res {
+                Ok(handle) => {
+                    let (lock, cvar) = &*ready;
+                    let result = lock
+                        .lock()
+                        .ok()
+                        .and_then(|g| cvar.wait_while(g, |v| v.is_none()).ok())
+                        .and_then(|mut g| g.take());
+
+                    match result {
+                        Some(Ok(tid)) => {
+                            mgr.thread_id = tid;
+                            mgr.join_handle = Some(handle);
+                            mgr.installed = true;
+                            mgr.last_error = None;
+                        }
+                        Some(Err(e)) => {
+                            let _ = handle.join();
+                            mgr.installed = false;
+                            mgr.last_error = Some(e);
+                        }
+                        None => {
+                            let _ = handle.join();
+                            mgr.installed = false;
+                            mgr.last_error = Some("Keyboard hook thread failed to initialize".to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    mgr.installed = false;
+                    mgr.last_error = Some(format!("Failed to spawn keyboard hook thread: {e}"));
+                }
+            }
+        } else {
+            let tid = mgr.thread_id;
+            mgr.thread_id = 0;
+            mgr.installed = false;
+            mgr.last_error = None;
+            if tid != 0 {
+                unsafe {
+                    PostThreadMessageW(tid, WM_QUIT, 0, 0);
+                }
+            }
+            if let Some(h) = mgr.join_handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    pub fn hook_status() -> (bool, Option<String>) {
+        if let Ok(mgr) = hook_mgr().lock() {
+            (mgr.installed, mgr.last_error.clone())
+        } else {
+            (false, None)
+        }
     }
 
     pub fn update_suppressed_vks(vks: &[u32]) {
@@ -192,17 +420,10 @@ mod win_hook {
             }
         }
         SUPPRESS_ACTIVE.store(any, Ordering::SeqCst);
+        // Re-evaluate OS RegisterHotKey vs LL fallback (when suppressing, LL must handle hotkey)
+        post_sync_hotkeys();
+        sync_ll_hook();
     }
-
-    pub static VK_SLOT_0: AtomicU32 = AtomicU32::new(VK_VOLUME_DOWN);
-    pub static VK_SLOT_1: AtomicU32 = AtomicU32::new(VK_VOLUME_UP);
-
-    // Per-direction 2:1 state: false = next pulse is 1st (in-between, BLOCK), true = 2nd (detent click, PASS)
-    static PASS_NEXT_0: AtomicBool = AtomicBool::new(false);
-    static LAST_MS_0: AtomicU64 = AtomicU64::new(0);
-
-    static PASS_NEXT_1: AtomicBool = AtomicBool::new(false);
-    static LAST_MS_1: AtomicU64 = AtomicU64::new(0);
 
     #[inline]
     fn now_ms() -> u64 {
@@ -260,7 +481,7 @@ mod win_hook {
     }
 
     #[inline]
-    fn track_physical_modifier(vk_code: u32, is_down: bool, is_up: bool) {
+    unsafe fn track_physical_modifier(vk_code: u32, is_down: bool, is_up: bool) {
         let bit = match vk_code {
             VK_LCONTROL => 1u32 << 0,
             VK_RCONTROL => 1u32 << 1,
@@ -273,15 +494,15 @@ mod win_hook {
             _ => return,
         };
         if is_down {
-            PHYS_MOD_BITS.fetch_or(bit, Ordering::Relaxed);
+            PHYS_MOD_BITS |= bit;
         } else if is_up {
-            PHYS_MOD_BITS.fetch_and(!bit, Ordering::Relaxed);
+            PHYS_MOD_BITS &= !bit;
         }
     }
 
     #[inline]
     unsafe fn current_modifier_mask() -> u32 {
-        let phys = PHYS_MOD_BITS.load(Ordering::Relaxed);
+        let phys = PHYS_MOD_BITS;
         let mut m = 0u32;
         if (phys & 0b0000_0011) != 0 || (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0 {
             m |= 1;
@@ -300,25 +521,55 @@ mod win_hook {
         m
     }
 
-    // Matches direct Win32 WH_KEYBOARD_LL filtering on the main GUI thread:
-    // 0) Global Gamepad toggle hotkey (works in-game, desktop, and tray; swallows press cleanly)
-    // 1) Optional Gamepad Mode key suppression (blocks mapped keys without touching keyboard profiles)
-    // 2) Rotary knob 2:1 click filter (blocks 1st in-between press, passes 2nd detent click press)
+    // Runs exclusively on the dedicated high-priority `gauss-kbd-hook` thread (never on WebView2/UI thread):
+    // - Ultra-fast path when only Rotary Knob 2:1 Filter is active (~4 instructions, zero atomic RMWs)
+    // - Full path when Gamepad Mode key suppression or LL hotkey fallback is active
     unsafe extern "system" fn keyboard_proc(code: i32, w_param: usize, l_param: isize) -> isize {
         if code >= 0 && l_param != 0 {
+            let mode = HOOK_MODE_MASK.load(Ordering::Relaxed);
+            if mode == 0 {
+                return CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param);
+            }
+
             let kb = &*(l_param as *const KbdLlHookStruct);
             let vk_code = kb.vk_code;
             let is_down = w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN;
-            let is_up = w_param == WM_KEYUP || w_param == WM_SYSKEYUP;
 
-            // Always track physical modifier keys BEFORE suppression so combos like Ctrl+Alt+G
-            // still fire even when LCtrl/LShift/LAlt is bound and suppressed by Gamepad Mode.
-            if (kb.flags & LLKHF_INJECTED) == 0 {
+            // Ultra-fast path: Knob Filter ONLY (most common competitive-gaming state on knob boards).
+            // Non-knob keys (WASD, Shift, Ctrl, Space, etc.) exit in ~4 instructions with zero RMWs.
+            if mode == MODE_FILTER {
+                if is_down {
+                    let vk0 = VK_SLOT_0.load(Ordering::Relaxed);
+                    let vk1 = VK_SLOT_1.load(Ordering::Relaxed);
+                    if vk_code == vk0 && vk0 != 0 {
+                        if !(HOTKEYS_ACTIVE.load(Ordering::Relaxed)
+                            && vk_to_appcommand(vk_code) != 0)
+                            && should_block_slot(&PASS_NEXT_0, &LAST_MS_0, &PASS_NEXT_1)
+                        {
+                            return 1;
+                        }
+                    } else if vk_code == vk1 && vk1 != 0 {
+                        if !(HOTKEYS_ACTIVE.load(Ordering::Relaxed)
+                            && vk_to_appcommand(vk_code) != 0)
+                            && should_block_slot(&PASS_NEXT_1, &LAST_MS_1, &PASS_NEXT_0)
+                        {
+                            return 1;
+                        }
+                    }
+                }
+                return CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param);
+            }
+
+            let is_up = w_param == WM_KEYUP || w_param == WM_SYSKEYUP;
+            let is_physical = (kb.flags & LLKHF_INJECTED) == 0;
+
+            // Track physical modifiers only when both suppression and LL hotkey are active
+            if is_physical && (mode & (MODE_SUPPRESS | MODE_GP_HOTKEY)) == (MODE_SUPPRESS | MODE_GP_HOTKEY) {
                 track_physical_modifier(vk_code, is_down, is_up);
             }
 
-            // 0. Global Gamepad Mode toggle hotkey
-            if (kb.flags & LLKHF_INJECTED) == 0 && !GP_HOTKEY_SUSPENDED.load(Ordering::Relaxed) {
+            // 0. Global Gamepad Mode toggle hotkey (LL path when RegisterHotKey isn't active)
+            if is_physical && (mode & MODE_GP_HOTKEY) != 0 {
                 let hk_vk = GP_HOTKEY_VK.load(Ordering::Relaxed);
                 if hk_vk != 0 && vk_code == hk_vk {
                     if is_down {
@@ -339,11 +590,7 @@ mod win_hook {
             }
 
             // 1. Gamepad Mode key suppression (only physical non-injected keys)
-            if SUPPRESS_ACTIVE.load(Ordering::Relaxed)
-                && (kb.flags & LLKHF_INJECTED) == 0
-                && vk_code > 0
-                && vk_code < 256
-            {
+            if (mode & MODE_SUPPRESS) != 0 && is_physical && vk_code > 0 && vk_code < 256 {
                 let word = (vk_code >> 6) as usize;
                 let bit = 1u64 << (vk_code & 63);
                 if is_down && (SUPPRESS_VK_BITS[word].load(Ordering::Relaxed) & bit) != 0 {
@@ -358,21 +605,20 @@ mod win_hook {
             }
 
             // 2. Rotary Knob 2:1 Click Filter
-            if FILTER_ACTIVE.load(Ordering::Relaxed)
-                && (w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN)
-            {
-                // When Gauss itself is focused and RegisterHotKey owns AppCommand VKs, avoid double-counting
-                if !(HOTKEYS_ACTIVE.load(Ordering::Relaxed) && vk_to_appcommand(vk_code) != 0) {
-                    let vk0 = VK_SLOT_0.load(Ordering::Relaxed);
-                    let vk1 = VK_SLOT_1.load(Ordering::Relaxed);
-                    if vk0 != 0 && vk_code == vk0 {
-                        if should_block_slot(&PASS_NEXT_0, &LAST_MS_0, &PASS_NEXT_1) {
-                            return 1;
-                        }
-                    } else if vk1 != 0 && vk_code == vk1 {
-                        if should_block_slot(&PASS_NEXT_1, &LAST_MS_1, &PASS_NEXT_0) {
-                            return 1;
-                        }
+            if (mode & MODE_FILTER) != 0 && is_down {
+                let vk0 = VK_SLOT_0.load(Ordering::Relaxed);
+                let vk1 = VK_SLOT_1.load(Ordering::Relaxed);
+                if vk_code == vk0 && vk0 != 0 {
+                    if !(HOTKEYS_ACTIVE.load(Ordering::Relaxed) && vk_to_appcommand(vk_code) != 0)
+                        && should_block_slot(&PASS_NEXT_0, &LAST_MS_0, &PASS_NEXT_1)
+                    {
+                        return 1;
+                    }
+                } else if vk_code == vk1 && vk1 != 0 {
+                    if !(HOTKEYS_ACTIVE.load(Ordering::Relaxed) && vk_to_appcommand(vk_code) != 0)
+                        && should_block_slot(&PASS_NEXT_1, &LAST_MS_1, &PASS_NEXT_0)
+                    {
+                        return 1;
                     }
                 }
             }
@@ -380,9 +626,28 @@ mod win_hook {
         CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param)
     }
 
+    fn mods_to_win32_fs(mods: u32) -> u32 {
+        let mut fs = MOD_NOREPEAT;
+        if (mods & 1) != 0 {
+            fs |= MOD_CONTROL;
+        }
+        if (mods & 2) != 0 {
+            fs |= MOD_SHIFT;
+        }
+        if (mods & 4) != 0 {
+            fs |= MOD_ALT;
+        }
+        if (mods & 8) != 0 {
+            fs |= MOD_WIN;
+        }
+        fs
+    }
+
     unsafe fn sync_focused_hotkeys(hwnd: *mut c_void) {
         UnregisterHotKey(hwnd, ID_HK_0);
         UnregisterHotKey(hwnd, ID_HK_1);
+        UnregisterHotKey(hwnd, ID_HK_GP);
+
         let mut any = false;
         if FILTER_ACTIVE.load(Ordering::Relaxed) && WINDOW_FOCUSED.load(Ordering::Relaxed) {
             let vk0 = VK_SLOT_0.load(Ordering::Relaxed);
@@ -398,6 +663,21 @@ mod win_hook {
             }
         }
         HOTKEYS_ACTIVE.store(any, Ordering::SeqCst);
+
+        // Use kernel RegisterHotKey for Gamepad toggle hotkey whenever key suppression is OFF
+        // so WH_KEYBOARD_LL can stay completely uninstalled during competitive gaming!
+        let gp_vk = GP_HOTKEY_VK.load(Ordering::SeqCst);
+        let gp_mods = GP_HOTKEY_MODS.load(Ordering::SeqCst);
+        let gp_suspended = GP_HOTKEY_SUSPENDED.load(Ordering::SeqCst);
+        let suppress = SUPPRESS_ACTIVE.load(Ordering::SeqCst);
+
+        let os_ok = if gp_vk != 0 && !gp_suspended && !suppress {
+            RegisterHotKey(hwnd, ID_HK_GP, mods_to_win32_fs(gp_mods), gp_vk) != 0
+        } else {
+            false
+        };
+        GP_HOTKEY_OS_REGISTERED.store(os_ok, Ordering::SeqCst);
+        sync_ll_hook();
     }
 
     pub fn post_sync_hotkeys() {
@@ -410,7 +690,7 @@ mod win_hook {
     }
 
     /// Subclass Gauss's own main HWND to handle focused-only RegisterHotKey for Volume/Media keys
-    /// (bypassing WebView2's focused media-key interception with zero flicker).
+    /// (bypassing WebView2's focused media-key interception with zero flicker) and idle Gamepad hotkey.
     unsafe extern "system" fn appcommand_wndproc(
         hwnd: *mut c_void,
         msg: u32,
@@ -427,24 +707,44 @@ mod win_hook {
             }
             return 0;
         }
-        if msg == WM_HOTKEY && FILTER_ACTIVE.load(Ordering::Relaxed) {
+        if msg == WM_HOTKEY {
             let id = w_param as i32;
-            if id == ID_HK_0 {
-                if !should_block_slot(&PASS_NEXT_0, &LAST_MS_0, &PASS_NEXT_1) {
-                    let cmd = vk_to_appcommand(VK_SLOT_0.load(Ordering::Relaxed));
-                    if cmd != 0 {
-                        DefWindowProcW(hwnd, WM_APPCOMMAND, hwnd as usize, ((cmd as usize) << 16) as isize);
+            if id == ID_HK_GP {
+                if !GP_HOTKEY_SUSPENDED.load(Ordering::Relaxed) {
+                    if let Some(app) = APP_HANDLE.get() {
+                        crate::on_gamepad_hotkey_pressed(app);
                     }
                 }
                 return 0;
-            } else if id == ID_HK_1 {
-                if !should_block_slot(&PASS_NEXT_1, &LAST_MS_1, &PASS_NEXT_0) {
-                    let cmd = vk_to_appcommand(VK_SLOT_1.load(Ordering::Relaxed));
-                    if cmd != 0 {
-                        DefWindowProcW(hwnd, WM_APPCOMMAND, hwnd as usize, ((cmd as usize) << 16) as isize);
+            }
+            if FILTER_ACTIVE.load(Ordering::Relaxed) {
+                if id == ID_HK_0 {
+                    if !should_block_slot(&PASS_NEXT_0, &LAST_MS_0, &PASS_NEXT_1) {
+                        let cmd = vk_to_appcommand(VK_SLOT_0.load(Ordering::Relaxed));
+                        if cmd != 0 {
+                            DefWindowProcW(
+                                hwnd,
+                                WM_APPCOMMAND,
+                                hwnd as usize,
+                                ((cmd as usize) << 16) as isize,
+                            );
+                        }
                     }
+                    return 0;
+                } else if id == ID_HK_1 {
+                    if !should_block_slot(&PASS_NEXT_1, &LAST_MS_1, &PASS_NEXT_0) {
+                        let cmd = vk_to_appcommand(VK_SLOT_1.load(Ordering::Relaxed));
+                        if cmd != 0 {
+                            DefWindowProcW(
+                                hwnd,
+                                WM_APPCOMMAND,
+                                hwnd as usize,
+                                ((cmd as usize) << 16) as isize,
+                            );
+                        }
+                    }
+                    return 0;
                 }
-                return 0;
             }
         }
         let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
@@ -472,28 +772,6 @@ mod win_hook {
             }
         }
     }
-
-    pub fn install_main_thread_hook() -> Result<usize, String> {
-        unsafe {
-            let hmod = GetModuleHandleW(std::ptr::null());
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, hmod, 0);
-            if hook.is_null() {
-                let err = GetLastError();
-                return Err(format!(
-                    "Failed to install low-level keyboard hook (Win32 error {err})"
-                ));
-            }
-            Ok(hook as usize)
-        }
-    }
-
-    pub fn uninstall_hook(hook_raw: usize) {
-        if hook_raw != 0 {
-            unsafe {
-                UnhookWindowsHookEx(hook_raw as *mut c_void);
-            }
-        }
-    }
 }
 
 pub fn set_suppressed_vks(vks: &[u32]) {
@@ -508,6 +786,7 @@ pub fn set_gamepad_hotkey(vk: u32, mods: u32) {
     {
         win_hook::GP_HOTKEY_VK.store(vk, Ordering::SeqCst);
         win_hook::GP_HOTKEY_MODS.store(mods, Ordering::SeqCst);
+        win_hook::post_sync_hotkeys();
     }
     #[cfg(not(windows))]
     let _ = (vk, mods);
@@ -515,41 +794,28 @@ pub fn set_gamepad_hotkey(vk: u32, mods: u32) {
 
 pub fn set_gamepad_hotkey_suspended(suspended: bool) {
     #[cfg(windows)]
-    win_hook::GP_HOTKEY_SUSPENDED.store(suspended, Ordering::SeqCst);
+    {
+        win_hook::GP_HOTKEY_SUSPENDED.store(suspended, Ordering::SeqCst);
+        win_hook::post_sync_hotkeys();
+    }
     #[cfg(not(windows))]
     let _ = suspended;
 }
 
 impl KnobFilterState {
     /// Must be called once from Tauri `.setup(...)` on the main Win32 UI thread.
+    /// Subclasses the main HWND for RegisterHotKey dispatch; WH_KEYBOARD_LL is NOT installed
+    /// until a feature actually needs it (zero OS hook overhead when idle).
     pub fn install_on_main_thread(&self, app: AppHandle, main_hwnd: usize) {
         #[cfg(windows)]
-        let _ = win_hook::APP_HANDLE.set(app);
+        {
+            let _ = win_hook::APP_HANDLE.set(app);
+            win_hook::subclass_main_window(main_hwnd);
+            win_hook::post_sync_hotkeys();
+        }
         #[cfg(not(windows))]
-        let _ = app;
-        if let Ok(mut guard) = self.inner.lock() {
-            #[cfg(windows)]
-            {
-                win_hook::subclass_main_window(main_hwnd);
-                if guard.kbd_hook_raw != 0 {
-                    return;
-                }
-                match win_hook::install_main_thread_hook() {
-                    Ok(raw) => {
-                        guard.kbd_hook_raw = raw;
-                        guard.hook_installed = true;
-                        guard.hook_error = None;
-                    }
-                    Err(e) => {
-                        guard.hook_installed = false;
-                        guard.hook_error = Some(e);
-                    }
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = main_hwnd;
-            }
+        {
+            let _ = (app, main_hwnd);
         }
     }
 
@@ -570,11 +836,12 @@ impl KnobFilterState {
             guard.has_knob = has_knob;
             #[cfg(windows)]
             {
-                let active = guard.enabled && has_knob && guard.hook_installed;
+                let active = guard.enabled && has_knob;
                 win_hook::FILTER_ACTIVE.store(active, Ordering::SeqCst);
                 if !active {
                     win_hook::reset_parity();
                 }
+                win_hook::sync_ll_hook();
                 win_hook::post_sync_hotkeys();
             }
         }
@@ -587,16 +854,12 @@ impl KnobFilterState {
             {
                 win_hook::FILTER_ACTIVE.store(false, Ordering::SeqCst);
                 win_hook::WINDOW_FOCUSED.store(false, Ordering::SeqCst);
-                win_hook::update_suppressed_vks(&[]);
                 win_hook::GP_HOTKEY_VK.store(0, Ordering::SeqCst);
                 win_hook::GP_HOTKEY_MODS.store(0, Ordering::SeqCst);
-                win_hook::post_sync_hotkeys();
+                win_hook::update_suppressed_vks(&[]);
                 win_hook::reset_parity();
-                if guard.kbd_hook_raw != 0 {
-                    win_hook::uninstall_hook(guard.kbd_hook_raw);
-                    guard.kbd_hook_raw = 0;
-                    guard.hook_installed = false;
-                }
+                win_hook::post_sync_hotkeys();
+                win_hook::sync_ll_hook();
             }
         }
     }
@@ -626,10 +889,8 @@ impl KnobFilterState {
             win_hook::VK_SLOT_1.store(vk1, Ordering::SeqCst);
             win_hook::RESET_WINDOW_MS.store(clamped_ms, Ordering::SeqCst);
             win_hook::reset_parity();
-            win_hook::FILTER_ACTIVE.store(
-                enabled && guard.has_knob && guard.hook_installed,
-                Ordering::SeqCst,
-            );
+            win_hook::FILTER_ACTIVE.store(enabled && guard.has_knob, Ordering::SeqCst);
+            win_hook::sync_ll_hook();
             win_hook::post_sync_hotkeys();
         }
 
@@ -638,17 +899,22 @@ impl KnobFilterState {
         guard.reset_window_ms = clamped_ms;
 
         #[cfg(windows)]
-        let (passed_count, filtered_count) = (
-            win_hook::PASSED_COUNT.load(Ordering::Relaxed),
-            win_hook::FILTERED_COUNT.load(Ordering::Relaxed),
-        );
+        let (hook_installed, hook_error, passed_count, filtered_count) = {
+            let (inst, err) = win_hook::hook_status();
+            (
+                inst,
+                err,
+                win_hook::PASSED_COUNT.load(Ordering::Relaxed),
+                win_hook::FILTERED_COUNT.load(Ordering::Relaxed),
+            )
+        };
         #[cfg(not(windows))]
-        let (passed_count, filtered_count) = (0, 0);
+        let (hook_installed, hook_error, passed_count, filtered_count) = (false, None, 0, 0);
 
         Ok(KnobFilterStats {
             enabled: guard.enabled,
-            hook_installed: guard.hook_installed,
-            hook_error: guard.hook_error.clone(),
+            hook_installed,
+            hook_error,
             passed_count,
             filtered_count,
             tracked_vks: guard.tracked_vks.clone(),
@@ -668,18 +934,23 @@ impl KnobFilterState {
     pub fn stats(&self) -> KnobFilterStats {
         let guard = self.inner.lock().ok();
         #[cfg(windows)]
-        let (passed_count, filtered_count) = (
-            win_hook::PASSED_COUNT.load(Ordering::Relaxed),
-            win_hook::FILTERED_COUNT.load(Ordering::Relaxed),
-        );
+        let (hook_installed, hook_error, passed_count, filtered_count) = {
+            let (inst, err) = win_hook::hook_status();
+            (
+                inst,
+                err,
+                win_hook::PASSED_COUNT.load(Ordering::Relaxed),
+                win_hook::FILTERED_COUNT.load(Ordering::Relaxed),
+            )
+        };
         #[cfg(not(windows))]
-        let (passed_count, filtered_count) = (0, 0);
+        let (hook_installed, hook_error, passed_count, filtered_count) = (false, None, 0, 0);
 
         if let Some(g) = guard {
             KnobFilterStats {
                 enabled: g.enabled,
-                hook_installed: g.hook_installed,
-                hook_error: g.hook_error.clone(),
+                hook_installed,
+                hook_error,
                 passed_count,
                 filtered_count,
                 tracked_vks: g.tracked_vks.clone(),

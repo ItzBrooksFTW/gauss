@@ -480,26 +480,31 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     }
 
     let rafId: number | null = null;
+    const shouldRun = () => !document.hidden && document.hasFocus();
     const tick = () => {
       rafId = null;
-      if (document.hidden) return;
+      if (!shouldRun()) return;
       drawFrame(performance.now(), true);
       rafId = window.requestAnimationFrame(tick);
     };
 
+    const stopLoop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const startLoop = () => {
-      if (rafId === null && !document.hidden) {
+      if (rafId === null && shouldRun()) {
         rafId = window.requestAnimationFrame(tick);
       }
     };
-    const onVisibility = () => {
-      if (document.hidden) {
-        if (rafId !== null) {
-          window.cancelAnimationFrame(rafId);
-          rafId = null;
-        }
+    const syncLoop = () => {
+      if (!shouldRun()) {
+        stopLoop();
       } else {
-        // Rebase cleanly on tab restore so stale pre-hide samples don't draw a diagonal artifact
+        // Rebase cleanly on tab/focus restore so stale pre-hide samples don't draw a diagonal artifact
         const now = performance.now();
         const curRaw = liveTravelRef
           ? (liveTravelRef.current[inspectIdxRef.current] ?? 0)
@@ -514,16 +519,18 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
       }
     };
 
-    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('visibilitychange', syncLoop);
+    window.addEventListener('focus', syncLoop);
+    window.addEventListener('blur', stopLoop);
     startLoop();
 
     return () => {
       drawFrameRef.current = null;
-      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('visibilitychange', syncLoop);
+      window.removeEventListener('focus', syncLoop);
+      window.removeEventListener('blur', stopLoop);
       ro.disconnect();
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
+      stopLoop();
     };
   }, [streamEnabled, liveTravelRef, subscribeTravelSample]);
 

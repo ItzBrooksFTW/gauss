@@ -1,6 +1,6 @@
 [package]
 name = "gauss-helper"
-version = "2.0.1"
+version = "2.0.2"
 description = "Lightweight background companion service for Gauss Web App"
 authors = ["ItzBrooksFTW"]
 license = "AGPL-3.0-only"

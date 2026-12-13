@@ -296,6 +296,16 @@ fn push_native_tray_state(app: &AppHandle) {
     tray_popup::update_state(snap, upd);
 }
 
+static MAIN_UI_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_main_ui_visible() -> bool {
+    MAIN_UI_VISIBLE.load(Ordering::Relaxed)
+}
+
+fn set_main_ui_visible(visible: bool) {
+    MAIN_UI_VISIBLE.store(visible, Ordering::SeqCst);
+}
+
 pub(crate) fn is_main_ui_active(app: &AppHandle) -> bool {
     let ts = app.state::<TrayState>();
     if ts.main_suspended.load(Ordering::SeqCst) || ts.main_unloading.load(Ordering::SeqCst) {
@@ -421,6 +431,7 @@ fn create_or_focus_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        set_main_ui_visible(true);
         if ts.pending_resume_sync.swap(false, Ordering::SeqCst) {
             if let Ok(snap) = ts.snapshot.lock() {
                 let _ = window.emit("desktop-window-resumed", snap.clone());
@@ -433,11 +444,13 @@ fn create_or_focus_main_window(app: &AppHandle) {
     ts.main_unloading.store(false, Ordering::SeqCst);
     ts.pending_resume_sync.store(false, Ordering::SeqCst);
     if let Some(window) = build_main_window(app, true) {
+        set_main_ui_visible(true);
         let _ = window.set_focus();
     }
 }
 
 fn hide_or_unload_main_window(app: &AppHandle) {
+    set_main_ui_visible(false);
     app.state::<KnobFilterState>().set_focused(false);
     let ts = app.state::<TrayState>();
     let mode = ts
@@ -2097,6 +2110,7 @@ pub fn run() {
                 }
             }
             tauri::WindowEvent::Destroyed => {
+                set_main_ui_visible(false);
                 let tray_state = window.state::<TrayState>();
                 if tray_state.main_unloading.swap(false, Ordering::SeqCst) {
                     // Intentional unload to tray in LowMemory mode — keep Gauss alive in tray!

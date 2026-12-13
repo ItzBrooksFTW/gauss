@@ -924,7 +924,7 @@ impl HidState {
                     let mut last_ui_units = [u16::MAX; 128];
                     let mut last_ui_emit = [std::time::Instant::now() - Duration::from_secs(1); 128];
                     while !stop_clone.load(Ordering::Relaxed) {
-                        match tel_dev.read_timeout(&mut buf, 12) {
+                        match tel_dev.read_timeout(&mut buf, 250) {
                             Ok(n) if n >= 2 => {
                                 let report_id = buf[0];
                                 if report_id == TELEMETRY_REPORT_ID {
@@ -968,18 +968,12 @@ impl HidState {
                                         }
                                     }
                                     // Only emit to frontend when main WebView exists and is visible (never wake/queue into destroyed/suspended WebView)
-                                    if should_emit_ui {
-                                        let main_active = app_clone
-                                            .get_webview_window("main")
-                                            .and_then(|w| w.is_visible().ok())
-                                            .unwrap_or(false);
-                                        if main_active {
-                                            let payload = HidInputReportPayload {
-                                                report_id,
-                                                data: buf[1..n].to_vec(),
-                                            };
-                                            let _ = app_clone.emit("hid-input-report", payload);
-                                        }
+                                    if should_emit_ui && crate::is_main_ui_visible() {
+                                        let payload = HidInputReportPayload {
+                                            report_id,
+                                            data: buf[1..n].to_vec(),
+                                        };
+                                        let _ = app_clone.emit("hid-input-report", payload);
                                     }
                                 }
                             }
@@ -1011,18 +1005,14 @@ impl HidState {
                 let handle = thread::spawn(move || {
                     let mut buf = [0u8; 65];
                     while !stop_clone.load(Ordering::Relaxed) {
-                        match bt_reader.read_timeout(&mut buf, 25) {
+                        match bt_reader.read_timeout(&mut buf, 250) {
                             Ok(n) if n >= 2 => {
                                 let (report_id, data) = if matches!(buf[0], 0x55 | 0x66 | 0x77 | 0x88) {
                                     (0u8, buf[..n].to_vec())
                                 } else {
                                     (buf[0], buf[1..n].to_vec())
                                 };
-                                let main_active = app_clone
-                                    .get_webview_window("main")
-                                    .and_then(|w| w.is_visible().ok())
-                                    .unwrap_or(false);
-                                if main_active {
+                                if crate::is_main_ui_visible() {
                                     let payload = HidInputReportPayload { report_id, data };
                                     let _ = app_clone.emit("hid-input-report", payload);
                                 } else if data.len() >= 3

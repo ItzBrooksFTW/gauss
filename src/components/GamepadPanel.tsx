@@ -652,12 +652,15 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
       };
     }
     const id = window.setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || !document.hasFocus()) return;
       syncOnce();
     }, 33);
+    const onFocus = () => syncOnce();
+    window.addEventListener('focus', onFocus);
     return () => {
       active = false;
       window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
     };
   }, [hasNative, config.enabled]);
 

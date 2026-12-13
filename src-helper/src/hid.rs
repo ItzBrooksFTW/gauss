@@ -1123,7 +1123,7 @@ impl HidManager {
                     let mut last_ui_units = [u16::MAX; 128];
                     let mut last_ui_emit = [std::time::Instant::now() - Duration::from_secs(1); 128];
                     while !stop_clone.load(Ordering::Relaxed) {
-                        match tel_dev.read_timeout(&mut buf, 12) {
+                        match tel_dev.read_timeout(&mut buf, 250) {
                             Ok(n) if n >= 2 => {
                                 let report_id = buf[0];
                                 if report_id == TELEMETRY_REPORT_ID {
@@ -1199,7 +1199,7 @@ impl HidManager {
                 let handle = thread::spawn(move || {
                     let mut buf = [0u8; 65];
                     while !stop_clone.load(Ordering::Relaxed) {
-                        match bt_reader.read_timeout(&mut buf, 25) {
+                        match bt_reader.read_timeout(&mut buf, 250) {
                             Ok(n) if n >= 2 => {
                                 let (report_id, data) = if matches!(buf[0], 0x55 | 0x66 | 0x77 | 0x88) {
                                     (0u8, &buf[..n])

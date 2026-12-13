@@ -3078,10 +3078,12 @@ function GaussApp() {
   // Lightweight background sync (~1s) over the main Config interface (0x84/0x85/0x89/0x87)
   // Detects onboard Fn+AltGr (Fn 1/2), Fn+F9..F12 (Profile), Fn+Win, Fn+O, Fn+W, and RGB hotkeys reliably
   // even when Chrome hasn't separately granted the secondary 0xFFFF:0x01 notification interface.
+  // Strictly paused while unfocused or hidden so 8000 Hz gaming on a primary monitor never sees
+  // background USB Feature Report polling (syncs immediately when Gauss regains focus).
   useEffect(() => {
     if (!snapshot || transportRef.current?.isSimulator) return;
     let inFlight = false;
-    const id = window.setInterval(async () => {
+    const pollOnce = async () => {
       const tr = transportRef.current;
       const cur = snapshotRef.current;
       if (
@@ -3092,7 +3094,8 @@ function GaussApp() {
         busyRef.current ||
         adcPollingRef.current ||
         calibratingRef.current ||
-        document.hidden
+        document.hidden ||
+        !document.hasFocus()
       ) {
         return;
       }
@@ -3186,8 +3189,18 @@ function GaussApp() {
       } finally {
         inFlight = false;
       }
+    };
+    const id = window.setInterval(() => {
+      void pollOnce();
     }, 1000);
-    return () => window.clearInterval(id);
+    const onFocus = () => {
+      void pollOnce();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [Boolean(snapshot), flashStatus]);
 
   // Global keyboard shortcuts for Undo (Ctrl+Z / Cmd+Z) & Redo (Ctrl+Y / Ctrl+Shift+Z / Cmd+Shift+Z)
@@ -3666,7 +3679,7 @@ function GaussApp() {
     }
     setAdcPolling(true);
     const poll = async () => {
-      if (!transportRef.current?.isConnected) return;
+      if (!transportRef.current?.isConnected || document.hidden || !document.hasFocus()) return;
       try {
         const adc = await transportRef.current.readLiveAdcSnapshot();
         setLiveAdc(adc);
@@ -4466,7 +4479,7 @@ function GaussApp() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.1';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.2';
   const buildId = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
   const [updateStatus, setUpdateStatus] = useState<AllUpdatesStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);

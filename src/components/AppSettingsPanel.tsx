@@ -234,6 +234,7 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
     if (!hasNative) return;
     let active = true;
     const poll = () => {
+      if (document.hidden || !document.hasFocus()) return;
       void getKnobFilterStats().then((st) => {
         if (active && st) {
           setPassedCount(st.passedCount);
@@ -242,7 +243,13 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
         }
       });
     };
-    poll();
+    void getKnobFilterStats().then((st) => {
+      if (active && st) {
+        setPassedCount(st.passedCount);
+        setFilteredCount(st.filteredCount);
+        setHookError(st.hookError);
+      }
+    });
     const id = hasKnob && knobFilterEnabled && showDebugCounter ? window.setInterval(poll, 500) : null;
     return () => {
       active = false;

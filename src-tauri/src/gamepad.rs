@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +109,7 @@ pub struct GamepadLivePreview {
 
 #[derive(Default)]
 pub struct GamepadState {
+    enabled_flag: AtomicBool,
     inner: Mutex<GamepadInner>,
 }
 
@@ -421,6 +423,7 @@ impl GamepadState {
         }
 
         guard.config = cfg;
+        self.enabled_flag.store(guard.config.enabled, Ordering::Release);
         guard.compute_and_push();
         #[cfg(windows)]
         let active = guard.target.is_some();
@@ -435,12 +438,15 @@ impl GamepadState {
 
     /// Hot path called directly from the native HID telemetry thread on every CMD 0x1B packet (< 0.5 ms).
     pub fn on_travel_sample(&self, key_idx: u8, travel_units: u16) {
+        if !self.enabled_flag.load(Ordering::Acquire) {
+            return;
+        }
         let idx = key_idx as usize;
         if idx >= 128 {
             return;
         }
         if let Ok(mut guard) = self.inner.lock() {
-            if !guard.config.enabled && guard.config.bindings.is_empty() {
+            if !guard.config.enabled {
                 return;
             }
             let prev = guard.travel_units[idx];
@@ -473,13 +479,11 @@ impl GamepadState {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|g| g.config.enabled)
-            .unwrap_or(false)
+        self.enabled_flag.load(Ordering::Relaxed)
     }
 
     pub fn stop(&self) {
+        self.enabled_flag.store(false, Ordering::Release);
         if let Ok(mut guard) = self.inner.lock() {
             guard.config.enabled = false;
             guard.travel_units = [0u16; 128];

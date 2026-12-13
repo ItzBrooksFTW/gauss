@@ -18,7 +18,7 @@ use auto_profile::AutoProfileState;
 use config::{get_autostart, load_config, set_autostart, WEB_APP_URL};
 use gamepad::GamepadState;
 use hid::{EventHub, HidManager};
-use knob_filter::{KnobFilterState, WM_APP_GP_HOTKEY};
+use knob_filter::{KnobFilterState, ID_HK_GP, WM_APP_GP_HOTKEY, WM_APP_SYNC_HOTKEYS};
 use server::{start_http_server, AppState, WM_APP_UPDATE_TRAY};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -339,6 +339,20 @@ mod win_tray {
                 } else if ev == WM_LBUTTONDBLCLK {
                     tray_popup::hide();
                     open_web_app();
+                }
+                0
+            }
+            WM_APP_SYNC_HOTKEYS => {
+                crate::knob_filter::handle_sync_hotkeys(hwnd as usize);
+                0
+            }
+            0x0312 => {
+                // WM_HOTKEY (idle Gamepad toggle hotkey registered natively via RegisterHotKey)
+                if w_param as i32 == ID_HK_GP && !crate::knob_filter::is_gamepad_hotkey_suspended() {
+                    if let Some(st) = GLOBAL_STATE.get() {
+                        let st_clone = Arc::clone(st);
+                        std::thread::spawn(move || st_clone.toggle_gamepad_autonomous());
+                    }
                 }
                 0
             }

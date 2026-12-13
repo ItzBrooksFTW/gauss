@@ -4,6 +4,16 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.2] - 2026-12-13
+
+### Changed
+- **Zero-Latency Competitive Gaming Optimizations (Input Hooks, USB HID & Second-Monitor Idle):**
+  - Moved the Win32 `WH_KEYBOARD_LL` hook in both **Gauss Desktop** and **Gauss Helper** off the main GUI thread onto a dedicated high-priority (`THREAD_PRIORITY_HIGHEST`) message-pump thread so WebView2, IPC, or tray UI activity can never stall OS keystrokes.
+  - Made `WH_KEYBOARD_LL` dynamically on-demand: the hook is now completely uninstalled (zero per-keystroke OS hook overhead) whenever the Rotary Knob 2:1 Filter is disabled (or the board has no knob), Gamepad key suppression is off, and the idle Gamepad toggle hotkey is either unset or registered natively via kernel `RegisterHotKey`.
+  - Optimized `keyboard_proc` with a packed mode bitmask and a zero-RMW fast path when only the Rotary Knob 2:1 Filter is active (~4 instructions for all non-knob keys; physical modifier tracking moved to hook-thread-local state).
+  - Gated the 1-second background USB HID hardware sync (`pollHardwareStateSilent`), manual ADC polling, 60 fps `KeyboardVisual` RGB preview, 60 fps `DiagnosticsPanel` oscilloscope, 30 Hz `GamepadPanel` preview polling, and knob debug counter polling on `document.hasFocus()` (with immediate refresh on `focus`), eliminating background USB Control transfers and GPU/DWM overhead when Gauss is left open on a second monitor while gaming.
+  - Increased idle `hidapi::read_timeout` from `12 ms` / `25 ms` to `250 ms` (20× fewer idle CPU wakeups with zero report-arrival latency impact) and added lock-free `AtomicBool` fast paths for `GamepadState::on_travel_sample` and main window visibility checks on the telemetry thread.
+
 ## [v2.0.1] - 2026-12-13
 
 ### Changed
