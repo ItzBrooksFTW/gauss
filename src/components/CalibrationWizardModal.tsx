@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Compass, Hand, Loader2, Sparkles, Usb, X } from 'lucide-react';
 import { UK_ISO_KEYS, isMechanicalSwitch, type BoardLayoutDef } from '../data/ukIsoLayout';
 import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { ConnectionType, KeyHallConfig } from '../protocol/types';
@@ -17,7 +17,10 @@ interface CalibrationWizardModalProps {
   slots?: RongyuanMatrixSlot[];
   keys?: Record<number, KeyHallConfig>;
   unitsPerMm?: number;
+  maxTravelMm?: number;
   supportsRawAdc?: boolean;
+  calibrationAdcThreshold?: number;
+  calibrationTopDwellMs?: number;
   connectionType?: ConnectionType;
   onClose: () => void;
   onTopCal: (active: boolean) => Promise<void>;
@@ -27,8 +30,10 @@ interface CalibrationWizardModalProps {
 
 type WizardStep = 'intro' | 'top' | 'bottom' | 'saving' | 'done';
 
-/** Exact stock V509 firmware acceptance threshold (FUN_0800d550: adc_min + 500 < adc_top) */
-const V509_BOTTOM_DELTA_THRESHOLD = 500;
+/** Fallback raw Hall ADC delta threshold when a board does not declare calibrationAdcThreshold */
+const DEFAULT_RAW_ADC_THRESHOLD = 300;
+/** Median resting reading above which an unmarked sensor snapshot is treated as raw ADC counts */
+const RAW_BASELINE_DETECT_THRESHOLD = 200;
 const UNIT_PX = 50;
 const GAP_PX = 4;
 
@@ -62,7 +67,10 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   slots,
   keys,
   unitsPerMm = 200,
+  maxTravelMm = 3.5,
   supportsRawAdc = true,
+  calibrationAdcThreshold,
+  calibrationTopDwellMs,
   connectionType = 'usb',
   onClose,
   onTopCal,
@@ -77,19 +85,32 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   const keysRef = useRef(keys);
   keysRef.current = keys;
   const isMatrixFallback = !boardLayout && Boolean(slots && slots.length > 0);
-  const pollIntervalMs = connectionType === '24g' || connectionType === 'bt' ? 60 : 16;
+  const isWireless = !isSimulator && (connectionType === '24g' || connectionType === 'bt');
+  const topDwellMs = calibrationTopDwellMs ?? (requiresCalibrationWarning ? 2000 : 300);
+  const pollIntervalMs = 16;
   const [step, setStep] = useState<WizardStep>('intro');
   const [warningConfirmed, setWarningConfirmed] = useState(false);
   const [topProgress, setTopProgress] = useState(0);
   const [topAdc, setTopAdc] = useState<Record<number, number>>({});
   const [liveAdc, setLiveAdc] = useState<Record<number, number>>({});
-  const [minAdc, setMinAdc] = useState<Record<number, number>>({});
+  const [peakDelta, setPeakDelta] = useState<Record<number, number>>({});
+  const [detectedRawBaseline, setDetectedRawBaseline] = useState(false);
   const [calibratedKeys, setCalibratedKeys] = useState<Set<number>>(new Set());
   const [lastActiveKey, setLastActiveKey] = useState<{ idx: number; delta: number } | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
+  const effectiveRawAdc = supportsRawAdc || detectedRawBaseline;
+  const adcThreshold = calibrationAdcThreshold ?? DEFAULT_RAW_ADC_THRESHOLD;
+  const travelThreshold = Math.max(10, Math.round(Math.min(2.0, maxTravelMm * 0.55) * unitsPerMm));
+  const activeThreshold = effectiveRawAdc ? adcThreshold : travelThreshold;
+  const pressingThreshold = effectiveRawAdc
+    ? Math.max(30, Math.round(adcThreshold * 0.2))
+    : Math.max(2, Math.round(travelThreshold * 0.08));
+
   const topAdcRef = useRef<Record<number, number>>({});
   topAdcRef.current = topAdc;
+  const effectiveRawAdcRef = useRef(effectiveRawAdc);
+  effectiveRawAdcRef.current = effectiveRawAdc;
   const readAdcRef = useRef(onReadAdcSnapshot);
   readAdcRef.current = onReadAdcSnapshot;
 
@@ -101,58 +122,41 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
       setTopProgress(0);
       setTopAdc({});
       setLiveAdc({});
-      setMinAdc({});
+      setPeakDelta({});
+      setDetectedRawBaseline(false);
       setCalibratedKeys(new Set());
       setLastActiveKey(null);
       setErrMsg(null);
     }
   }, [open]);
 
+  const computeLiveDelta = useCallback(
+    (cur: number | undefined, base: number | undefined, rawMode: boolean): number => {
+      const c = cur ?? 0;
+      const b = base ?? 0;
+      if (rawMode) {
+        if (!c || !b) return 0;
+        return Math.abs(b - c);
+      }
+      return Math.max(0, c - b);
+    },
+    []
+  );
+
   const recordAdcSample = useCallback((sample: Record<number, number>) => {
     setLiveAdc(sample);
     const activeSlots = slotsRef.current;
-    if (!supportsRawAdc) {
-      // RY5088 subOp=254 returns live calibrated travel units (0..maxTravelUnits)
-      const thresholdUnits = Math.max(10, Math.round(2.0 * unitsPerMm));
-      const keyList =
-        activeSlots && activeSlots.length > 0
-          ? activeSlots.map((s) => s.keyIdx)
-          : boardKeysRef.current.map((k) => k.keyIdx);
-      let bestDelta = 0;
-      let bestIdx: number | null = null;
-      const newlyCal: number[] = [];
-      for (const keyIdx of keyList) {
-        if (isMechanicalSwitch(keysRef.current?.[keyIdx]?.switchTypeId)) continue;
-        const cur = sample[keyIdx] ?? 0;
-        if (cur > bestDelta) {
-          bestDelta = cur;
-          bestIdx = keyIdx;
-        }
-        if (cur >= thresholdUnits) {
-          newlyCal.push(keyIdx);
-        }
-      }
-      if (bestIdx !== null && bestDelta > 0) {
-        setLastActiveKey({ idx: bestIdx, delta: bestDelta });
-      }
-      if (newlyCal.length > 0) {
-        setCalibratedKeys((prevSet) => {
-          if (newlyCal.every((i) => prevSet.has(i))) return prevSet;
-          const updated = new Set(prevSet);
-          for (const i of newlyCal) updated.add(i);
-          return updated;
-        });
-      }
-      return;
-    }
-
-    // V509 & YC3121 return raw Hall ADC counts: compare |base - cur| against Step-1 topAdc baseline
+    const rawMode = effectiveRawAdcRef.current;
     const baseline = topAdcRef.current;
     const keyList =
-      boardKeysRef.current.length > 0
+      boardKeysRef.current.length > 0 && !isMatrixFallback
         ? boardKeysRef.current.map((k) => k.keyIdx)
-        : (activeSlots ?? []).map((s) => s.keyIdx);
-    setMinAdc((prev) => {
+        : (activeSlots && activeSlots.length > 0
+            ? activeSlots.map((s) => s.keyIdx)
+            : boardKeysRef.current.map((k) => k.keyIdx));
+
+    setPeakDelta((prev) => {
+      let changed = false;
       const next = { ...prev };
       let bestDelta = 0;
       let bestIdx: number | null = null;
@@ -160,17 +164,18 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
 
       for (const keyIdx of keyList) {
         if (isMechanicalSwitch(keysRef.current?.[keyIdx]?.switchTypeId)) continue;
-        const cur = sample[keyIdx];
-        const base = baseline[keyIdx];
-        if (!cur || !base) continue;
-        const curDelta = Math.abs(base - cur);
-        const prevExtreme = next[keyIdx] ?? base;
-        if (curDelta > Math.abs(base - prevExtreme)) next[keyIdx] = cur;
-        if (curDelta > 100 && curDelta > bestDelta) {
+        const curDelta = computeLiveDelta(sample[keyIdx], baseline[keyIdx], rawMode);
+        const prevPeak = next[keyIdx] ?? 0;
+        if (curDelta > prevPeak) {
+          next[keyIdx] = curDelta;
+          changed = true;
+        }
+        const effectivePeak = Math.max(prevPeak, curDelta);
+        if (curDelta >= pressingThreshold && curDelta > bestDelta) {
           bestDelta = curDelta;
           bestIdx = keyIdx;
         }
-        if (Math.abs(base - (next[keyIdx] ?? base)) >= V509_BOTTOM_DELTA_THRESHOLD) {
+        if (effectivePeak >= activeThreshold) {
           newlyCal.push(keyIdx);
         }
       }
@@ -186,9 +191,9 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
           return updated;
         });
       }
-      return next;
+      return changed ? next : prev;
     });
-  }, [supportsRawAdc, unitsPerMm]);
+  }, [activeThreshold, pressingThreshold, computeLiveDelta, isMatrixFallback]);
 
   // Sequential non-overlapping ADC polling loop during Step 2 (~30-40 FPS, zero USB queue pile-up)
   useEffect(() => {
@@ -219,37 +224,51 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       const match = boardKeysRef.current.find((k) => k.domCode === e.code);
       if (!match) return;
+      if (isMechanicalSwitch(keysRef.current?.[match.keyIdx]?.switchTypeId)) return;
       e.preventDefault();
-      const base = topAdcRef.current[match.keyIdx] ?? 2750;
-      const simulatedMin = base - 640;
-      setMinAdc((prev) => ({ ...prev, [match.keyIdx]: simulatedMin }));
+      const simDelta = Math.round(activeThreshold * 1.25);
+      setPeakDelta((prev) => ({ ...prev, [match.keyIdx]: simDelta }));
       setCalibratedKeys((prev) => {
         const next = new Set(prev);
         next.add(match.keyIdx);
         return next;
       });
-      setLastActiveKey({ idx: match.keyIdx, delta: 640 });
+      setLastActiveKey({ idx: match.keyIdx, delta: simDelta });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, step, isSimulator, demoInteractiveInput]);
+  }, [open, step, isSimulator, demoInteractiveInput, activeThreshold]);
 
   const handleStartWizard = async () => {
+    if (isWireless) return;
     setErrMsg(null);
     setStep('top');
     setTopProgress(15);
     try {
       // Step 1: Capture resting top baseline via CMD 0x1C (28)
-      // Rongyuan protocol spec requires 2000ms dwell for top calibration
       await onTopCal(true);
       setTopProgress(45);
-      await new Promise((r) => setTimeout(r, requiresCalibrationWarning ? 2000 : 300));
+      await new Promise((r) => setTimeout(r, topDwellMs));
       setTopProgress(75);
       await onTopCal(false);
       await new Promise((r) => setTimeout(r, 120));
       const baseSnap = await readAdcRef.current();
+      // Auto-detect whether this firmware reports non-zero raw sensor baselines on calibration poll
+      const activeIds = (isMatrixFallback
+        ? (slotsRef.current ?? []).map((s) => s.keyIdx)
+        : boardKeysRef.current.map((k) => k.keyIdx)
+      ).filter((id) => !isMechanicalSwitch(keysRef.current?.[id]?.switchTypeId));
+      const restingVals = activeIds
+        .map((id) => baseSnap[id] ?? 0)
+        .filter((v) => v > 0)
+        .sort((a, b) => a - b);
+      const medianBase =
+        restingVals.length > 0 ? restingVals[Math.floor(restingVals.length / 2)] : 0;
+      const autoRaw = !supportsRawAdc && medianBase > RAW_BASELINE_DETECT_THRESHOLD;
+      setDetectedRawBaseline(autoRaw);
+      effectiveRawAdcRef.current = supportsRawAdc || autoRaw;
       setTopAdc(baseSnap);
-      setMinAdc({ ...baseSnap });
+      setPeakDelta({});
       setLiveAdc(baseSnap);
       setTopProgress(100);
       await new Promise((r) => setTimeout(r, 120));
@@ -289,14 +308,14 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   const handleSimClickKey = (keyIdx: number) => {
     if (!isSimulator || step !== 'bottom') return;
     if (isMechanicalSwitch(keys?.[keyIdx]?.switchTypeId)) return;
-    const base = topAdc[keyIdx] ?? 2750;
-    setMinAdc((prev) => ({ ...prev, [keyIdx]: base - 640 }));
+    const simDelta = Math.round(activeThreshold * 1.25);
+    setPeakDelta((prev) => ({ ...prev, [keyIdx]: simDelta }));
     setCalibratedKeys((prev) => {
       const next = new Set(prev);
       next.add(keyIdx);
       return next;
     });
-    setLastActiveKey({ idx: keyIdx, delta: 640 });
+    setLastActiveKey({ idx: keyIdx, delta: simDelta });
   };
 
   const { mounted, exiting } = useAnimatedPresence(open, 140);
@@ -414,7 +433,19 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                 calibrate all {totalKeys} keys or just newly swapped switches.
               </p>
             </div>
-            {requiresCalibrationWarning && (
+            {isWireless && (
+              <div className="mx-auto max-w-lg rounded-xl border border-amber-500/45 bg-amber-500/10 p-3.5 text-left text-xs text-amber-200">
+                <div className="mb-1.5 flex items-center gap-2 font-semibold text-amber-300">
+                  <Usb className="h-4 w-4 shrink-0" />
+                  USB-Wired Connection Required
+                </div>
+                <p className="text-[11px] leading-relaxed text-amber-200/85">
+                  Hall-effect calibration writes directly to onboard flash and requires high-rate live sensor polling.
+                  Connect your keyboard via USB cable before starting calibration ({connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz wireless'} is not supported).
+                </p>
+              </div>
+            )}
+            {!isWireless && requiresCalibrationWarning && (
               <div className="mx-auto max-w-lg rounded-xl border border-amber-500/45 bg-amber-500/10 p-3.5 text-left text-xs text-amber-200">
                 <div className="mb-2 flex items-center gap-2 font-semibold text-amber-300">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -422,7 +453,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                 </div>
                 <p className="mb-2.5 text-[11px] leading-relaxed text-amber-200/85">
                   Calibrating overwrites onboard Hall sensor endpoints in keyboard flash. Keep your hands completely off
-                  all switches during Step 1 (2.0 s top capture) and press keys cleanly to bottom-out during Step 2.
+                  all switches during Step 1 ({(topDwellMs / 1000).toFixed(1)} s top capture) and press keys cleanly to bottom-out during Step 2.
                 </p>
                 <label className="flex cursor-pointer items-start gap-2 text-[11px] font-medium text-amber-100">
                   <input
@@ -445,7 +476,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={requiresCalibrationWarning && !warningConfirmed}
+                disabled={isWireless || (requiresCalibrationWarning && !warningConfirmed)}
                 onClick={handleStartWizard}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -494,7 +525,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               <div className="flex items-center gap-2.5 font-mono text-xs">
                 {lastActiveKey && (
                   <span className="text-[11px] text-sky-300">
-                    {supportsRawAdc
+                    {effectiveRawAdc
                       ? `Δ${lastActiveKey.delta} cts`
                       : `${(lastActiveKey.delta / unitsPerMm).toFixed(2)} mm`}
                   </span>
@@ -512,15 +543,17 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
               />
             </div>
 
-            {/* Full Visual Calibration View (Physical 83-key or Matrix Fallback Grid) */}
+            {/* Full Visual Calibration View (Physical Board Layout or Matrix Fallback Grid) */}
             {isMatrixFallback ? (
               <div className="max-h-72 overflow-y-auto rounded-xl border border-zinc-800/90 bg-[#07090e] p-3">
                 <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-9 md:grid-cols-12">
                   {slots!.map((s) => {
                     const isMech = isMechanicalSwitch(keys?.[s.keyIdx]?.switchTypeId);
                     const isCalibrated = !isMech && calibratedKeys.has(s.keyIdx);
-                    const cur = liveAdc[s.keyIdx] ?? 0;
-                    const isPressing = !isMech && cur > 0 && !isCalibrated;
+                    const liveDrop = isMech
+                      ? 0
+                      : computeLiveDelta(liveAdc[s.keyIdx], topAdc[s.keyIdx], effectiveRawAdc);
+                    const isPressing = !isMech && !isCalibrated && liveDrop >= pressingThreshold;
                     return (
                       <button
                         key={s.keyIdx}
@@ -550,17 +583,13 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                 {boardKeys.map((k) => {
                   const isMech = isMechanicalSwitch(keys?.[k.keyIdx]?.switchTypeId);
                   const base = topAdc[k.keyIdx] ?? 0;
-                  const cur = liveAdc[k.keyIdx] ?? base;
-                  const lowest = minAdc[k.keyIdx] ?? base;
-                  const liveDrop = isMech ? 0 : supportsRawAdc ? Math.abs(base - cur) : cur;
-                  const peakDrop = isMech ? 0 : supportsRawAdc ? Math.abs(base - lowest) : cur;
-                  const threshold = supportsRawAdc
-                    ? V509_BOTTOM_DELTA_THRESHOLD
-                    : Math.max(10, Math.round(2.0 * unitsPerMm));
+                  const liveDrop = isMech
+                    ? 0
+                    : computeLiveDelta(liveAdc[k.keyIdx], base, effectiveRawAdc);
+                  const peakDrop = isMech ? 0 : Math.max(peakDelta[k.keyIdx] ?? 0, liveDrop);
                   const isCalibrated = !isMech && calibratedKeys.has(k.keyIdx);
-                  const isPressing =
-                    !isMech && (supportsRawAdc ? liveDrop > 100 : liveDrop > 0) && !isCalibrated;
-                  const fillPct = isMech ? 0 : Math.min(100, Math.round((peakDrop / threshold) * 100));
+                  const isPressing = !isMech && !isCalibrated && liveDrop >= pressingThreshold;
+                  const fillPct = isMech ? 0 : Math.min(100, Math.round((peakDrop / activeThreshold) * 100));
 
                   const w = k.w * UNIT_PX - GAP_PX;
                   const h = k.h * UNIT_PX - GAP_PX;
@@ -649,7 +678,15 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                         style={{ paddingLeft: k.isIsoEnter ? '22%' : undefined }}
                         className="relative z-10 font-mono text-[7.5px] leading-none opacity-80"
                       >
-                        {isMech ? 'Fixed' : peakDrop > 0 ? `Δ${peakDrop}` : base ? `${base}` : ''}
+                        {isMech
+                          ? 'Fixed'
+                          : peakDrop > 0
+                            ? effectiveRawAdc
+                              ? `Δ${peakDrop}`
+                              : `${(peakDrop / unitsPerMm).toFixed(1)}mm`
+                            : effectiveRawAdc && base
+                              ? `${base}`
+                              : ''}
                       </span>
                     </button>
                   );
@@ -673,11 +710,12 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                         : boardKeys.map((k) => k.keyIdx)
                       ).filter((id) => !isMechanicalSwitch(keys?.[id]?.switchTypeId));
                       const all = new Set(allIds);
-                      const nextMin: Record<number, number> = {};
+                      const simDelta = Math.round(activeThreshold * 1.25);
+                      const nextPeaks: Record<number, number> = {};
                       for (const id of allIds) {
-                        nextMin[id] = (topAdc[id] ?? 2750) - 650;
+                        nextPeaks[id] = simDelta;
                       }
-                      setMinAdc(nextMin);
+                      setPeakDelta(nextPeaks);
                       setCalibratedKeys(all);
                     }}
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:border-sky-400"

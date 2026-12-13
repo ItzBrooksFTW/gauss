@@ -435,6 +435,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         fnLayerCount: Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2)),
         supportsSideLed: false,
         supportsRawAdc: true,
+        calibrationAdcThreshold: 260,
+        calibrationTopDwellMs: 2000,
         supportsPerKeyRgb: true,
         modTapTickMs: 10,
         ...(this.profile.rgbConstants.commonColor

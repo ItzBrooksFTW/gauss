@@ -697,6 +697,8 @@ export class AkkoV509Transport implements KeyboardTransport {
         supportsSideLed: false,
         supportsWireless: false,
         supportsRawAdc: true,
+        calibrationAdcThreshold: 500,
+        calibrationTopDwellMs: 300,
         supportsPerKeyRgb: true,
         modTapTickMs: 5,
       },

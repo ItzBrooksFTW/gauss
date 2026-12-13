@@ -735,14 +735,23 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           </ol>
         </div>
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => setWizardOpen(true)}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-40"
+        <Tooltip
+          content={
+            isWireless
+              ? `Connect via USB cable to run Hall calibration (${connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz wireless'} does not support calibration)`
+              : 'Launch the step-by-step Hall sensor calibration wizard'
+          }
+          side="top"
         >
-          <Sparkles className="h-3.5 w-3.5" /> Start Guided Calibration
-        </button>
+          <button
+            type="button"
+            disabled={busy || isWireless}
+            onClick={() => setWizardOpen(true)}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Sparkles className="h-3.5 w-3.5" /> {isWireless ? 'Connect via USB to Calibrate' : 'Start Guided Calibration'}
+          </button>
+        </Tooltip>
       </div>
 
       <CalibrationWizardModal
@@ -755,7 +764,10 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
         slots={snapshot.slots}
         keys={snapshot.keys}
         unitsPerMm={unitsPerMm}
+        maxTravelMm={snapshot.info.profileMaxTravelMm}
         supportsRawAdc={supportsRawAdc}
+        calibrationAdcThreshold={snapshot.info.capabilities?.calibrationAdcThreshold}
+        calibrationTopDwellMs={snapshot.info.capabilities?.calibrationTopDwellMs}
         connectionType={connectionType}
         onClose={() => setWizardOpen(false)}
         onTopCal={onTopCal}

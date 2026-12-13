@@ -91,6 +91,10 @@ export interface DeviceCapabilities {
   supportsWireless?: boolean;
   /** Whether readLiveAdcSnapshot() returns raw Hall sensor ADC counts (true on V509 & YC3121; false on RY5088 which only exposes calibrated travel) */
   supportsRawAdc?: boolean;
+  /** Raw Hall ADC delta count threshold for bottom-out confirmation (e.g. 500 on V509, 260 on YC3121) */
+  calibrationAdcThreshold?: number;
+  /** Step-1 resting top calibration dwell duration in milliseconds (e.g. 300 ms on V509, 2000 ms on Rongyuan/YC3121) */
+  calibrationTopDwellMs?: number;
   /** Whether per-key custom RGB (CMD 0x0C/0x8C) is supported */
   supportsPerKeyRgb?: boolean;
   /** Mod-Tap hold delay tick duration in milliseconds (5 ms on V509 TMR4; 10 ms on ry5088 & yc3121) */

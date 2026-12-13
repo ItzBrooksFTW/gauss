@@ -528,8 +528,12 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
               .map((o) => `${o.label} (${o.diff > 0 ? '+' : ''}${o.diff})`)
               .join(', ')} deviate significantly. Check switch seating, pole orientation, or run calibration.`,
             keyIndices: deepScan.outlierSensors.map((o) => o.keyIdx),
-            actionLabel: 'Calibrate',
-            onAction: onOpenCalibration,
+            ...(isWireless
+              ? {}
+              : {
+                  actionLabel: 'Calibrate',
+                  onAction: onOpenCalibration,
+                }),
           });
         }
 
@@ -567,8 +571,12 @@ export const KeyboardHealthAuditor: React.FC<KeyboardHealthAuditorProps> = ({
             .map((d) => `${d.label} (${d.driftMm.toFixed(2)} mm)`)
             .join(', ')}. Run Guided Calibration to re-zero the top baseline.`,
           keyIndices: deepScan.driftingKeys.slice(0, 8).map((d) => d.keyIdx),
-          actionLabel: 'Calibrate Now',
-          onAction: onOpenCalibration,
+          ...(isWireless
+            ? {}
+            : {
+                actionLabel: 'Calibrate Now',
+                onAction: onOpenCalibration,
+              }),
         });
       } else {
         outPassed.push({
