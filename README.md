@@ -111,7 +111,7 @@ npm run installer:build       # Compress & bundle both into src-installer/target
 
 ## Support Gauss
 
-If you find Gauss useful and would like to support its development, you can [throw me something on Ko-fi](https://ko-fi.com/itzbrooksftw). Donations are entirely optional.
+If you find Gauss useful and would like to support its development, you can [throw me something on Ko-fi](https://ko-fi.com/itzbrooksftw). Donations are entirely optional. Gauss will stay **free** and **open-source** regardless.
 
 ---
 
