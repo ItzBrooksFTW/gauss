@@ -166,15 +166,23 @@ export function getDksDeepPointUnits(
   switchTypeId: number,
   bottomDeadzoneUnits: number,
   antiJitter: boolean,
-  stabilizerLevel: number
+  stabilizerLevel: number,
+  unitsPerMm = 200,
+  profileMaxTravelMm?: number,
+  supportsSwitchTypes = true
 ): { maxTravelUnits: number; deepUnits: number } {
-  const sw = SWITCH_TYPES.find((s) => s.id === normalizeSwitchTypeId(switchTypeId));
-  const maxTravelUnits = mmToUnits(sw?.maxTravelMm ?? 3.4);
-  const stabilizerFloorUnits = 20 + Math.max(0, stabilizerLevel) * 10;
+  const sw = supportsSwitchTypes
+    ? SWITCH_TYPES.find((s) => s.id === normalizeSwitchTypeId(switchTypeId))
+    : undefined;
+  const maxTravelMm =
+    sw?.maxTravelMm ??
+    (typeof profileMaxTravelMm === 'number' && profileMaxTravelMm > 0 ? profileMaxTravelMm : 3.4);
+  const maxTravelUnits = mmToUnits(maxTravelMm, unitsPerMm);
+  const stabilizerFloorUnits = mmToUnits(0.1 + Math.max(0, stabilizerLevel) * 0.05, unitsPerMm);
   const effectiveBotDz = antiJitter ? stabilizerFloorUnits : Math.max(0, bottomDeadzoneUnits);
   const p2ByBotDz = maxTravelUnits - effectiveBotDz;
-  const p2ByFixedMargin = maxTravelUnits - 60; // 0.30 mm above bottom-out
-  const deepUnits = Math.max(80, Math.min(p2ByBotDz, p2ByFixedMargin));
+  const p2ByFixedMargin = maxTravelUnits - mmToUnits(0.3, unitsPerMm); // 0.30 mm above bottom-out
+  const deepUnits = Math.max(mmToUnits(0.4, unitsPerMm), Math.min(p2ByBotDz, p2ByFixedMargin));
   return { maxTravelUnits, deepUnits };
 }
 
@@ -230,22 +238,22 @@ export function doesDksRowTapOnTransition(
   return getStageBits(byte, col) === 1;
 }
 
-/** Verified V509 DKS preset byte constants. */
+/** Verified V509 DKS preset constants (unit-independent mm thresholds). */
 export const DKS_PRESETS = {
   /** Hold Slot 1 across [↓ Light → ↑↑ Release] (0x3F), Hold Slot 2 (LShift) across [↓↓ Bottom → ↑ Up] (0x0C) */
   WALK_SPRINT: {
-    dksActuationUnits: 200, // 1.00 mm
+    dksActuationMm: 1.0,
     dksActions: [0x3f, 0x0c, 0x00, 0x00] as [number, number, number, number],
     slot1Code: 0x00e10000, // Left Shift
   },
   /** Tap Slot 1 on ↓ Light Press and again on ↑↑ Full Release (0x41) */
   DOUBLE_TAP: {
-    dksActuationUnits: 200, // 1.00 mm
+    dksActuationMm: 1.0,
     dksActions: [0x41, 0x00, 0x00, 0x00] as [number, number, number, number],
   },
   /** Tap Slot 1 on ↓ Light Press (0x01), Hold Slot 2 while bottomed out [↓↓ Bottom → ↑ Up] (0x0C) */
   LIGHT_TAP_DEEP_HOLD: {
-    dksActuationUnits: 160, // 0.80 mm
+    dksActuationMm: 0.8,
     dksActions: [0x01, 0x0c, 0x00, 0x00] as [number, number, number, number],
     slot1Code: 0x00e10000, // Left Shift
   },

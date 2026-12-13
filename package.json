@@ -1,16 +1,20 @@
 {
   "name": "gauss",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc -b --noEmit",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",
+    "check:desktop": "cargo check --manifest-path src-tauri/Cargo.toml --offline",
+    "check:helper": "cargo check --manifest-path src-helper/Cargo.toml --offline",
+    "check:installer": "cargo check --manifest-path src-installer/Cargo.toml --offline",
     "helper:build": "cargo build --manifest-path src-helper/Cargo.toml --release",
     "installer:build": "cargo build --manifest-path src-installer/Cargo.toml --release"
   },

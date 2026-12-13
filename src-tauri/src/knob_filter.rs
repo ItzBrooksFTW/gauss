@@ -20,15 +20,30 @@ pub struct KnobFilterState {
     inner: Mutex<KnobFilterInner>,
 }
 
-#[derive(Default)]
 struct KnobFilterInner {
     enabled: bool,
+    has_knob: bool,
     hook_installed: bool,
     hook_error: Option<String>,
     tracked_vks: Vec<u32>,
     reset_window_ms: u32,
     #[cfg(windows)]
     kbd_hook_raw: usize,
+}
+
+impl Default for KnobFilterInner {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            has_knob: true,
+            hook_installed: false,
+            hook_error: None,
+            tracked_vks: Vec::new(),
+            reset_window_ms: 0,
+            #[cfg(windows)]
+            kbd_hook_raw: 0,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -550,6 +565,21 @@ impl KnobFilterState {
         }
     }
 
+    pub fn set_has_knob(&self, has_knob: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.has_knob = has_knob;
+            #[cfg(windows)]
+            {
+                let active = guard.enabled && has_knob && guard.hook_installed;
+                win_hook::FILTER_ACTIVE.store(active, Ordering::SeqCst);
+                if !active {
+                    win_hook::reset_parity();
+                }
+                win_hook::post_sync_hotkeys();
+            }
+        }
+    }
+
     pub fn stop(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.enabled = false;
@@ -557,6 +587,9 @@ impl KnobFilterState {
             {
                 win_hook::FILTER_ACTIVE.store(false, Ordering::SeqCst);
                 win_hook::WINDOW_FOCUSED.store(false, Ordering::SeqCst);
+                win_hook::update_suppressed_vks(&[]);
+                win_hook::GP_HOTKEY_VK.store(0, Ordering::SeqCst);
+                win_hook::GP_HOTKEY_MODS.store(0, Ordering::SeqCst);
                 win_hook::post_sync_hotkeys();
                 win_hook::reset_parity();
                 if guard.kbd_hook_raw != 0 {
@@ -574,6 +607,7 @@ impl KnobFilterState {
         vks: Vec<u32>,
         reset_window_ms: u32,
     ) -> Result<KnobFilterStats, String> {
+        let clean_vks: Vec<u32> = vks.into_iter().filter(|&v| v > 0 && v < 256).take(2).collect();
         let clamped_ms = if reset_window_ms == 0 {
             0
         } else {
@@ -586,18 +620,21 @@ impl KnobFilterState {
 
         #[cfg(windows)]
         {
-            let vk0 = vks.first().copied().unwrap_or(0);
-            let vk1 = vks.get(1).copied().unwrap_or(0);
+            let vk0 = clean_vks.first().copied().unwrap_or(0);
+            let vk1 = clean_vks.get(1).copied().unwrap_or(0);
             win_hook::VK_SLOT_0.store(vk0, Ordering::SeqCst);
             win_hook::VK_SLOT_1.store(vk1, Ordering::SeqCst);
             win_hook::RESET_WINDOW_MS.store(clamped_ms, Ordering::SeqCst);
             win_hook::reset_parity();
-            win_hook::FILTER_ACTIVE.store(enabled && guard.hook_installed, Ordering::SeqCst);
+            win_hook::FILTER_ACTIVE.store(
+                enabled && guard.has_knob && guard.hook_installed,
+                Ordering::SeqCst,
+            );
             win_hook::post_sync_hotkeys();
         }
 
         guard.enabled = enabled;
-        guard.tracked_vks = vks.clone();
+        guard.tracked_vks = clean_vks;
         guard.reset_window_ms = clamped_ms;
 
         #[cfg(windows)]
@@ -624,6 +661,7 @@ impl KnobFilterState {
         {
             win_hook::PASSED_COUNT.store(0, Ordering::SeqCst);
             win_hook::FILTERED_COUNT.store(0, Ordering::SeqCst);
+            win_hook::reset_parity();
         }
     }
 

@@ -12,11 +12,15 @@ import {
   KEY_BY_IDX,
   SWITCH_TYPES,
   TRAVEL_SHIFT_MULTIPLIERS,
-  TRAVEL_STEP_OPTIONS,
   formatUnitsMm,
+  getSelectableSwitchTypes,
+  getTravelStepOptions,
+  isMechanicalSwitch,
   mmToUnits,
   normalizeSwitchTypeId,
+  type BoardLayoutDef,
 } from '../data/ukIsoLayout';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { DeviceSettings, KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import type { KeyboardHighlightFeature } from './KeyboardVisual';
@@ -35,6 +39,16 @@ interface PerformancePanelProps {
   hardwareActuatedKeys?: Record<number, boolean>;
   lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   osLayoutMap: Map<string, string>;
+  unitsPerMm?: number;
+  boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  supportsMechanicalSwitch?: boolean;
+  supportsTopDeadzone?: boolean;
+  supportsSwitchTypes?: boolean;
+  supportsSocd?: boolean;
+  supportsRtStabilizer?: boolean;
+  supportsFalsetouchGuard?: boolean;
+  profileMaxTravelMm?: number;
   busy: boolean;
   travelStepUnits: number;
   travelShiftMultiplier: number;
@@ -42,11 +56,12 @@ interface PerformancePanelProps {
   onChangeTravelShiftMultiplier: (mult: number) => void;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
 const ACTUATION_PILLS_MM = [0.1, 0.2, 0.3, 0.5, 1.0, 1.5, 2.0];
-const RT_PILLS_MM = [0.005, 0.01, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5];
+const RT_PILLS_MM = [0.001, 0.005, 0.01, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5];
 
 export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   selectedKeys,
@@ -56,6 +71,16 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   hardwareActuatedKeys,
   lastTravelEvent,
   osLayoutMap,
+  unitsPerMm = 200,
+  boardLayout,
+  slots,
+  supportsMechanicalSwitch = false,
+  supportsTopDeadzone = true,
+  supportsSwitchTypes = true,
+  supportsSocd = true,
+  supportsRtStabilizer = true,
+  supportsFalsetouchGuard = true,
+  profileMaxTravelMm,
   busy,
   travelStepUnits,
   travelShiftMultiplier,
@@ -63,11 +88,41 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   onChangeTravelShiftMultiplier,
   onUpdateKeys,
   onRestoreDefaultBaseKeys,
+  onRunHistoryGroup,
   onHoverFeature,
 }) => {
+  const stepOptions = getTravelStepOptions(unitsPerMm);
+  const minStepMm = 1 / unitsPerMm;
+  const rtPillsMm = RT_PILLS_MM.filter(
+    (mm) =>
+      mm + 1e-6 >= minStepMm &&
+      (unitsPerMm >= 1000 || mm >= 0.005) &&
+      Math.abs(mm * unitsPerMm - Math.round(mm * unitsPerMm)) < 1e-4
+  );
+  const minActUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+  const maxRtUnits = mmToUnits(2.5, unitsPerMm);
+  const maxDzUnits = mmToUnits(1.0, unitsPerMm);
+  const dzStepUnits = Math.max(1, mmToUnits(0.05, unitsPerMm));
+  const defaultActUnits = mmToUnits(1.6, unitsPerMm);
+  const defaultRtUnits = mmToUnits(0.15, unitsPerMm);
+  const defaultBotDzUnits = mmToUnits(0.1, unitsPerMm);
+  const slotByIdx = React.useMemo(
+    () => (slots ? new Map(slots.map((s) => [s.keyIdx, s])) : null),
+    [slots]
+  );
   const selectedList = Array.from(selectedKeys);
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
+  const resolveSwitchMaxMm = (switchTypeId?: number): number => {
+    if (!supportsSwitchTypes) return profileMaxTravelMm ?? 3.4;
+    const sw = SWITCH_TYPES.find((s) => s.id === normalizeSwitchTypeId(switchTypeId ?? 0x18));
+    return sw?.maxTravelMm ?? profileMaxTravelMm ?? 3.4;
+  };
+  const primarySwitchMaxMm = resolveSwitchMaxMm(primaryCfg?.switchTypeId);
+  const maxActUnits = mmToUnits(
+    Math.max(0.2, Number((primarySwitchMaxMm - 0.1).toFixed(2))),
+    unitsPerMm
+  );
 
   const [liveKeyIdx, setLiveKeyIdx] = useState<number | null>(null);
   const lastSeenSeqRef = useRef<number>(lastTravelEvent?.seq ?? 0);
@@ -110,7 +165,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
     };
   }, [stepMenuOpen]);
 
-  const formatDeltaMm = (units: number) => `${formatUnitsMm(units)} mm`;
+  const formatDeltaMm = (units: number) => `${formatUnitsMm(units, false, unitsPerMm)} mm`;
 
   const [draftAct, setDraftAct] = useState<number | null>(null);
   const [draftRel, setDraftRel] = useState<number | null>(null);
@@ -159,78 +214,121 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
     primaryCfg?.bottomDeadzoneUnits,
   ]);
 
-  const shownAct = draftAct ?? primaryCfg?.actuationUnits ?? 320;
+  const shownAct = draftAct ?? primaryCfg?.actuationUnits ?? defaultActUnits;
   const shownRel = draftRel ?? primaryCfg?.releaseUnits ?? shownAct;
-  const shownRtPress = draftRtPress ?? primaryCfg?.rtPressUnits ?? 30;
-  const shownRtRel = draftRtRel ?? primaryCfg?.rtReleaseUnits ?? 30;
+  const shownRtPress = draftRtPress ?? primaryCfg?.rtPressUnits ?? defaultRtUnits;
+  const shownRtRel = draftRtRel ?? primaryCfg?.rtReleaseUnits ?? defaultRtUnits;
   const shownTopDz = draftTopDz ?? primaryCfg?.topDeadzoneUnits ?? 0;
-  const shownBotDz = draftBotDz ?? primaryCfg?.bottomDeadzoneUnits ?? 20;
+  const shownBotDz = draftBotDz ?? primaryCfg?.bottomDeadzoneUnits ?? defaultBotDzUnits;
 
   const getKeyLabel = (idx: number | undefined): string => {
-    const def = idx !== undefined ? KEY_BY_IDX.get(idx) : undefined;
-    if (!def) return '—';
-    if (def.domCode && osLayoutMap.has(def.domCode)) {
-      const ch = osLayoutMap.get(def.domCode);
-      if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
+    if (idx === undefined) return '—';
+    const def = boardLayout?.keyByIdx.get(idx) ?? (!slotByIdx ? KEY_BY_IDX.get(idx) : undefined);
+    if (def) {
+      if (def.domCode && osLayoutMap.has(def.domCode)) {
+        const ch = osLayoutMap.get(def.domCode);
+        if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
+      }
+      return def.label;
     }
-    return def.label;
+    if (slotByIdx) {
+      const slot = slotByIdx.get(idx);
+      if (slot) return slot.label;
+    }
+    return `k${idx}`;
   };
 
   const primaryLabel = getKeyLabel(primaryIdx);
 
+  const fpsActUnits = Math.max(minActUnits, mmToUnits(0.3, unitsPerMm));
+  const fpsRtUnits = Math.max(1, mmToUnits(0.15, unitsPerMm));
+  const fpsBotDzUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+  const ultraActUnits = Math.max(minActUnits, mmToUnits(0.1, unitsPerMm));
+  const ultraRtUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+  const ultraBotDzUnits = Math.max(1, mmToUnits(0.05, unitsPerMm));
+  const typingActUnits = Math.min(maxActUnits, mmToUnits(1.8, unitsPerMm));
+  const typingRelUnits = Math.min(maxActUnits, mmToUnits(1.6, unitsPerMm));
+  const typingDzUnits = Math.max(1, mmToUnits(0.1, unitsPerMm));
+
   const applyPreset = async (preset: 'fps' | 'ultra' | 'typing' | 'reset') => {
-    if (selectedList.length === 0) return;
+    const targetList = preset === 'reset' ? selectedList : magneticSelectedList;
+    if (targetList.length === 0) return;
     if (preset === 'fps') {
-      await onUpdateKeys(selectedList, {
-        actuationUnits: mmToUnits(0.3),
-        releaseUnits: mmToUnits(0.3),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: fpsActUnits,
+        releaseUnits: fpsActUnits,
         rtEnabled: true,
-        rtPressUnits: mmToUnits(0.15),
-        rtReleaseUnits: mmToUnits(0.15),
-        topDeadzoneUnits: 0,
-        bottomDeadzoneUnits: mmToUnits(0.1),
-      });
+        rtPressUnits: fpsRtUnits,
+        rtReleaseUnits: fpsRtUnits,
+        bottomDeadzoneUnits: fpsBotDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
+      await onUpdateKeys(targetList, patch);
     } else if (preset === 'ultra') {
-      await onUpdateKeys(selectedList, {
-        actuationUnits: mmToUnits(0.1),
-        releaseUnits: mmToUnits(0.1),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: ultraActUnits,
+        releaseUnits: ultraActUnits,
         rtEnabled: true,
-        rtPressUnits: mmToUnits(0.1),
-        rtReleaseUnits: mmToUnits(0.1),
-        topDeadzoneUnits: 0,
-        bottomDeadzoneUnits: mmToUnits(0.05),
-      });
+        rtPressUnits: ultraRtUnits,
+        rtReleaseUnits: ultraRtUnits,
+        bottomDeadzoneUnits: ultraBotDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
+      await onUpdateKeys(targetList, patch);
     } else if (preset === 'typing') {
-      await onUpdateKeys(selectedList, {
-        actuationUnits: mmToUnits(1.8),
-        releaseUnits: mmToUnits(1.6),
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: typingActUnits,
+        releaseUnits: typingRelUnits,
         rtEnabled: false,
-        topDeadzoneUnits: mmToUnits(0.1),
-        bottomDeadzoneUnits: mmToUnits(0.1),
-      });
+        bottomDeadzoneUnits: typingDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = typingDzUnits;
+      await onUpdateKeys(targetList, patch);
     } else {
-      const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
-      await onUpdateKeys(selectedList, {
-        actuationUnits: mmToUnits(1.6),
-        releaseUnits: mmToUnits(1.6),
+      const modTapIndices = targetList.filter((idx) => keys[idx]?.mode === 3);
+      const patch: Partial<Omit<KeyHallConfig, 'keyIdx'>> = {
+        actuationUnits: Math.min(maxActUnits, mmToUnits(1.6, unitsPerMm)),
+        releaseUnits: Math.min(maxActUnits, mmToUnits(1.6, unitsPerMm)),
         rtEnabled: false,
-        rtPressUnits: mmToUnits(0.3),
-        rtReleaseUnits: mmToUnits(0.3),
+        rtPressUnits: Math.max(1, mmToUnits(0.3, unitsPerMm)),
+        rtReleaseUnits: Math.max(1, mmToUnits(0.3, unitsPerMm)),
         mode: 0,
-        socdPartnerIdx: 0xff,
-        topDeadzoneUnits: 0,
-        bottomDeadzoneUnits: mmToUnits(0.1),
-      });
-      if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
-        await onRestoreDefaultBaseKeys(modTapIndices);
+        bottomDeadzoneUnits: typingDzUnits,
+      };
+      if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
+      if (supportsSocd) patch.socdPartnerIdx = 0xff;
+      const executeReset = async () => {
+        await onUpdateKeys(targetList, patch);
+        if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
+          await onRestoreDefaultBaseKeys(modTapIndices);
+        }
+      };
+      if (onRunHistoryGroup) {
+        await onRunHistoryGroup('Reset keys to default actuation', executeReset);
+      } else {
+        await executeReset();
       }
     }
   };
 
   const hasSelection = Boolean(primaryCfg);
+  const magneticSelectedList = selectedList.filter(
+    (idx) => !isMechanicalSwitch(keys[idx]?.switchTypeId)
+  );
+  const mechanicalSelectedCount = selectedList.length - magneticSelectedList.length;
+  const allSelectedMechanical = hasSelection && magneticSelectedList.length === 0;
+  const hasMixedMechanical =
+    hasSelection && mechanicalSelectedCount > 0 && magneticSelectedList.length > 0;
   const controlsDisabled = busy || !hasSelection;
+  const magneticControlsDisabled = controlsDisabled || allSelectedMechanical;
   const rtEnabled = primaryCfg?.rtEnabled ?? false;
   const disabledCardClass = !hasSelection ? 'opacity-50 grayscale-[30%] select-none' : '';
+  const magneticCardClass =
+    !hasSelection || allSelectedMechanical ? 'opacity-50 grayscale-[30%] select-none' : '';
+  const selectableSwitchTypes = getSelectableSwitchTypes(
+    supportsMechanicalSwitch,
+    primaryCfg?.switchTypeId
+  );
 
   const stepPill = useSlidingIndicator(travelStepUnits, [stepMenuOpen]);
   const multPill = useSlidingIndicator(travelShiftMultiplier, [stepMenuOpen]);
@@ -244,9 +342,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   const isWaitingForKey = !hasSelection && !activeLiveCfg;
   const vizKeyIdx = activeLiveCfg ? (liveKeyIdx ?? undefined) : primaryIdx;
   const vizCfg = vizKeyIdx !== undefined ? keys[vizKeyIdx] : undefined;
-  const vizSwitchMaxMm =
-    SWITCH_TYPES.find((sw) => sw.id === normalizeSwitchTypeId(vizCfg?.switchTypeId ?? 0x18))
-      ?.maxTravelMm ?? 3.4;
+  const vizSwitchMaxMm = resolveSwitchMaxMm(vizCfg?.switchTypeId);
   const useDrafts = hasSelection && !showingUnselectedLive;
   const vizKeyLabel = showingUnselectedLive
     ? getKeyLabel(vizKeyIdx)
@@ -264,26 +360,31 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
       <SwitchVisualizer
         keyId={vizKeyIdx}
         keyLabel={vizKeyLabel}
-        actuationUnits={useDrafts ? (draftAct ?? vizCfg?.actuationUnits ?? 320) : (vizCfg?.actuationUnits ?? 320)}
+        actuationUnits={useDrafts ? (draftAct ?? vizCfg?.actuationUnits ?? defaultActUnits) : (vizCfg?.actuationUnits ?? defaultActUnits)}
         releaseUnits={
           useDrafts
-            ? (draftRel ?? vizCfg?.releaseUnits ?? vizCfg?.actuationUnits ?? 320)
-            : (vizCfg?.releaseUnits ?? vizCfg?.actuationUnits ?? 320)
+            ? (draftRel ?? vizCfg?.releaseUnits ?? vizCfg?.actuationUnits ?? defaultActUnits)
+            : (vizCfg?.releaseUnits ?? vizCfg?.actuationUnits ?? defaultActUnits)
         }
         rtEnabled={vizCfg?.rtEnabled ?? false}
-        rtPressUnits={useDrafts ? (draftRtPress ?? vizCfg?.rtPressUnits ?? 30) : (vizCfg?.rtPressUnits ?? 30)}
-        rtReleaseUnits={useDrafts ? (draftRtRel ?? vizCfg?.rtReleaseUnits ?? 30) : (vizCfg?.rtReleaseUnits ?? 30)}
+        rtPressUnits={useDrafts ? (draftRtPress ?? vizCfg?.rtPressUnits ?? defaultRtUnits) : (vizCfg?.rtPressUnits ?? defaultRtUnits)}
+        rtReleaseUnits={useDrafts ? (draftRtRel ?? vizCfg?.rtReleaseUnits ?? defaultRtUnits) : (vizCfg?.rtReleaseUnits ?? defaultRtUnits)}
         topDeadzoneUnits={useDrafts ? (draftTopDz ?? vizCfg?.topDeadzoneUnits ?? 0) : (vizCfg?.topDeadzoneUnits ?? 0)}
         bottomDeadzoneUnits={
-          useDrafts ? (draftBotDz ?? vizCfg?.bottomDeadzoneUnits ?? 20) : (vizCfg?.bottomDeadzoneUnits ?? 20)
+          useDrafts ? (draftBotDz ?? vizCfg?.bottomDeadzoneUnits ?? defaultBotDzUnits) : (vizCfg?.bottomDeadzoneUnits ?? defaultBotDzUnits)
         }
         liveTravelUnits={vizKeyIdx !== undefined ? (liveTravel[vizKeyIdx] ?? 0) : 0}
         hardwareActuated={vizKeyIdx !== undefined ? hardwareActuatedKeys?.[vizKeyIdx] : undefined}
         antiJitter={settings.antiJitter}
         stabilizerLevel={settings.stabilizerLevel}
         maxTravelMm={vizSwitchMaxMm}
+        unitsPerMm={unitsPerMm}
+        supportsTopDeadzone={supportsTopDeadzone}
+        supportsFalsetouchGuard={supportsFalsetouchGuard}
+        supportsRtStabilizer={supportsRtStabilizer}
         autoDetected={showingUnselectedLive}
         waitingForKey={isWaitingForKey}
+        isMechanical={isMechanicalSwitch(vizCfg?.switchTypeId)}
       />
 
       {/* Right: Clean Flagship Tuning Controls */}
@@ -311,7 +412,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   }`}
                 >
                   <SlidersHorizontal className="h-3 w-3 text-amber-400/80" />
-                  <span>{formatUnitsMm(travelStepUnits)}</span>
+                  <span>{formatUnitsMm(travelStepUnits, false, unitsPerMm)}</span>
                   <span className="text-zinc-600">·</span>
                   <span>⇧×{travelShiftMultiplier}</span>
                   <ChevronDown
@@ -327,19 +428,22 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                     <div className="mb-1.5 flex items-center justify-between text-[10.5px]">
                       <span className="font-semibold text-zinc-200">Click Step Size</span>
                       <span className="font-mono text-amber-300">
-                        {formatUnitsMm(travelStepUnits)} mm
+                        {formatUnitsMm(travelStepUnits, false, unitsPerMm)} mm
                       </span>
                     </div>
                     <div
                       ref={stepPill.containerRef}
-                      className="relative grid grid-cols-5 gap-1"
+                      className="relative grid gap-1"
+                      style={{
+                        gridTemplateColumns: `repeat(${Math.max(1, stepOptions.length)}, minmax(0, 1fr))`,
+                      }}
                     >
                       <SlidingPill
                         above
                         rect={stepPill.rect}
                         className="rounded-md border border-amber-400 bg-amber-500/20"
                       />
-                      {TRAVEL_STEP_OPTIONS.map((u) => {
+                      {stepOptions.map((u) => {
                         const active = travelStepUnits === u;
                         return (
                           <button
@@ -353,7 +457,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                                 : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
                             }`}
                           >
-                            {formatUnitsMm(u)}
+                            {formatUnitsMm(u, false, unitsPerMm)}
                           </button>
                         );
                       })}
@@ -363,7 +467,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                     <div className="mb-1.5 flex items-center justify-between text-[10.5px]">
                       <span className="font-semibold text-zinc-200">Shift Multiplier</span>
                       <span className="font-mono text-sky-300">
-                        {formatUnitsMm(travelStepUnits * travelShiftMultiplier)} mm
+                        {formatUnitsMm(travelStepUnits * travelShiftMultiplier, false, unitsPerMm)} mm
                       </span>
                     </div>
                     <div
@@ -400,31 +504,37 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <Tooltip content="Actuation 0.30 mm · Rapid Trigger 0.15 mm · 0.10 mm bottom deadzone — balanced for competitive FPS">
+            <Tooltip
+              content={`Actuation ${formatUnitsMm(fpsActUnits, false, unitsPerMm)} mm · Rapid Trigger ${formatUnitsMm(fpsRtUnits, false, unitsPerMm)} mm · ${formatUnitsMm(fpsBotDzUnits, false, unitsPerMm)} mm bottom deadzone — balanced for competitive FPS`}
+            >
               <button
-                disabled={controlsDisabled}
+                disabled={magneticControlsDisabled}
                 onClick={() => applyPreset('fps')}
                 className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
-                <Sparkles className="h-3 w-3" /> FPS Consistent (0.3 / 0.15)
+                <Sparkles className="h-3 w-3" /> FPS Consistent ({formatUnitsMm(fpsActUnits, false, unitsPerMm)} / {formatUnitsMm(fpsRtUnits, false, unitsPerMm)})
               </button>
             </Tooltip>
-            <Tooltip content="Actuation 0.10 mm · Rapid Trigger 0.10 mm — fastest possible response (may require 0.10 mm travel floor)">
+            <Tooltip
+              content={`Actuation ${formatUnitsMm(ultraActUnits, false, unitsPerMm)} mm · Rapid Trigger ${formatUnitsMm(ultraRtUnits, false, unitsPerMm)} mm — fastest possible response${supportsRtStabilizer ? ' (may require 0.10 mm travel floor)' : ''}`}
+            >
               <button
-                disabled={controlsDisabled}
+                disabled={magneticControlsDisabled}
                 onClick={() => applyPreset('ultra')}
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-300 transition hover:border-amber-400/70 hover:bg-amber-500/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
-                Hair-Trigger (0.1 / 0.1)
+                Hair-Trigger ({formatUnitsMm(ultraActUnits, false, unitsPerMm)} / {formatUnitsMm(ultraRtUnits, false, unitsPerMm)})
               </button>
             </Tooltip>
-            <Tooltip content="Actuation 1.80 mm · Release 1.60 mm · Rapid Trigger OFF — comfortable for typing">
+            <Tooltip
+              content={`Actuation ${formatUnitsMm(typingActUnits, false, unitsPerMm)} mm · Release ${formatUnitsMm(typingRelUnits, false, unitsPerMm)} mm · Rapid Trigger OFF — comfortable for typing`}
+            >
               <button
-                disabled={controlsDisabled}
+                disabled={magneticControlsDisabled}
                 onClick={() => applyPreset('typing')}
                 className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-medium text-zinc-300 transition hover:border-zinc-500 hover:bg-zinc-800/80 hover:text-zinc-100 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
               >
-                Typing (1.8)
+                Typing ({formatUnitsMm(typingActUnits, false, unitsPerMm)})
               </button>
             </Tooltip>
             <Tooltip content="Restore default 1.60 mm actuation, disable Rapid Trigger & clear special key mode">
@@ -439,8 +549,19 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
           </div>
         </div>
 
+        {/* Mechanical Switch Info Banner */}
+        {(allSelectedMechanical || hasMixedMechanical) && (
+          <div className="animate-panel-in flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2 text-[11px] text-amber-200/90">
+            <span>
+              {allSelectedMechanical
+                ? 'Mechanical Switch mode (0x07) — fixed MX contact actuation; magnetic travel, Rapid Trigger, and deadzones are bypassed. Change Switch Profile below to return to magnetic mode.'
+                : `${mechanicalSelectedCount} of ${selectedList.length} selected keys use Mechanical Switch mode (0x07). Magnetic travel & RT changes will apply only to the ${magneticSelectedList.length} magnetic key${magneticSelectedList.length === 1 ? '' : 's'}.`}
+            </span>
+          </div>
+        )}
+
         {/* Actuation + Rapid Trigger Grid */}
-        <div className={`grid gap-3 transition-opacity md:grid-cols-2 ${disabledCardClass}`}>
+        <div className={`grid gap-3 transition-opacity md:grid-cols-2 ${magneticCardClass}`}>
           {/* Actuation Point Card */}
           <div
             onMouseEnter={() => onHoverFeature?.('actuation')}
@@ -464,7 +585,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <div className="font-mono text-base font-bold tabular-nums text-amber-400">
-                  {formatUnitsMm(shownAct, true)}{' '}
+                  {formatUnitsMm(shownAct, true, unitsPerMm)}{' '}
                   <span className="text-[11px] font-normal text-zinc-500">mm</span>
                 </div>
                 <Tooltip
@@ -478,16 +599,17 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 >
                   <button
                     type="button"
-                    disabled={controlsDisabled || rtEnabled}
+                    disabled={magneticControlsDisabled || rtEnabled}
                     onClick={() => {
                       const nextSeparate = !separateRelease;
                       setSeparateRelease(nextSeparate);
                       if (
                         !nextSeparate &&
                         primaryCfg &&
-                        primaryCfg.releaseUnits !== primaryCfg.actuationUnits
+                        primaryCfg.releaseUnits !== primaryCfg.actuationUnits &&
+                        magneticSelectedList.length > 0
                       ) {
-                        onUpdateKeys(selectedList, { releaseUnits: primaryCfg.actuationUnits });
+                        onUpdateKeys(magneticSelectedList, { releaseUnits: primaryCfg.actuationUnits });
                       }
                     }}
                     className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-400 transition hover:border-amber-400 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
@@ -499,22 +621,23 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
             </div>
 
             <CommitSlider
-              min={20}
-              max={660}
+              min={minActUnits}
+              max={maxActUnits}
               step={1}
               stepperStep={travelStepUnits}
               shiftMultiplier={travelShiftMultiplier}
               formatDelta={formatDeltaMm}
               showSteppers
-              disabled={controlsDisabled}
-              value={primaryCfg?.actuationUnits ?? 320}
+              disabled={magneticControlsDisabled}
+              value={primaryCfg?.actuationUnits ?? defaultActUnits}
               onDraftChange={(v) => {
                 setDraftAct(v);
                 if (!separateRelease) setDraftRel(v);
               }}
               onCommit={(v) =>
+                magneticSelectedList.length > 0 &&
                 onUpdateKeys(
-                  selectedList,
+                  magneticSelectedList,
                   separateRelease ? { actuationUnits: v } : { actuationUnits: v, releaseUnits: v }
                 )
               }
@@ -528,17 +651,18 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 className="rounded-md border border-amber-400 bg-amber-500/20"
               />
               {ACTUATION_PILLS_MM.map((mm) => {
-                const u = mmToUnits(mm);
+                const u = mmToUnits(mm, unitsPerMm);
                 const active = hasSelection && shownAct === u;
                 return (
                   <button
                     key={mm}
                     type="button"
                     data-sliding-active={active ? 'true' : undefined}
-                    disabled={controlsDisabled}
+                    disabled={magneticControlsDisabled}
                     onClick={() =>
+                      magneticSelectedList.length > 0 &&
                       onUpdateKeys(
-                        selectedList,
+                        magneticSelectedList,
                         separateRelease ? { actuationUnits: u } : { actuationUnits: u, releaseUnits: u }
                       )
                     }
@@ -560,22 +684,25 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 <div className="mb-1.5 flex items-center justify-between text-xs">
                   <span className="text-zinc-300">Release Point (↑)</span>
                   <span className="font-mono font-semibold tabular-nums text-emerald-300">
-                    {formatUnitsMm(shownRel, true)} mm
+                    {formatUnitsMm(shownRel, true, unitsPerMm)} mm
                   </span>
                 </div>
                 <CommitSlider
-                  min={20}
-                  max={660}
+                  min={minActUnits}
+                  max={maxActUnits}
                   step={1}
                   stepperStep={travelStepUnits}
                   shiftMultiplier={travelShiftMultiplier}
                   formatDelta={formatDeltaMm}
                   accent="emerald"
                   showSteppers
-                  disabled={controlsDisabled}
+                  disabled={magneticControlsDisabled}
                   value={primaryCfg?.releaseUnits ?? shownAct}
                   onDraftChange={setDraftRel}
-                  onCommit={(v) => onUpdateKeys(selectedList, { releaseUnits: v })}
+                  onCommit={(v) =>
+                    magneticSelectedList.length > 0 &&
+                    onUpdateKeys(magneticSelectedList, { releaseUnits: v })
+                  }
                 />
               </div>
             )}
@@ -598,14 +725,15 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
               <Tooltip content="Reset and re-actuate key dynamically at any depth based on travel direction">
                 <StudioSwitch
                   checked={rtEnabled}
-                  disabled={controlsDisabled}
+                  disabled={magneticControlsDisabled}
                   accent="sky"
                   showText
                   label="Toggle Rapid Trigger"
                   onChange={() => {
+                    if (magneticSelectedList.length === 0) return;
                     const nextRt = !rtEnabled;
                     onUpdateKeys(
-                      selectedList,
+                      magneticSelectedList,
                       nextRt && primaryCfg?.mode === 2
                         ? { rtEnabled: true, mode: 0 }
                         : { rtEnabled: nextRt }
@@ -623,21 +751,22 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="font-mono font-semibold tabular-nums text-sky-300">
-                      {formatUnitsMm(shownRtPress, true)} mm
+                      {formatUnitsMm(shownRtPress, true, unitsPerMm)} mm
                     </span>
                     <Tooltip content={linkRt ? 'Unlink Press & Release sensitivity' : 'Link Press & Release sensitivity'}>
                       <button
                         type="button"
-                        disabled={controlsDisabled}
+                        disabled={magneticControlsDisabled}
                         onClick={() => {
                           const nextLink = !linkRt;
                           setLinkRt(nextLink);
                           if (
                             nextLink &&
                             primaryCfg &&
-                            primaryCfg.rtReleaseUnits !== primaryCfg.rtPressUnits
+                            primaryCfg.rtReleaseUnits !== primaryCfg.rtPressUnits &&
+                            magneticSelectedList.length > 0
                           ) {
-                            onUpdateKeys(selectedList, { rtReleaseUnits: primaryCfg.rtPressUnits });
+                            onUpdateKeys(magneticSelectedList, { rtReleaseUnits: primaryCfg.rtPressUnits });
                           }
                         }}
                         className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-400 transition hover:border-sky-400 hover:text-sky-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
@@ -649,22 +778,23 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 </div>
                 <CommitSlider
                   min={1}
-                  max={500}
+                  max={maxRtUnits}
                   step={1}
                   stepperStep={travelStepUnits}
                   shiftMultiplier={travelShiftMultiplier}
                   formatDelta={formatDeltaMm}
                   accent="sky"
                   showSteppers
-                  disabled={controlsDisabled || !rtEnabled}
-                  value={primaryCfg?.rtPressUnits ?? 30}
+                  disabled={magneticControlsDisabled || !rtEnabled}
+                  value={primaryCfg?.rtPressUnits ?? defaultRtUnits}
                   onDraftChange={(v) => {
                     setDraftRtPress(v);
                     if (linkRt) setDraftRtRel(v);
                   }}
                   onCommit={(v) =>
+                    magneticSelectedList.length > 0 &&
                     onUpdateKeys(
-                      selectedList,
+                      magneticSelectedList,
                       linkRt ? { rtPressUnits: v, rtReleaseUnits: v } : { rtPressUnits: v }
                     )
                   }
@@ -676,22 +806,25 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   <div className="mb-1.5 flex items-center justify-between text-xs">
                     <span className="text-zinc-300">Release Sensitivity (↑)</span>
                     <span className="font-mono font-semibold tabular-nums text-violet-300">
-                      {formatUnitsMm(shownRtRel, true)} mm
+                      {formatUnitsMm(shownRtRel, true, unitsPerMm)} mm
                     </span>
                   </div>
                   <CommitSlider
                     min={1}
-                    max={500}
+                    max={maxRtUnits}
                     step={1}
                     stepperStep={travelStepUnits}
                     shiftMultiplier={travelShiftMultiplier}
                     formatDelta={formatDeltaMm}
                     accent="violet"
                     showSteppers
-                    disabled={controlsDisabled || !rtEnabled}
-                    value={primaryCfg?.rtReleaseUnits ?? 30}
+                    disabled={magneticControlsDisabled || !rtEnabled}
+                    value={primaryCfg?.rtReleaseUnits ?? defaultRtUnits}
                     onDraftChange={setDraftRtRel}
-                    onCommit={(v) => onUpdateKeys(selectedList, { rtReleaseUnits: v })}
+                    onCommit={(v) =>
+                      magneticSelectedList.length > 0 &&
+                      onUpdateKeys(magneticSelectedList, { rtReleaseUnits: v })
+                    }
                   />
                 </div>
               )}
@@ -703,8 +836,8 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                   rect={rtPill.rect}
                   className="rounded-md border border-sky-400 bg-sky-500/20"
                 />
-                {RT_PILLS_MM.map((mm) => {
-                  const u = mmToUnits(mm);
+                {rtPillsMm.map((mm) => {
+                  const u = mmToUnits(mm, unitsPerMm);
                   const active =
                     hasSelection && rtEnabled && shownRtPress === u && shownRtRel === u;
                   return (
@@ -712,9 +845,10 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                       key={mm}
                       type="button"
                       data-sliding-active={active ? 'true' : undefined}
-                      disabled={controlsDisabled || !rtEnabled}
+                      disabled={magneticControlsDisabled || !rtEnabled}
                       onClick={() =>
-                        onUpdateKeys(selectedList, { rtPressUnits: u, rtReleaseUnits: u })
+                        magneticSelectedList.length > 0 &&
+                        onUpdateKeys(magneticSelectedList, { rtPressUnits: u, rtReleaseUnits: u })
                       }
                       className={`relative z-10 rounded-md border px-2 py-0.5 font-mono text-[10px] transition active:scale-95 disabled:pointer-events-none disabled:opacity-35 ${
                         active
@@ -732,32 +866,45 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
         </div>
 
         {/* Deadzones & Switch LUT Row */}
-        <div className={`grid gap-3 transition-opacity md:grid-cols-3 ${disabledCardClass}`}>
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <Tooltip content="Ignore minor keycap wobble or sensor noise at the top of the keystroke">
-                <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
-                  Top Deadzone
+        <div
+          className={`grid gap-3 ${
+            supportsTopDeadzone && supportsSwitchTypes
+              ? 'md:grid-cols-3'
+              : supportsTopDeadzone || supportsSwitchTypes
+                ? 'md:grid-cols-2'
+                : 'grid-cols-1'
+          }`}
+        >
+          {supportsTopDeadzone && (
+            <div className={`rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition duration-150 hover:border-zinc-700/90 ${magneticCardClass}`}>
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <Tooltip content="Ignore minor keycap wobble or sensor noise at the top of the keystroke">
+                  <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
+                    Top Deadzone
+                  </span>
+                </Tooltip>
+                <span className="font-mono font-semibold tabular-nums text-emerald-300">
+                  {formatUnitsMm(shownTopDz, false, unitsPerMm)} mm
                 </span>
-              </Tooltip>
-              <span className="font-mono font-semibold tabular-nums text-emerald-300">
-                {formatUnitsMm(shownTopDz)} mm
-              </span>
+              </div>
+              <CommitSlider
+                min={0}
+                max={maxDzUnits}
+                step={dzStepUnits}
+                accent="emerald"
+                showSteppers
+                disabled={magneticControlsDisabled}
+                value={primaryCfg?.topDeadzoneUnits ?? 0}
+                onDraftChange={setDraftTopDz}
+                onCommit={(v) =>
+                  magneticSelectedList.length > 0 &&
+                  onUpdateKeys(magneticSelectedList, { topDeadzoneUnits: v })
+                }
+              />
             </div>
-            <CommitSlider
-              min={0}
-              max={200}
-              step={10}
-              accent="emerald"
-              showSteppers
-              disabled={controlsDisabled}
-              value={primaryCfg?.topDeadzoneUnits ?? 0}
-              onDraftChange={setDraftTopDz}
-              onCommit={(v) => onUpdateKeys(selectedList, { topDeadzoneUnits: v })}
-            />
-          </div>
+          )}
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90">
+          <div className={`rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition duration-150 hover:border-zinc-700/90 ${magneticCardClass}`}>
             <div className="mb-2 flex items-center justify-between text-xs">
               <Tooltip content="Reserve travel at full bottom-out so Rapid Trigger resets reliably before hitting the housing">
                 <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
@@ -765,42 +912,62 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
                 </span>
               </Tooltip>
               <span className="font-mono font-semibold tabular-nums text-emerald-300">
-                {formatUnitsMm(shownBotDz)} mm
+                {formatUnitsMm(shownBotDz, false, unitsPerMm)} mm
               </span>
             </div>
             <CommitSlider
               min={0}
-              max={200}
-              step={10}
+              max={maxDzUnits}
+              step={dzStepUnits}
               accent="emerald"
               showSteppers
-              disabled={controlsDisabled}
-              value={primaryCfg?.bottomDeadzoneUnits ?? 20}
+              disabled={magneticControlsDisabled}
+              value={primaryCfg?.bottomDeadzoneUnits ?? defaultBotDzUnits}
               onDraftChange={setDraftBotDz}
-              onCommit={(v) => onUpdateKeys(selectedList, { bottomDeadzoneUnits: v })}
+              onCommit={(v) =>
+                magneticSelectedList.length > 0 &&
+                onUpdateKeys(magneticSelectedList, { bottomDeadzoneUnits: v })
+              }
             />
           </div>
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition-colors duration-150 hover:border-zinc-700/90">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <Tooltip content="Select the magnetic flux LUT matching your physical Hall-effect switch">
-                <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
-                  Switch Profile
-                </span>
-              </Tooltip>
+          {supportsSwitchTypes && (
+            <div
+              onMouseEnter={() => onHoverFeature?.('switch')}
+              onMouseLeave={() => onHoverFeature?.(null)}
+              className={`rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition duration-150 hover:border-zinc-700/90 ${disabledCardClass}`}
+            >
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <Tooltip
+                  content={
+                    supportsMechanicalSwitch
+                      ? 'Select the magnetic flux LUT for Hall/TMR switches, or Mechanical Switch (0x07) for MX contact switches'
+                      : 'Select the magnetic flux LUT matching your physical Hall-effect switch'
+                  }
+                >
+                  <span className="cursor-help font-medium text-zinc-300 underline decoration-zinc-700 decoration-dotted underline-offset-2">
+                    Switch Profile
+                  </span>
+                </Tooltip>
+                {allSelectedMechanical && (
+                  <span className="rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
+                    MX
+                  </span>
+                )}
+              </div>
+              <StudioSelect
+                disabled={controlsDisabled}
+                ariaLabel="Switch Profile"
+                value={normalizeSwitchTypeId(primaryCfg?.switchTypeId ?? 0)}
+                options={selectableSwitchTypes.map((sw) => ({
+                  value: sw.id,
+                  label: sw.name,
+                  hint: sw.isMechanical ? 'MX Contact' : `${sw.maxTravelMm.toFixed(2)} mm`,
+                }))}
+                onChange={(id) => onUpdateKeys(selectedList, { switchTypeId: id })}
+              />
             </div>
-            <StudioSelect
-              disabled={controlsDisabled}
-              ariaLabel="Switch Profile"
-              value={normalizeSwitchTypeId(primaryCfg?.switchTypeId ?? 0)}
-              options={SWITCH_TYPES.map((sw) => ({
-                value: sw.id,
-                label: sw.name,
-                hint: `${sw.maxTravelMm.toFixed(2)} mm`,
-              }))}
-              onChange={(id) => onUpdateKeys(selectedList, { switchTypeId: id })}
-            />
-          </div>
+          )}
         </div>
       </div>
     </div>

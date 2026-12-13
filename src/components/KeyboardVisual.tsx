@@ -1,24 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Lock, Paintbrush } from 'lucide-react';
+import { Globe, Lock, Monitor, Paintbrush } from 'lucide-react';
 import {
   AKKO_CODE_TO_DOM,
-  ALPHA_INDICES,
-  FPS_CLUSTER_INDICES,
-  KEY_BY_IDX,
-  KNOB_ACTIONS,
-  MODIFIER_INDICES,
-  WASD_INDICES,
-  getBoardKeys,
   formatUnitsMm,
+  getMod007V509Layout,
   getSwitchMaxTravelMm,
+  getSwitchShortLabel,
+  isMechanicalSwitch,
   mmToUnits,
-  type PhysicalLayout,
+  type BoardLayoutDef,
 } from '../data/ukIsoLayout';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import {
   REACTIVE_RGB_MODES,
   V509RgbEngine,
-  buildKeyRgbMeta,
+  buildRgbTopology,
   isAnimatedRgbMode,
 } from '../utils/rgbAnimator';
 import {
@@ -33,6 +29,7 @@ import { Tooltip } from './Tooltip';
 export type StudioTab =
   | 'performance'
   | 'advanced'
+  | 'screen'
   | 'keymap'
   | 'macros'
   | 'gamepad'
@@ -46,6 +43,7 @@ export type StudioTab =
 export type KeyboardHighlightFeature =
   | 'actuation'
   | 'rt'
+  | 'switch'
   | 'socd'
   | 'dks'
   | 'modtap'
@@ -64,7 +62,7 @@ interface KeyboardVisualProps {
   ledPowerOff?: boolean;
   perKeyRgb: Record<number, RgbColor>;
   paintBrushActive: boolean;
-  onPaintKey?: (keyIdx: number) => void;
+  onPaintKey?: (keyIdx: number, clear?: boolean) => void;
   onPaintStrokeEnd?: () => void;
   pickingIndicatorKey?: boolean;
   onPickIndicatorKey?: (keyIdx: number) => void;
@@ -82,8 +80,14 @@ interface KeyboardVisualProps {
   osLayoutMap: Map<string, string>;
   osShiftedMap?: Map<string, string>;
   osLayoutLabel: string;
-  physicalLayout: PhysicalLayout;
+  boardLayout?: BoardLayoutDef;
+  unitsPerMm?: number;
+  profileMaxTravelMm?: number;
   reduceMotion?: boolean;
+  supportsSideLed?: boolean;
+  sideRgb?: RgbSettings;
+  rgbCommonColor?: Record<number, number>;
+  onClickScreen?: () => void;
 }
 
 const UNIT_PX = 68;
@@ -191,19 +195,34 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   osLayoutMap,
   osShiftedMap,
   osLayoutLabel,
-  physicalLayout,
+  boardLayout,
+  unitsPerMm = 200,
+  profileMaxTravelMm,
   reduceMotion = false,
+  supportsSideLed = false,
+  sideRgb,
+  rgbCommonColor,
+  onClickScreen,
 }) => {
-  const boardKeys = useMemo(() => getBoardKeys(physicalLayout), [physicalLayout]);
-  const keyRgbMetas = useMemo(() => buildKeyRgbMeta(boardKeys), [boardKeys]);
+  const activeLayout = useMemo(
+    () => boardLayout ?? getMod007V509Layout(),
+    [boardLayout]
+  );
+  const boardKeys = activeLayout.keys;
+  const rgbTopology = useMemo(() => buildRgbTopology(activeLayout), [activeLayout]);
+  const keyRgbMetas = rgbTopology.metas;
   const rgbMetaByIdx = useMemo(
     () => new Map(keyRgbMetas.map((m) => [m.keyIdx, m])),
     [keyRgbMetas]
   );
   const keyIdxByDomCode = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, number[]>();
     for (const k of boardKeys) {
-      if (k.domCode) map.set(k.domCode, k.keyIdx);
+      if (k.domCode) {
+        const list = map.get(k.domCode);
+        if (list) list.push(k.keyIdx);
+        else map.set(k.domCode, [k.keyIdx]);
+      }
     }
     return map;
   }, [boardKeys]);
@@ -226,7 +245,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     stroke: SVGPathElement | null;
   }>({ washBot: null, washMid: null, bezel: null, stroke: null });
   const rgbBufRef = useRef<Uint8Array>(new Uint8Array(boardKeys.length * 3));
+  if (rgbBufRef.current.length !== boardKeys.length * 3) {
+    rgbBufRef.current = new Uint8Array(boardKeys.length * 3);
+  }
   const rgbEngineRef = useRef<V509RgbEngine>(new V509RgbEngine());
+  rgbEngineRef.current.setTopology(rgbTopology);
+  rgbEngineRef.current.setPalette(rgbCommonColor);
   const lastUserReactiveSecRef = useRef(-10);
   const lastAutoDemoSecRef = useRef(-10);
   const autoDemoCursorRef = useRef(0);
@@ -238,8 +262,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
   const [boardScale, setBoardScale] = useState(1);
   const [hoveredKeyIdx, setHoveredKeyIdx] = useState<number | null>(null);
-  const [hoveredKnobPart, setHoveredKnobPart] = useState<90 | 91 | 92 | null>(null);
-  const dragModeRef = useRef<'add' | 'remove' | 'paint' | null>(null);
+  const [hoveredKnobPart, setHoveredKnobPart] = useState<number | null>(null);
+  const dragModeRef = useRef<'add' | 'remove' | 'paint' | 'erase' | null>(null);
   const selectedRef = useRef(selectedKeys);
   selectedRef.current = selectedKeys;
   const paintEndRef = useRef(onPaintStrokeEnd);
@@ -254,7 +278,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       const meta = rgbMetaByIdx.get(keyIdx);
       if (!meta) return;
       rgbEngineRef.current.syncConfig(rgbRef.current);
-      rgbEngineRef.current.triggerTap(meta.row, meta.col, rgbRef.current);
+      rgbEngineRef.current.triggerTap(meta.gridRow, meta.gridCol, rgbRef.current);
       if (isUser) {
         lastUserReactiveSecRef.current = performance.now() / 1000;
       }
@@ -267,7 +291,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       const meta = rgbMetaByIdx.get(keyIdx);
       if (!meta) return;
       rgbEngineRef.current.syncConfig(rgbRef.current);
-      rgbEngineRef.current.triggerKey(meta.row, meta.col, pressed, rgbRef.current);
+      rgbEngineRef.current.triggerKey(meta.gridRow, meta.gridCol, pressed, rgbRef.current);
       if (pressed) {
         lastUserReactiveSecRef.current = performance.now() / 1000;
       }
@@ -283,7 +307,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
   useEffect(() => {
     const stopDrag = () => {
-      if (dragModeRef.current === 'paint') {
+      if (dragModeRef.current === 'paint' || dragModeRef.current === 'erase') {
         paintEndRef.current?.();
       }
       dragModeRef.current = null;
@@ -297,6 +321,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   }, []);
 
   const handleKeyPointerDown = (keyIdx: number, e: React.PointerEvent) => {
+    if (isPaintingNow && onPaintKey && e.button === 2) {
+      e.preventDefault();
+      dragModeRef.current = 'erase';
+      onPaintKey(keyIdx, true);
+      return;
+    }
     if (e.button !== 0) return;
     e.preventDefault();
 
@@ -345,6 +375,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       onPaintKey(keyIdx);
       return;
     }
+    if (mode === 'erase' && onPaintKey) {
+      onPaintKey(keyIdx, true);
+      return;
+    }
     if (!isMultiSelectTab) return;
     const next = new Set(selectedRef.current);
     if (mode === 'add' && !next.has(keyIdx)) {
@@ -360,8 +394,26 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   const selectPreset = (indices: number[]) =>
     onSelectKeys(new Set(maxSelect !== undefined ? indices.slice(0, maxSelect) : indices));
 
-  const boardW = 16.3 * UNIT_PX;
-  const boardH = 6.25 * UNIT_PX;
+  const { boardW, boardH } = useMemo(() => {
+    let maxX = 0;
+    let maxY = 0;
+    for (const k of boardKeys) {
+      if (k.x + k.w > maxX) maxX = k.x + k.w;
+      if (k.y + k.h > maxY) maxY = k.y + k.h;
+    }
+    if (activeLayout.knob) {
+      maxX = Math.max(maxX, activeLayout.knob.x + 1);
+      maxY = Math.max(maxY, activeLayout.knob.y + 1);
+    }
+    if (activeLayout.screen) {
+      maxX = Math.max(maxX, activeLayout.screen.x + activeLayout.screen.w);
+      maxY = Math.max(maxY, activeLayout.screen.y + activeLayout.screen.h);
+    }
+    return {
+      boardW: Math.ceil((maxX + 0.15) * UNIT_PX),
+      boardH: Math.ceil((maxY + 0.1) * UNIT_PX),
+    };
+  }, [boardKeys, activeLayout]);
   const trayW = boardW + 28;
   const trayH = boardH + 28;
   const underglowScale = 6;
@@ -469,18 +521,20 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
         ...Object.keys(liveTravel).map(Number),
         ...Object.keys(prev).map(Number),
       ]);
+      const pressThresh = mmToUnits(0.4, unitsPerMm);
+      const releaseThresh = mmToUnits(0.3, unitsPerMm);
       for (const keyIdx of allKeys) {
         const travelVal = liveTravel[keyIdx] ?? 0;
         const prevVal = prev[keyIdx] ?? 0;
-        if (travelVal >= 80 && prevVal < 80) {
+        if (travelVal >= pressThresh && prevVal < pressThresh) {
           triggerReactiveKeyEdge(keyIdx, true);
-        } else if (travelVal < 60 && prevVal >= 80) {
+        } else if (travelVal < releaseThresh && prevVal >= pressThresh) {
           triggerReactiveKeyEdge(keyIdx, false);
         }
       }
     }
     prevTravelRef.current = liveTravel;
-  }, [liveTravel, isReactiveRgbMode, triggerReactiveKeyEdge]);
+  }, [liveTravel, isReactiveRgbMode, triggerReactiveKeyEdge, unitsPerMm]);
 
   // Trigger reactive RGB pulses from physical keyboard typing while on the Lighting tab
   useEffect(() => {
@@ -493,16 +547,20 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || isEditable(e.target)) return;
-      const keyIdx = keyIdxByDomCode.get(e.code);
-      if (keyIdx !== undefined) {
-        triggerReactiveKeyEdge(keyIdx, true);
+      const indices = keyIdxByDomCode.get(e.code);
+      if (indices) {
+        for (const keyIdx of indices) {
+          triggerReactiveKeyEdge(keyIdx, true);
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (isEditable(e.target)) return;
-      const keyIdx = keyIdxByDomCode.get(e.code);
-      if (keyIdx !== undefined) {
-        triggerReactiveKeyEdge(keyIdx, false);
+      const indices = keyIdxByDomCode.get(e.code);
+      if (indices) {
+        for (const keyIdx of indices) {
+          triggerReactiveKeyEdge(keyIdx, false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -513,17 +571,30 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     };
   }, [isReactiveRgbMode, keyIdxByDomCode, triggerReactiveKeyEdge]);
 
+  // Clear stale DOM key refs when switching keyboard layouts
+  useEffect(() => {
+    const valid = new Set(boardKeys.map((k) => k.keyIdx));
+    for (const keyIdx of keyDomRefs.current.keys()) {
+      if (!valid.has(keyIdx)) {
+        keyDomRefs.current.delete(keyIdx);
+      }
+    }
+  }, [boardKeys]);
+
   // Immediately show a center preview pulse when switching into a reactive mode
   useEffect(() => {
     if (!isReactiveRgbMode) return;
+    rgbEngineRef.current.setTopology(rgbTopology);
     rgbEngineRef.current.syncConfig(rgbRef.current);
     const nowSec = performance.now() / 1000;
     lastAutoDemoSecRef.current = nowSec;
-    const centerKey = rgbMetaByIdx.has(33) ? 33 : boardKeys[Math.floor(boardKeys.length / 2)]?.keyIdx;
+    const centerKey = rgbMetaByIdx.has(rgbTopology.centerKeyIdx)
+      ? rgbTopology.centerKeyIdx
+      : boardKeys[Math.floor(boardKeys.length / 2)]?.keyIdx;
     if (centerKey !== undefined) {
       spawnReactivePulse(centerKey, false);
     }
-  }, [isReactiveRgbMode, rgb.mode, rgbMetaByIdx, boardKeys, spawnReactivePulse]);
+  }, [isReactiveRgbMode, rgb.mode, rgbTopology, rgbMetaByIdx, boardKeys, spawnReactivePulse]);
 
   // Main RGB animation & static-frame effect (strictly 0% CPU when hidden, static, or off Lighting tab)
   useEffect(() => {
@@ -542,8 +613,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       return;
     }
 
-    const demoKeys = [33, 14, 51, 21, 56, 40, 26, 57, 15, 45];
+    const demoKeys = rgbTopology.demoKeyIndices;
     const engine = rgbEngineRef.current;
+    engine.setTopology(rgbTopology);
 
     if (!shouldAnimateRgb) {
       engine.syncConfig(rgbRef.current);
@@ -569,6 +641,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
       const speedDelay = Math.max(1, Math.min(5, Math.round(curRgb.speed) + 1));
       if (
         REACTIVE_RGB_MODES.has(curRgb.mode) &&
+        demoKeys.length > 0 &&
         nowSec - lastUserReactiveSecRef.current > 3.2 &&
         nowSec - lastAutoDemoSecRef.current > 1.15 + speedDelay * 0.25
       ) {
@@ -614,6 +687,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     isRgbActive,
     shouldAnimateRgb,
     boardKeys,
+    rgbTopology,
     keyRgbMetas,
     applyRgbFrameToDom,
     spawnReactivePulse,
@@ -665,7 +739,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   }, [trayW, trayH]);
 
   const perfFocus =
-    activeTab === 'performance' && (hoveredFeature === 'actuation' || hoveredFeature === 'rt')
+    activeTab === 'performance' &&
+    (hoveredFeature === 'actuation' || hoveredFeature === 'rt' || hoveredFeature === 'switch')
       ? hoveredFeature
       : null;
   const advFocus =
@@ -717,11 +792,11 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
           {maxSelect === undefined &&
             (
               [
-                { label: 'All', ids: boardKeys.map((k) => k.keyIdx), tip: 'Select all 83 keys for batch editing' },
-                { label: 'WASD', ids: WASD_INDICES, tip: 'Select W, A, S, D movement keys' },
-                { label: 'FPS', ids: FPS_CLUSTER_INDICES, tip: 'Select common FPS cluster (WASD, Q, E, R, F, Shift, Ctrl, Space)' },
-                { label: 'Alphas', ids: ALPHA_INDICES, tip: 'Select all letter keys' },
-                { label: 'Mods', ids: MODIFIER_INDICES, tip: 'Select Shift, Ctrl, Alt, Win & Caps Lock' },
+                { label: 'All', ids: boardKeys.map((k) => k.keyIdx), tip: `Select all ${boardKeys.length} keys for batch editing` },
+                { label: 'WASD', ids: activeLayout.wasdIndices, tip: 'Select W, A, S, D movement keys' },
+                { label: 'FPS', ids: activeLayout.fpsIndices, tip: 'Select common FPS cluster (WASD, Q, E, R, F, Shift, Ctrl, Space)' },
+                { label: 'Alphas', ids: activeLayout.alphaIndices, tip: 'Select all letter keys' },
+                { label: 'Mods', ids: activeLayout.modifierIndices, tip: 'Select Shift, Ctrl, Alt, Win & Caps Lock' },
               ] as const
             ).map((p) => (
               <Tooltip key={p.label} content={p.tip}>
@@ -748,7 +823,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
           {isPaintingNow && (
             <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-              <Paintbrush className="h-3 w-3" /> Brush Active — Drag Keys to Paint
+              <Paintbrush className="h-3 w-3" /> Brush Active — Drag to Paint · Right-Click to Clear
             </span>
           )}
           <Tooltip content="Live keycap legends detected from your OS keyboard layout via navigator.keyboard">
@@ -803,7 +878,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   </span>
                 </Tooltip>
               )}
-              <Tooltip content="SOCD Snap Key (last-input priority pair)">
+              <Tooltip content="SOCD (last-input priority pair)">
                 <span className="inline-flex items-center gap-1">
                   <ModeBadgeIcons.SOCD className="h-3 w-3 text-emerald-400" /> SOCD
                 </span>
@@ -845,11 +920,51 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               transform: boardScale < 0.999 ? `scale(${boardScale})` : undefined,
               transformOrigin: 'top left',
             }}
+            onContextMenu={(e) => {
+              if (isPaintingNow) e.preventDefault();
+            }}
             onPointerLeave={() => {
               setHoveredKeyIdx(null);
               setHoveredKnobPart(null);
             }}
           >
+          {/* Left & Right Side LED Diffuser Strips (boards with sideLightLayout) */}
+          {supportsSideLed && (() => {
+            const sideOn = !ledPowerOff && sideRgb && sideRgb.mode !== 0 && sideRgb.brightness > 0;
+            const sideAlpha = sideOn ? 0.3 + (sideRgb.brightness / 4) * 0.7 : 0;
+            const isRainbow = sideOn && (sideRgb.colorPreset === 7 || sideRgb.mode === 3 || sideRgb.mode === 4 || sideRgb.mode === 5);
+            const solidColor = sideOn ? `rgb(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b})` : undefined;
+            const stripStyle: React.CSSProperties = sideOn
+              ? {
+                  background: isRainbow
+                    ? 'linear-gradient(180deg, #ff3b5c 0%, #f59e0b 25%, #22c55e 50%, #38bdf8 75%, #a855f7 100%)'
+                    : solidColor,
+                  opacity: sideAlpha,
+                  boxShadow: isRainbow
+                    ? '0 0 10px 1px rgba(56, 189, 248, 0.45)'
+                    : `0 0 10px 1px rgba(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b}, ${(sideAlpha * 0.65).toFixed(2)})`,
+                }
+              : {
+                  background: 'rgba(63, 63, 70, 0.45)',
+                  opacity: 0.6,
+                };
+            return (
+              <>
+                <div
+                  aria-hidden="true"
+                  title="Left Side LED Strip"
+                  className="pointer-events-none absolute left-[4px] top-[18%] bottom-[18%] w-[4px] rounded-full transition-opacity duration-200"
+                  style={stripStyle}
+                />
+                <div
+                  aria-hidden="true"
+                  title="Right Side LED Strip"
+                  className="pointer-events-none absolute right-[4px] top-[18%] bottom-[18%] w-[4px] rounded-full transition-opacity duration-200"
+                  style={stripStyle}
+                />
+              </>
+            );
+          })()}
           <div className="relative" style={{ width: boardW, height: boardH }}>
             {/* Soft plate RGB underglow layer (single low-res canvas, zero CSS box-shadow repaints) */}
             {isRgbActive && (
@@ -867,17 +982,25 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 }}
               />
             )}
-            {/* Minimalist Matte Anodized Rotary Knob — flush 1u grid footprint (↺ k90 / ⏺ k92 / ↻ k91) */}
-            {(() => {
+            {/* Minimalist Matte Anodized Rotary Knob — flush 1u grid footprint */}
+            {activeLayout.knob && (() => {
+              const knobDef = activeLayout.knob;
+              const ccwAct = knobDef.actions.find((a) => a.id === 'ccw');
+              const pressAct = knobDef.actions.find((a) => a.id === 'press');
+              const cwAct = knobDef.actions.find((a) => a.id === 'cw');
+              const ccwIdx = ccwAct?.keyIdx ?? -1;
+              const pressIdx = pressAct?.keyIdx ?? -2;
+              const cwIdx = cwAct?.keyIdx ?? -3;
+
               const knobInteractive = activeTab === 'keymap' || activeTab === 'macros';
               const isFnTab = (activeTab === 'keymap' || activeTab === 'macros') && activeLayer !== 'base';
-              const selCcw = selectedKeys.has(90);
-              const selPress = selectedKeys.has(92);
-              const selCw = selectedKeys.has(91);
+              const selCcw = ccwAct ? selectedKeys.has(ccwIdx) : false;
+              const selPress = pressAct ? selectedKeys.has(pressIdx) : false;
+              const selCw = cwAct ? selectedKeys.has(cwIdx) : false;
 
-              const ccwCode = keymap[90] ?? (activeLayer === 'base' ? 0x00ea0003 : 0);
-              const pressCode = keymap[92] ?? (activeLayer === 'base' ? 0x00e20003 : 0);
-              const cwCode = keymap[91] ?? (activeLayer === 'base' ? 0x00e90003 : 0);
+              const ccwCode = ccwAct ? (keymap[ccwIdx] ?? (activeLayer === 'base' ? ccwAct.defaultCode : 0)) : 0;
+              const pressCode = pressAct ? (keymap[pressIdx] ?? (activeLayer === 'base' ? pressAct.defaultCode : 0)) : 0;
+              const cwCode = cwAct ? (keymap[cwIdx] ?? (activeLayer === 'base' ? cwAct.defaultCode : 0)) : 0;
 
               const ccwIsMacro = ((ccwCode >>> 0) & 0xff) === 0x09;
               const pressIsMacro = ((pressCode >>> 0) & 0xff) === 0x09;
@@ -885,8 +1008,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const pressMeta = getKeycodeVisual(pressCode, osLayoutMap);
               const PressIcon = pressMeta.icon;
 
-              const toggleKnobPart = (idx: 90 | 91 | 92) => {
-                if (!knobInteractive) return;
+              const toggleKnobPart = (idx: number) => {
+                if (!knobInteractive || idx < 0) return;
                 if (selectedRef.current.size === 1 && selectedRef.current.has(idx)) {
                   onSelectKeys(new Set());
                 } else {
@@ -914,9 +1037,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
               // Subtle top-rim dial notch rotates gently toward hovered/selected turn direction
               const notchDeg =
-                hoveredKnobPart === 90 || selCcw
+                hoveredKnobPart === ccwIdx || selCcw
                   ? -22
-                  : hoveredKnobPart === 91 || selCw
+                  : hoveredKnobPart === cwIdx || selCw
                     ? 22
                     : 0;
 
@@ -939,12 +1062,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 return { color: 'rgba(161, 161, 170, 0.42)', width: 1.4, bg: 'transparent' };
               };
 
-              const leftStyle = arcStroke(selCcw, hoveredKnobPart === 90, ccwCode !== 0, ccwIsMacro);
-              const rightStyle = arcStroke(selCw, hoveredKnobPart === 91, cwCode !== 0, cwIsMacro);
+              const leftStyle = arcStroke(selCcw, hoveredKnobPart === ccwIdx, ccwCode !== 0, ccwIsMacro);
+              const rightStyle = arcStroke(selCw, hoveredKnobPart === cwIdx, cwCode !== 0, cwIsMacro);
 
               const dialStroke = selPress
                 ? '#f59e0b'
-                : hoveredKnobPart === 92 && knobInteractive
+                : hoveredKnobPart === pressIdx && knobInteractive
                   ? 'rgba(245, 158, 11, 0.78)'
                   : pressIsMacro && knobInteractive
                     ? 'rgba(45, 212, 191, 0.75)'
@@ -961,8 +1084,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               return (
                 <div
                   style={{
-                    left: 15.1 * UNIT_PX - offset,
-                    top: -offset,
+                    left: knobDef.x * UNIT_PX - offset,
+                    top: knobDef.y * UNIT_PX - offset,
                     width: svgSize,
                     height: svgSize,
                   }}
@@ -1022,10 +1145,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         className="cursor-pointer"
                         onPointerEnter={() => {
                           setHoveredKeyIdx(null);
-                          setHoveredKnobPart(90);
+                          setHoveredKnobPart(ccwIdx);
                         }}
                         onPointerLeave={() => setHoveredKnobPart(null)}
-                        onClick={() => toggleKnobPart(90)}
+                        onClick={() => toggleKnobPart(ccwIdx)}
                       >
                         <path
                           d={leftHit}
@@ -1058,10 +1181,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         className="cursor-pointer"
                         onPointerEnter={() => {
                           setHoveredKeyIdx(null);
-                          setHoveredKnobPart(91);
+                          setHoveredKnobPart(cwIdx);
                         }}
                         onPointerLeave={() => setHoveredKnobPart(null)}
-                        onClick={() => toggleKnobPart(91)}
+                        onClick={() => toggleKnobPart(cwIdx)}
                       >
                         <path
                           d={rightHit}
@@ -1100,10 +1223,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       }}
                       onPointerEnter={() => {
                         setHoveredKeyIdx(null);
-                        setHoveredKnobPart(92);
+                        setHoveredKnobPart(pressIdx);
                       }}
                       onPointerLeave={() => setHoveredKnobPart(null)}
-                      onClick={() => toggleKnobPart(92)}
+                      onClick={() => toggleKnobPart(pressIdx)}
                     >
                       {/* Soft drop shadow for keycap elevation parity */}
                       <circle cx={cx} cy={cy + 2} r={baseDialR} fill="rgba(0, 0, 0, 0.52)" />
@@ -1184,17 +1307,70 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               );
             })()}
 
+            {/* Onboard TFT / OLED Screen Widget */}
+            {activeLayout.screen && (() => {
+              const scr = activeLayout.screen;
+              const scrLeft = scr.x * UNIT_PX;
+              const scrTop = scr.y * UNIT_PX;
+              const scrWidth = scr.w * UNIT_PX - GAP_PX;
+              const scrHeight = scr.h * UNIT_PX - GAP_PX;
+              const isScreenTab = activeTab === 'screen';
+              const shortLabel = (scr.label ?? 'TFT').replace(/^TFT\s*/i, '');
+              return (
+                <Tooltip
+                  content={
+                    onClickScreen
+                      ? `Onboard Screen (${scr.label ?? 'TFT'}) — click to open Screen tab`
+                      : `Onboard Screen (${scr.label ?? 'TFT'})`
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => onClickScreen?.()}
+                    disabled={!onClickScreen}
+                    style={{
+                      left: `${scrLeft}px`,
+                      top: `${scrTop}px`,
+                      width: `${scrWidth}px`,
+                      height: `${scrHeight}px`,
+                    }}
+                    className={`group absolute flex flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[8px] border bg-gradient-to-b from-[#0b1320] to-[#060910] p-1.5 shadow-inner transition ${
+                      isScreenTab
+                        ? 'border-sky-400/85 ring-1 ring-sky-400/50 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
+                        : onClickScreen
+                          ? 'border-zinc-700/90 hover:border-sky-400/70 hover:from-[#0f1b2e] active:scale-[0.97]'
+                          : 'border-zinc-800/90'
+                    }`}
+                  >
+                    <div className="pointer-events-none absolute inset-[3px] rounded-[5px] border border-sky-400/20 bg-gradient-to-br from-sky-500/12 via-transparent to-indigo-500/10" />
+                    <Monitor
+                      className={`relative z-10 h-3.5 w-3.5 transition-colors ${
+                        isScreenTab
+                          ? 'text-sky-300'
+                          : 'text-sky-400/80 group-hover:text-sky-300'
+                      }`}
+                    />
+                    <span className="relative z-10 max-w-full truncate font-mono text-[8.5px] font-semibold tracking-tight text-sky-200/85">
+                      {shortLabel}
+                    </span>
+                  </button>
+                </Tooltip>
+              );
+            })()}
+
             {boardKeys.map((k) => {
               const cfg = keys[k.keyIdx];
               const isSelected = selectedKeys.has(k.keyIdx);
               const travel = liveTravel[k.keyIdx] ?? 0;
-              const maxUnits = mmToUnits(getSwitchMaxTravelMm(cfg?.switchTypeId));
+              const maxMm = profileMaxTravelMm ?? getSwitchMaxTravelMm(cfg?.switchTypeId);
+              const maxUnits = Math.max(1, mmToUnits(maxMm, unitsPerMm));
               const clampedTravel = Math.min(maxUnits, Math.max(0, travel));
-              const travelPct = Math.min(100, Math.round((clampedTravel / maxUnits) * 100));
+              const travelFrac = Math.min(1, clampedTravel / maxUnits);
               const hwActuated = hardwareActuatedKeys?.[k.keyIdx];
+              const fallbackFloorUnits = mmToUnits(antiJitter ? 0.3 : 0.1, unitsPerMm);
               const fallbackActUnits = cfg
-                ? Math.max(antiJitter ? 60 : 20, cfg.actuationUnits + cfg.topDeadzoneUnits)
-                : 60;
+                ? Math.max(fallbackFloorUnits, cfg.actuationUnits + cfg.topDeadzoneUnits)
+                : mmToUnits(0.3, unitsPerMm);
               const isPressed = hwActuated !== undefined ? hwActuated : travel >= fallbackActUnits;
               const adc = liveAdc[k.keyIdx];
 
@@ -1267,15 +1443,17 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       : advFocus === 'toggle'
                         ? cfg?.mode === 4 || cfg?.mode === 5
                         : false;
+              const isMechKey = isMechanicalSwitch(cfg?.switchTypeId);
               const isFeatureDimmed =
-                (perfFocus === 'rt' && !cfg?.rtEnabled) || (advFocus !== null && !matchesAdvFocus);
-              const isRtFocused = perfFocus === 'rt' && Boolean(cfg?.rtEnabled);
+                (perfFocus === 'rt' && (!cfg?.rtEnabled || isMechKey)) || (advFocus !== null && !matchesAdvFocus);
+              const isRtFocused = perfFocus === 'rt' && Boolean(cfg?.rtEnabled) && !isMechKey;
               const hasSeparateRt = Boolean(
-                cfg && cfg.rtEnabled && cfg.rtPressUnits !== cfg.rtReleaseUnits
+                cfg && !isMechKey && cfg.rtEnabled && cfg.rtPressUnits !== cfg.rtReleaseUnits
               );
-              const isActFocused = perfFocus === 'actuation' && Boolean(cfg);
+              const isActFocused = perfFocus === 'actuation' && Boolean(cfg) && !isMechKey;
+              const isSwitchFocused = perfFocus === 'switch' && Boolean(cfg);
               const hasSeparateRelease = Boolean(
-                cfg && !cfg.rtEnabled && cfg.actuationUnits !== cfg.releaseUnits
+                cfg && !isMechKey && !cfg.rtEnabled && cfg.actuationUnits !== cfg.releaseUnits
               );
               const isAdvFocused = advFocus !== null && matchesAdvFocus;
 
@@ -1285,7 +1463,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (activeTab === 'diagnostics') {
                 bottomReadout =
                   clampedTravel > 0
-                    ? `${formatUnitsMm(clampedTravel)}`
+                    ? `${formatUnitsMm(clampedTravel, false, unitsPerMm)}`
                     : adc !== undefined
                       ? `${adc}`
                       : '—';
@@ -1293,7 +1471,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 if (matchesAdvFocus && cfg) {
                   if (cfg.mode === 7) {
                     if (cfg.socdPartnerIdx !== 0xff) {
-                      const partner = KEY_BY_IDX.get(cfg.socdPartnerIdx);
+                      const partner = activeLayout.keyByIdx.get(cfg.socdPartnerIdx);
                       bottomReadout = partner ? getPhysicalLabel(partner) : `k${cfg.socdPartnerIdx}`;
                     } else {
                       bottomReadout = 'SOCD';
@@ -1301,7 +1479,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   } else if (cfg.mode === 3) {
                     bottomReadout = modTapHoldVisual?.short ?? '';
                   } else if (cfg.mode === 2) {
-                    bottomReadout = `↓${formatUnitsMm(cfg.dksActuationUnits)}`;
+                    bottomReadout = `↓${formatUnitsMm(cfg.dksActuationUnits, false, unitsPerMm)}`;
                   } else {
                     bottomReadout = 'TGL';
                   }
@@ -1320,7 +1498,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               } else if (perfFocus === 'rt') {
                 bottomReadout = '';
               } else if (cfg) {
-                bottomReadout = `${formatUnitsMm(cfg.actuationUnits)}`;
+                bottomReadout = isMechKey
+                  ? 'MECH'
+                  : `${formatUnitsMm(cfg.actuationUnits, false, unitsPerMm)}`;
               }
 
               const advHighlightCap =
@@ -1367,7 +1547,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                         ? 'keycap-surface border-emerald-500/45 bg-gradient-to-b from-[#171c26] to-[#11151d] hover:border-emerald-400/80'
                         : activeTab === 'performance' && isAdvanced
                           ? 'keycap-surface border-violet-500/45 bg-gradient-to-b from-[#171a26] to-[#11131d] hover:border-violet-400/80'
-                          : activeTab === 'performance' && cfg?.rtEnabled
+                          : activeTab === 'performance' && cfg?.rtEnabled && !isMechKey
                             ? 'keycap-surface border-sky-500/40 bg-gradient-to-b from-[#161b25] to-[#10141c] hover:border-sky-400/80'
                             : 'keycap-surface border-zinc-800/90 bg-gradient-to-b from-[#181b22] to-[#111319] hover:border-zinc-600';
 
@@ -1401,7 +1581,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                 ? 'rgba(16, 185, 129, 0.45)'
                                 : activeTab === 'performance' && isAdvanced
                                   ? 'rgba(139, 92, 246, 0.45)'
-                                  : activeTab === 'performance' && cfg?.rtEnabled
+                                  : activeTab === 'performance' && cfg?.rtEnabled && !isMechKey
                                     ? 'rgba(14, 165, 233, 0.4)'
                                     : 'rgba(39, 39, 42, 0.9)';
 
@@ -1484,6 +1664,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     top,
                     width,
                     height,
+                    transform: k.angle ? `rotate(${k.angle}deg)` : undefined,
                     clipPath: k.isIsoEnter
                       ? `polygon(0px 0px, ${width}px 0px, ${width}px ${height}px, ${isoCutX}px ${height}px, ${isoCutX}px ${isoCutY}px, 0px ${isoCutY}px)`
                       : undefined,
@@ -1625,15 +1806,15 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                       />
                     </svg>
                   )}
-                  {/* Live analog travel fill */}
-                  {travelPct > 0 && (
+                  {/* Live analog travel fill (direct GPU scaleY, 0ms lag — locked 1:1 with SwitchVisualizer) */}
+                  {!isMechKey && travelFrac > 0.002 && (
                     <div
-                      className="pointer-events-none absolute inset-x-0 bottom-0 border-t border-sky-300/50 bg-gradient-to-t from-sky-400/40 to-sky-300/15 transition-all duration-75"
-                      style={{ height: `${travelPct}%` }}
+                      className="pointer-events-none absolute inset-0 origin-bottom border-t border-sky-300/50 bg-gradient-to-t from-sky-400/40 to-sky-300/15"
+                      style={{ transform: `scaleY(${travelFrac.toFixed(4)})` }}
                     />
                   )}
 
-                  {/* Top Row: Compact Icon/Legend + Wooting-style Mode Micro-Icons */}
+                  {/* Top Row: Compact Icon/Legend + Mode Micro-Icons */}
                   <div className="relative z-10 flex w-full items-start justify-between gap-0.5">
                     <span
                       className={`inline-flex min-w-0 items-baseline gap-1 font-semibold leading-[1.32] tracking-tight ${
@@ -1682,7 +1863,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
                     {(activeTab === 'performance' || activeTab === 'advanced') && (
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {cfg?.rtEnabled && perfFocus !== 'actuation' && advFocus === null && (
+                        {cfg?.rtEnabled && !isMechKey && perfFocus !== 'actuation' && perfFocus !== 'switch' && advFocus === null && (
                           <ModeBadgeIcons.RT
                             className={`h-3 w-3 transition-transform duration-150 ${
                               isRtFocused
@@ -1733,27 +1914,94 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     )}
                   </div>
 
-                  {/* Bottom Row: Side-by-side Actuation & RT (or centered when focused on a single setting) */}
-                  <div
-                    style={{ paddingLeft: k.isIsoEnter ? '24%' : undefined }}
-                    className={`relative z-10 flex w-full items-end gap-0.5 ${
-                      (isActFocused && !hasSeparateRelease) || (isRtFocused && !hasSeparateRt)
-                        ? 'justify-center'
-                        : 'justify-between'
-                    }`}
-                  >
-                    {(bottomReadout || ModTapHoldIcon) && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 font-mono tabular-nums tracking-tighter leading-[1.3] transition-all duration-150 ${
-                          isActFocused
-                            ? hasSeparateRelease
-                              ? 'rounded bg-amber-400/20 px-1 py-px -mx-0.5 text-[8.5px] font-bold text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
-                              : 'rounded bg-amber-400/20 px-1.5 py-px text-[9px] font-bold text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
-                            : 'text-[8.5px]'
-                        } ${activeTab === 'performance' ? 'shrink-0' : 'truncate'} ${
-                          isActFocused
-                            ? ''
-                            : advFocus === 'socd' && cfg?.mode === 7
+                  {/* Bottom Row: Side-by-side Actuation & RT (smoothly glides to centered/vertical when focused) */}
+                  {activeTab === 'performance' ? (
+                    <div
+                      style={{
+                        marginLeft: k.isIsoEnter ? '24%' : undefined,
+                        width: k.isIsoEnter ? '76%' : undefined,
+                      }}
+                      className="relative z-10 h-[14px] w-full"
+                    >
+                      {bottomReadout && (
+                        <span
+                          className={`absolute bottom-0 inline-flex shrink-0 items-center font-mono tabular-nums tracking-tighter transition-[left,bottom,translate,scale,transform,opacity,color,background-color,box-shadow] duration-200 ease-out ${
+                            isSwitchFocused
+                              ? 'pointer-events-none left-0 bottom-0 translate-x-0 scale-75 opacity-0 text-[8.5px] leading-[1.3]'
+                              : isActFocused
+                                ? hasSeparateRelease
+                                  ? 'left-1/2 bottom-[13px] -translate-x-1/2 rounded bg-amber-400/20 px-1 py-px text-[8px] font-bold leading-none text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                                  : 'left-1/2 bottom-0 -translate-x-1/2 rounded bg-amber-400/20 px-1.5 py-px text-[9px] font-bold leading-[1.3] text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                                : `left-0 bottom-0 translate-x-0 text-[8.5px] leading-[1.3] ${
+                                    isMechKey ? 'font-semibold text-amber-300' : 'text-zinc-400'
+                                  }`
+                          }`}
+                        >
+                          {bottomReadout}
+                        </span>
+                      )}
+                      {perfFocus !== 'rt' && hasSeparateRelease && cfg && (
+                        <span
+                          className={`animate-badge-in absolute bottom-0 inline-flex shrink-0 items-center font-mono tabular-nums tracking-tighter transition-[right,translate,scale,transform,opacity,color,background-color,box-shadow] duration-200 ease-out ${
+                            isSwitchFocused
+                              ? 'pointer-events-none right-0 translate-x-0 scale-75 opacity-0 text-[8.5px] font-semibold leading-[1.3] text-emerald-400'
+                              : isActFocused
+                                ? 'right-1/2 translate-x-1/2 rounded bg-emerald-400/20 px-1 py-px text-[8px] font-bold leading-none text-emerald-200 ring-1 ring-emerald-400/85 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
+                                : 'right-0 translate-x-0 text-[8.5px] font-semibold leading-[1.3] text-emerald-400'
+                          }`}
+                        >
+                          {formatUnitsMm(cfg.releaseUnits, false, unitsPerMm)}
+                        </span>
+                      )}
+                      {cfg?.rtEnabled && !isMechKey && perfFocus !== 'actuation' && (
+                        <>
+                          <span
+                            className={`absolute shrink-0 font-mono tabular-nums tracking-tighter leading-none transition-[right,bottom,translate,scale,transform,opacity,color,background-color,box-shadow] duration-200 ease-out ${
+                              isSwitchFocused
+                                ? 'pointer-events-none right-0 bottom-0 translate-x-0 scale-75 opacity-0 text-[8.5px] font-semibold text-sky-400'
+                                : isRtFocused
+                                  ? hasSeparateRt
+                                    ? 'right-1/2 bottom-[13px] translate-x-1/2 rounded bg-sky-400/20 px-1 py-px text-[8px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
+                                    : 'right-1/2 bottom-0 translate-x-1/2 rounded bg-sky-400/20 px-1.5 py-px text-[9px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
+                                  : 'right-0 bottom-0 translate-x-0 text-[8.5px] font-semibold text-sky-400'
+                            }`}
+                          >
+                            {formatUnitsMm(cfg.rtPressUnits, false, unitsPerMm)}
+                          </span>
+                          {isRtFocused && hasSeparateRt && (
+                            <span className="animate-badge-in absolute right-1/2 bottom-0 translate-x-1/2 shrink-0 rounded bg-violet-400/20 px-1 py-px font-mono text-[8px] font-bold tabular-nums tracking-tighter leading-none text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.75)]">
+                              {formatUnitsMm(cfg.rtReleaseUnits, false, unitsPerMm)}
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {cfg && (
+                        <div
+                          className={`pointer-events-none absolute inset-x-0 bottom-0 flex justify-center transition-[opacity,scale,transform] duration-200 ease-out ${
+                            isSwitchFocused ? 'scale-100 opacity-100' : 'scale-75 opacity-0'
+                          }`}
+                        >
+                          <span
+                            className={`max-w-full truncate rounded px-1 py-px font-mono text-[8px] font-bold tracking-tighter leading-none ring-1 ${
+                              isMechKey
+                                ? 'bg-amber-400/20 text-amber-200 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                                : 'bg-teal-400/20 text-teal-200 ring-teal-400/85 shadow-[0_0_8px_rgba(45,212,191,0.65)]'
+                            }`}
+                          >
+                            {getSwitchShortLabel(cfg.switchTypeId)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{ paddingLeft: k.isIsoEnter ? '24%' : undefined }}
+                      className="relative z-10 flex w-full items-end justify-between gap-0.5"
+                    >
+                      {(bottomReadout || ModTapHoldIcon) && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 truncate font-mono text-[8.5px] tabular-nums tracking-tighter leading-[1.3] transition-colors duration-150 ${
+                            advFocus === 'socd' && cfg?.mode === 7
                               ? 'rounded bg-emerald-400/20 px-1 py-px -mx-0.5 font-bold text-emerald-200 ring-1 ring-emerald-400/85 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
                               : advFocus === 'dks' && cfg?.mode === 2
                                 ? 'rounded bg-violet-400/20 px-1 py-px -mx-0.5 font-bold text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.65)]'
@@ -1765,7 +2013,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                       ? gpBadge.analog
                                         ? 'font-bold text-teal-300'
                                         : 'font-bold text-sky-300'
-                                      : activeTab === 'diagnostics' && travel > 20
+                                      : activeTab === 'diagnostics' && travel > mmToUnits(0.1, unitsPerMm)
                                         ? 'font-semibold text-sky-300'
                                         : cfg?.mode === 7 && activeTab === 'advanced'
                                           ? 'font-semibold text-emerald-300'
@@ -1776,62 +2024,39 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                               : isFnTab
                                                 ? 'text-zinc-500'
                                                 : 'text-zinc-400'
-                        }`}
-                      >
-                        {activeTab === 'advanced' &&
-                          (advFocus === null || advFocus === 'socd') &&
-                          cfg?.mode === 7 &&
-                          cfg.socdPartnerIdx !== 0xff && (
-                            <ModeBadgeIcons.SOCD className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
-                          )}
-                        {ModTapHoldIcon && (
-                          <ModTapHoldIcon className="h-2.5 w-2.5 shrink-0" />
-                        )}
-                        {bottomReadout}
-                      </span>
-                    )}
-                    {activeTab === 'performance' && perfFocus !== 'rt' && hasSeparateRelease && cfg && (
-                      <span
-                        className={`inline-flex shrink-0 items-center font-mono text-[8.5px] tabular-nums tracking-tighter leading-[1.3] transition-all duration-150 ${
-                          isActFocused
-                            ? 'rounded bg-emerald-400/20 px-1 py-px -mx-0.5 font-bold text-emerald-200 ring-1 ring-emerald-400/85 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
-                            : 'font-semibold text-emerald-400'
-                        }`}
-                      >
-                        {formatUnitsMm(cfg.releaseUnits)}
-                      </span>
-                    )}
-                    {cfg?.rtEnabled && activeTab === 'performance' && perfFocus !== 'actuation' && (
-                      <>
-                        <span
-                          className={`shrink-0 font-mono tabular-nums tracking-tighter leading-none transition-all duration-150 ${
-                            isRtFocused
-                              ? hasSeparateRt
-                                ? 'rounded bg-sky-400/20 px-1 py-px -mx-0.5 text-[8.5px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
-                                : 'rounded bg-sky-400/20 px-1.5 py-px text-[9px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
-                              : 'text-[8.5px] font-semibold text-sky-400'
                           }`}
                         >
-                          {formatUnitsMm(cfg.rtPressUnits)}
+                          {activeTab === 'advanced' &&
+                            (advFocus === null || advFocus === 'socd') &&
+                            cfg?.mode === 7 &&
+                            cfg.socdPartnerIdx !== 0xff && (
+                              <ModeBadgeIcons.SOCD className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+                            )}
+                          {ModTapHoldIcon && (
+                            <ModTapHoldIcon className="h-2.5 w-2.5 shrink-0" />
+                          )}
+                          {bottomReadout}
                         </span>
-                        {isRtFocused && hasSeparateRt && (
-                          <span className="shrink-0 rounded bg-violet-400/20 px-1 py-px -mx-0.5 font-mono text-[8.5px] font-bold tabular-nums tracking-tighter leading-none text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.75)]">
-                            {formatUnitsMm(cfg.rtReleaseUnits)}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </button>
               );
             })}
 
             {/* Rotary Knob Hover Popup (highlights whichever of ↺ / ⏺ / ↻ is hovered) */}
-            {hoveredKnobPart !== null && (
+            {hoveredKnobPart !== null && activeLayout.knob && (() => {
+              const popupW = 240;
+              const knobPxX = activeLayout.knob.x * UNIT_PX;
+              const knobPxY = activeLayout.knob.y * UNIT_PX;
+              const popupLeft = Math.max(0, Math.min(boardW - popupW, knobPxX + UNIT_PX - popupW));
+              const showAbove = knobPxY + UNIT_PX + 120 > boardH && knobPxY > 120;
+              return (
               <div
                 style={{
-                  right: 0,
-                  top: UNIT_PX + 6,
+                  left: `${popupLeft}px`,
+                  top: showAbove ? undefined : `${knobPxY + UNIT_PX + 6}px`,
+                  bottom: showAbove ? `${boardH - knobPxY + 6}px` : undefined,
                 }}
                 className="animate-tooltip-in pointer-events-none absolute z-40 w-60 rounded-xl border border-zinc-700/90 bg-[#0b0e15]/96 p-3 text-[11px] shadow-2xl shadow-black/80 backdrop-blur-md"
               >
@@ -1839,7 +2064,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   <span className="font-semibold text-amber-300">Rotary Encoder Knob</span>
                 </div>
                 <div className="space-y-1 text-[10px]">
-                  {KNOB_ACTIONS.map((ka) => {
+                  {activeLayout.knob?.actions.map((ka) => {
                     const code =
                       keymap[ka.keyIdx] ?? (activeLayer === 'base' ? ka.defaultCode : 0);
                     const meta = getKeycodeVisual(code, osLayoutMap);
@@ -1881,7 +2106,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     : 'Switch to Remap & Layers or Macros to customize'}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* Premium Floating Key Hover Popup (Wootility-style inspection card) */}
             {hoveredKeyIdx !== null && (() => {
@@ -1892,13 +2118,16 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               const boundCode = keymap[hk.keyIdx] ?? (activeLayer === 'base' ? hk.defaultCode : 0);
               const boundMeta = getKeycodeVisual(boundCode, osLayoutMap);
               const BoundIcon = boundMeta.icon;
-              const hMaxUnits = mmToUnits(getSwitchMaxTravelMm(hcfg?.switchTypeId));
+              const hMaxUnits = Math.max(
+                1,
+                mmToUnits(profileMaxTravelMm ?? getSwitchMaxTravelMm(hcfg?.switchTypeId), unitsPerMm)
+              );
               const hTravel = Math.min(hMaxUnits, Math.max(0, liveTravel[hk.keyIdx] ?? 0));
               const hAdc = liveAdc[hk.keyIdx];
               const hRgb = perKeyRgb[hk.keyIdx];
               const partnerKey =
                 hcfg?.mode === 7 && hcfg.socdPartnerIdx !== 0xff
-                  ? KEY_BY_IDX.get(hcfg.socdPartnerIdx)
+                  ? activeLayout.keyByIdx.get(hcfg.socdPartnerIdx)
                   : undefined;
 
               const centerX = (hk.x + hk.w / 2) * UNIT_PX;
@@ -1998,22 +2227,33 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                   {/* Hall Actuation & Active Features */}
                   {hcfg && (
                     <div className="space-y-1 border-t border-zinc-800/80 pt-1.5 text-[10px]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-zinc-500">Actuation</span>
-                        <span className="font-mono font-semibold text-amber-300">
-                          {formatUnitsMm(hcfg.actuationUnits)} mm
-                        </span>
-                      </div>
-                      {hcfg.rtEnabled && (
+                      {isMechanicalSwitch(hcfg.switchTypeId) ? (
                         <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1 text-sky-300">
-                            <ModeBadgeIcons.RT className="h-2.5 w-2.5 text-sky-400" /> Rapid Trigger
-                          </span>
-                          <span className="font-mono font-semibold text-sky-300">
-                            ↓{formatUnitsMm(hcfg.rtPressUnits)} ↑
-                            {formatUnitsMm(hcfg.rtReleaseUnits)}
+                          <span className="text-zinc-500">Switch Mode</span>
+                          <span className="font-mono font-semibold text-amber-300">
+                            Mechanical (MX)
                           </span>
                         </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between">
+                            <span className="text-zinc-500">Actuation</span>
+                            <span className="font-mono font-semibold text-amber-300">
+                              {formatUnitsMm(hcfg.actuationUnits, false, unitsPerMm)} mm
+                            </span>
+                          </div>
+                          {hcfg.rtEnabled && (
+                            <div className="flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1 text-sky-300">
+                                <ModeBadgeIcons.RT className="h-2.5 w-2.5 text-sky-400" /> Rapid Trigger
+                              </span>
+                              <span className="font-mono font-semibold text-sky-300">
+                                ↓{formatUnitsMm(hcfg.rtPressUnits, false, unitsPerMm)} ↑
+                                {formatUnitsMm(hcfg.rtReleaseUnits, false, unitsPerMm)}
+                              </span>
+                            </div>
+                          )}
+                        </>
                       )}
                       {hcfg.mode === 7 && (
                         <div className="flex items-center justify-between">
@@ -2031,7 +2271,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                             <ModeBadgeIcons.DKS className="h-2.5 w-2.5 text-violet-400" /> DKS Shallow
                           </span>
                           <span className="font-mono font-semibold text-violet-300">
-                            ↓{formatUnitsMm(hcfg.dksActuationUnits)} mm
+                            ↓{formatUnitsMm(hcfg.dksActuationUnits, false, unitsPerMm)} mm
                           </span>
                         </div>
                       )}
@@ -2073,7 +2313,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     <div className="mt-1.5 flex items-center justify-between border-t border-zinc-800/80 pt-1.5 font-mono text-[10px]">
                       <span className="text-zinc-500">Live Sensor</span>
                       <span className="text-sky-300">
-                        {formatUnitsMm(hTravel)}mm
+                        {formatUnitsMm(hTravel, false, unitsPerMm)}mm
                         {hAdc !== undefined ? ` · ADC ${hAdc}` : ''}
                       </span>
                     </div>

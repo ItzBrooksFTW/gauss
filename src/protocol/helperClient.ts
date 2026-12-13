@@ -1,4 +1,4 @@
-import type { HidLink, HidTransactRequest } from './desktopHid';
+import type { HidConnectOptions, HidLink, HidTransactRequest } from './desktopHid';
 
 export const HELPER_BASE = 'http://127.0.0.1:47629';
 export const HELPER_URI = 'gauss-helper://start';
@@ -208,15 +208,35 @@ function setConnected(next: boolean, version: string | null = null) {
 
 function triggerHelperUri(): void {
   if (typeof document === 'undefined' || !isWindowsBrowser()) return;
+  // Never navigate the current tab (_self) to a custom protocol URI — browsers may close
+  // the tab once the external protocol handoff completes. Launch in a separate context
+  // instead, falling back to a hidden iframe if popups are blocked.
   try {
-    const link = document.createElement('a');
-    link.href = HELPER_URI;
-    link.rel = 'noreferrer';
-    link.style.display = 'none';
-    link.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    const popup = window.open(HELPER_URI, '_blank');
+    if (popup) {
+      try {
+        popup.opener = null;
+      } catch {
+        // ignore
+      }
+      return;
+    }
+  } catch {
+    // fall through to iframe fallback
+  }
+  try {
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.src = HELPER_URI;
+    document.body.appendChild(iframe);
+    window.setTimeout(() => {
+      try {
+        iframe.remove();
+      } catch {
+        // ignore
+      }
+    }, 1500);
   } catch {
     // ignore
   }
@@ -394,7 +414,7 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
     }
     if (data?.ok && data.name === 'gauss-helper') {
       setDesktopDetected(false);
-      setConnected(true, data.version ?? '1.1.1');
+      setConnected(true, data.version ?? '2.0.0');
       return true;
     }
     setDesktopDetected(false);
@@ -602,6 +622,11 @@ export async function helperPost<T = { ok: boolean }>(path: string, body?: unkno
 interface HelperConnectResult {
   productName: string;
   hasTelemetry: boolean;
+  vid?: number;
+  pid?: number;
+  devId?: number;
+  connectionType?: 'usb' | '24g' | 'bt';
+  battery?: number | null;
 }
 
 interface HelperInputReportPayload {
@@ -609,10 +634,20 @@ interface HelperInputReportPayload {
   data: number[];
 }
 
-export function createHelperHidLink(telemetryReportId: number): HidLink {
+export function createHelperHidLink(
+  telemetryReportId: number,
+  defaultOpts?: HidConnectOptions
+): HidLink {
   let opened = false;
   let productName = '';
   let hasTelemetry = false;
+  let vid: number | undefined;
+  let pid: number | undefined;
+  let devId: number | undefined;
+  let connectionType: 'usb' | '24g' | 'bt' | undefined;
+  let initialBattery: number | null | undefined;
+  let reportHandler: (bytes: Uint8Array) => void = () => {};
+  let rawInputHandler: ((reportId: number, bytes: Uint8Array) => void) | null = null;
   let unsub: (() => void) | null = null;
 
   return {
@@ -625,22 +660,62 @@ export function createHelperHidLink(telemetryReportId: number): HidLink {
     get hasTelemetry() {
       return hasTelemetry;
     },
+    get vid() {
+      return vid;
+    },
+    get pid() {
+      return pid;
+    },
+    get devId() {
+      return devId;
+    },
+    get connectionType() {
+      return connectionType;
+    },
+    get initialBattery() {
+      return initialBattery;
+    },
 
-    async open(onReport5) {
+    setReportHandler(onReport5) {
+      reportHandler = onReport5;
+    },
+
+    setRawInputHandler(onInput) {
+      rawInputHandler = onInput;
+    },
+
+    async open(onReport5, opts) {
       if (unsub) {
         unsub();
         unsub = null;
       }
+      reportHandler = onReport5;
       ensureEventSource();
       unsub = onHelperEvent<HelperInputReportPayload>('hid-input-report', (payload) => {
-        if (!payload || payload.reportId !== telemetryReportId) return;
-        onReport5(new Uint8Array(payload.data));
+        if (!payload) return;
+        const bytes = new Uint8Array(payload.data);
+        if (rawInputHandler) {
+          rawInputHandler(payload.reportId, bytes);
+        }
+        if (payload.reportId === telemetryReportId) {
+          reportHandler(bytes);
+        }
       });
 
+      const mergedOpts = opts ?? defaultOpts;
       try {
-        const res = await helperPost<HelperConnectResult>('/api/hid/connect');
+        const res = await helperPost<HelperConnectResult>('/api/hid/connect', {
+          filters: mergedOpts?.filters ?? undefined,
+          allowedDevIds: mergedOpts?.allowedDevIds ?? undefined,
+          targetPath: mergedOpts?.targetPath ?? undefined,
+        });
         productName = res.productName ?? '';
         hasTelemetry = !!res.hasTelemetry;
+        vid = res.vid;
+        pid = res.pid;
+        devId = res.devId;
+        connectionType = res.connectionType ?? 'usb';
+        initialBattery = res.battery ?? null;
         opened = true;
       } catch (err) {
         if (unsub) {
@@ -658,6 +733,13 @@ export function createHelperHidLink(telemetryReportId: number): HidLink {
 
     async sendFeatureReport(reportId, data) {
       await helperPost('/api/hid/send', {
+        reportId,
+        data: Array.from(data),
+      });
+    },
+
+    async sendOutputReport(reportId, data) {
+      await helperPost('/api/hid/output', {
         reportId,
         data: Array.from(data),
       });

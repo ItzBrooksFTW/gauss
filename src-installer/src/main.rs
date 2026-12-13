@@ -1331,7 +1331,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         (Some(cur), Some(c)) if c > 0 => format!("Updating installed v{cur} to v{APP_VERSION} · Desktop App & Web Companion"),
         (Some(cur), Some(c)) if c < 0 => format!("Changing installed v{cur} to v{APP_VERSION} · Desktop App & Web Companion"),
         (Some(cur), Some(0)) => format!("Current v{cur} installed · Reinstall or modify components"),
-        _ => "Akko MOD007S V3 HE · Desktop App & Web Companion".to_string(),
+        _ => "Hall-Effect Configurator · Desktop App & Web Companion".to_string(),
     };
     draw_text(
         mem,

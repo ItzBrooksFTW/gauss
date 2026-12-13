@@ -150,6 +150,16 @@ export function decodeMacroSlot(slot: number, raw: Uint8Array, name?: string): M
     const flags = raw[off + 1];
     if ((code === 0 && flags === 0) || (code === 0xff && flags === 0xff)) break;
 
+    if (code === 0xf9) {
+      // Akko Cloud Driver 4-byte mouse_move record: [0xF9, flags, dx, dy], plus 2-byte extended delay if (flags & 0x7f) === 0
+      off += 4;
+      if ((flags & 0x7f) === 0) {
+        if (off + 1 >= MACRO_SLOT_SIZE) break;
+        off += 2;
+      }
+      continue;
+    }
+
     const isDown = (flags & 0x80) !== 0;
     let delayMs = flags & 0x7f;
     off += 2;

@@ -1,23 +1,30 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
+  ArrowRightLeft,
   Check,
   Copy,
   Download,
   Edit3,
   FolderKanban,
+  FolderPlus,
   Gamepad2,
   HardDrive,
+  Info,
+  Keyboard,
   Layers,
   Loader2,
   Plus,
   RefreshCw,
   Save,
   Search,
+  Share2,
   Sparkles,
   Tag,
   Trash2,
   Upload,
+  User,
   X,
   Zap,
 } from 'lucide-react';
@@ -25,26 +32,41 @@ import type { AutoProfileConfig } from '../protocol/desktopHid';
 import {
   PRESET_PROFILE_TAGS,
   PROFILE_ACCENT_COLORS,
+  analyzeProfileCompatibility,
+  decodeProfileShareCode,
+  encodeProfileShareCode,
   getProfileHexColor,
   getProfileRgbColor,
+  getSlotBindingsForDevice,
+  parseImportedLocalProfile,
   rgbColorToHex,
+  sanitizeProfileAuthor,
   sanitizeProfileName,
   sanitizeProfileTags,
   summarizeLocalProfile,
+  type FnLayerMapping,
+  type FnSourceChoice,
+  type KeymapApplyScope,
   type LocalProfile,
   type LocalProfileLibrary,
+  type PerformanceApplyScope,
   type ProfileAccentColor,
+  type RgbApplyScope,
+  type SettingsApplyScope,
 } from '../protocol/profileLibrary';
+import type { KeyboardSnapshot } from '../protocol/types';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import { AutoProfilePanel } from './AutoProfilePanel';
 import { SlidingPill } from './SlidingPill';
 import { StudioColorPicker } from './StudioColorPicker';
+import { StudioSelect, type StudioSelectOption } from './StudioSelect';
 import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
 
 export interface SaveProfileMetaInput {
   name: string;
+  author: string;
   notes: string;
   tags: string[];
   color: ProfileAccentColor;
@@ -56,15 +78,25 @@ export interface ApplyProfileOptions {
   targetSlot: 0 | 1 | 2 | 3;
   syncNickname: boolean;
   syncGamepad: boolean;
-  includeFnLayers: boolean;
+  includePerformance: boolean;
+  performanceScope: PerformanceApplyScope;
+  includeRgb: boolean;
+  rgbScope: RgbApplyScope;
+  includeKeymaps: boolean;
+  keymapScope: KeymapApplyScope;
+  includeSettings: boolean;
+  settingsScope: SettingsApplyScope;
+  fnLayerMapping: FnLayerMapping;
 }
 
 interface ProfileLibraryPanelProps {
   library: LocalProfileLibrary;
+  currentSnapshot: KeyboardSnapshot;
   activeProfile: 0 | 1 | 2 | 3;
   autoProfileConfig: AutoProfileConfig;
   hasNative: boolean;
   isDesktop: boolean;
+  isSimulator?: boolean;
   busy: boolean;
   busyTask: string | null;
   onSwitchOnboardProfile: (slot: 0 | 1 | 2 | 3) => Promise<void>;
@@ -72,18 +104,42 @@ interface ProfileLibraryPanelProps {
   onOverwriteProfileFromCurrent: (id: string) => void;
   onUpdateProfileMeta: (
     id: string,
-    patch: Pick<LocalProfile, 'name' | 'notes' | 'tags' | 'color' | 'customColor'>
+    patch: Pick<LocalProfile, 'name' | 'author' | 'notes' | 'tags' | 'color' | 'customColor'>
   ) => void;
   onDuplicateProfile: (id: string) => void;
   onDeleteProfile: (id: string) => void;
   onExportProfile: (id: string) => Promise<void>;
-  onImportProfileFile: (file: File) => Promise<void>;
+  onImportProfile: (profile: LocalProfile) => LocalProfile;
   onApplyProfileToSlot: (profile: LocalProfile, opts: ApplyProfileOptions) => Promise<void>;
   onChangeAutoProfileConfig: (next: AutoProfileConfig) => void;
   onNotify: (msg: string) => void;
 }
 
+const PERFORMANCE_SCOPE_OPTIONS: readonly StudioSelectOption<PerformanceApplyScope>[] = [
+  { value: 'all', label: 'All Hall & RT', description: 'Actuation, RT, Deadzones, DKS/MT/Toggle/SOCD' },
+  { value: 'actuation-rt', label: 'Actuation & RT Only', description: 'Keeps target DKS, Mod-Tap, Toggle & SOCD' },
+  { value: 'advanced-only', label: 'Advanced Keys Only', description: 'DKS, Mod-Tap, Toggle & SOCD only' },
+];
+
+const RGB_SCOPE_OPTIONS: readonly StudioSelectOption<RgbApplyScope>[] = [
+  { value: 'all', label: 'All Lighting', description: 'Main FX, Per-Key custom & Side LED' },
+  { value: 'main-side', label: 'Main FX & Side LED', description: 'Keeps target Per-Key custom colors' },
+  { value: 'per-key', label: 'Per-Key Colors Only', description: 'Keeps target main & side lighting FX' },
+];
+
+const KEYMAP_SCOPE_OPTIONS: readonly StudioSelectOption<KeymapApplyScope>[] = [
+  { value: 'all', label: 'All Base Keys', description: 'Writes all mapped base-layer bindings' },
+  { value: 'remaps-only', label: 'Custom Remaps Only', description: 'Only transfers non-default remaps (great cross-board)' },
+];
+
+const SETTINGS_SCOPE_OPTIONS: readonly StudioSelectOption<SettingsApplyScope>[] = [
+  { value: 'all', label: 'All Settings', description: 'Polling rate, guards, OS mode, Win Lock & WASD' },
+  { value: 'performance', label: 'Polling & Guards Only', description: 'Keeps target OS mode & Win Lock' },
+  { value: 'behavior', label: 'OS & Toggles Only', description: 'OS mode, Win Lock & WASD swap only' },
+];
+
 type SortMode = 'recent' | 'name';
+type BoardFilterMode = 'all' | 'current';
 
 const ACCENT_STYLES: Record<
   ProfileAccentColor,
@@ -146,10 +202,12 @@ function formatRelativeTime(ts: number): string {
 
 export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   library,
+  currentSnapshot,
   activeProfile,
   autoProfileConfig,
   hasNative,
   isDesktop,
+  isSimulator = false,
   busy,
   busyTask,
   onSwitchOnboardProfile,
@@ -159,7 +217,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   onDuplicateProfile,
   onDeleteProfile,
   onExportProfile,
-  onImportProfileFile,
+  onImportProfile,
   onApplyProfileToSlot,
   onChangeAutoProfileConfig,
   onNotify,
@@ -167,15 +225,34 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const [search, setSearch] = useState('');
   const [selectedTag, setSelectedTag] = useState<string>('ALL');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
+  const [boardFilter, setBoardFilter] = useState<BoardFilterMode>('all');
+
+  const currentDeviceId = currentSnapshot.info.deviceId;
+  const maxProfiles = Math.max(1, Math.min(4, currentSnapshot.info.capabilities?.maxProfiles ?? 4));
+  const availableSlots = useMemo(
+    () => ([0, 1, 2, 3] as const).slice(0, maxProfiles),
+    [maxProfiles]
+  );
+  const fnLayerCount = Math.max(1, Math.min(2, currentSnapshot.info.capabilities?.fnLayerCount ?? 2));
+  const activeSlotBindings = useMemo(
+    () => getSlotBindingsForDevice(library, currentDeviceId),
+    [library, currentDeviceId]
+  );
+  const hasOtherBoardProfiles = useMemo(
+    () => library.profiles.some((p) => (p.snapshot.info?.deviceId ?? 2704) !== currentDeviceId),
+    [library.profiles, currentDeviceId]
+  );
 
   // Inline card confirmations
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmOverwriteId, setConfirmOverwriteId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Save / Edit Modal state
   const [metaModalMode, setMetaModalMode] = useState<'save' | 'edit' | null>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [draftAuthor, setDraftAuthor] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
@@ -184,6 +261,24 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const [draftIncludeGamepad, setDraftIncludeGamepad] = useState(true);
   const metaModalPresence = useAnimatedPresence(metaModalMode !== null, 150);
   const backdropPointerDownRef = useRef(false);
+
+  // Share Modal state (fallback when clipboard isn't available directly)
+  const [shareProfile, setShareProfile] = useState<LocalProfile | null>(null);
+  const lastShareProfileRef = useRef<LocalProfile | null>(null);
+  if (shareProfile) lastShareProfileRef.current = shareProfile;
+  const displayedShareProfile = shareProfile ?? lastShareProfileRef.current;
+  const [shareCode, setShareCode] = useState('');
+  const [shareCodeCopied, setShareCodeCopied] = useState(false);
+  const shareModalPresence = useAnimatedPresence(shareProfile !== null, 150);
+
+  // Import Modal state (Share Code OR JSON File)
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importPreview, setImportPreview] = useState<LocalProfile | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importDragActive, setImportDragActive] = useState(false);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importModalPresence = useAnimatedPresence(importOpen, 150);
 
   // Apply to Slot Modal state
   const [applyTargetProfile, setApplyTargetProfile] = useState<LocalProfile | null>(null);
@@ -194,7 +289,16 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const [applySlot, setApplySlot] = useState<0 | 1 | 2 | 3>(activeProfile);
   const [syncNickname, setSyncNickname] = useState(true);
   const [syncGamepad, setSyncGamepad] = useState(true);
-  const [includeFnLayers, setIncludeFnLayers] = useState(false);
+  const [includePerformance, setIncludePerformance] = useState(true);
+  const [performanceScope, setPerformanceScope] = useState<PerformanceApplyScope>('all');
+  const [includeRgb, setIncludeRgb] = useState(true);
+  const [rgbScope, setRgbScope] = useState<RgbApplyScope>('all');
+  const [includeKeymaps, setIncludeKeymaps] = useState(true);
+  const [keymapScope, setKeymapScope] = useState<KeymapApplyScope>('all');
+  const [includeSettings, setIncludeSettings] = useState(true);
+  const [settingsScope, setSettingsScope] = useState<SettingsApplyScope>('all');
+  const [fn1TargetSource, setFn1TargetSource] = useState<FnSourceChoice>('none');
+  const [fn2TargetSource, setFn2TargetSource] = useState<FnSourceChoice>('none');
   const applyModalPresence = useAnimatedPresence(applyTargetProfile !== null, 150);
 
   // Sliding indicators
@@ -217,19 +321,58 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
 
   const tagPill = useSlidingIndicator(selectedTag);
   const sortPill = useSlidingIndicator(sortMode);
+  const boardFilterPill = useSlidingIndicator(hasOtherBoardProfiles ? boardFilter : null);
   const applySlotPill = useSlidingIndicator(applyTargetProfile ? applySlot : null);
 
-  // Map profileId -> onboard slots it was last flashed to
+  useEffect(() => {
+    if (!hasOtherBoardProfiles && boardFilter !== 'all') {
+      setBoardFilter('all');
+    }
+  }, [hasOtherBoardProfiles, boardFilter]);
+
+  const applyCompat = useMemo(() => {
+    if (!displayedApplyProfile) return null;
+    return analyzeProfileCompatibility(displayedApplyProfile.snapshot, currentSnapshot, {
+      includePerformance,
+      performanceScope,
+      includeRgb,
+      rgbScope,
+      includeKeymaps,
+      keymapScope,
+      includeSettings,
+      settingsScope,
+      fnLayerMapping: {
+        fn1Target: fn1TargetSource,
+        fn2Target: fnLayerCount >= 2 ? fn2TargetSource : 'none',
+      },
+    });
+  }, [
+    displayedApplyProfile,
+    currentSnapshot,
+    includePerformance,
+    performanceScope,
+    includeRgb,
+    rgbScope,
+    includeKeymaps,
+    keymapScope,
+    includeSettings,
+    settingsScope,
+    fn1TargetSource,
+    fn2TargetSource,
+    fnLayerCount,
+  ]);
+
+  // Map profileId -> onboard slots it was last flashed to on the current keyboard
   const boundSlotsByProfile = useMemo(() => {
     const map = new Map<string, number[]>();
-    library.slotBindings.forEach((id, slot) => {
-      if (!id) return;
+    activeSlotBindings.forEach((id, slot) => {
+      if (!id || slot >= maxProfiles) return;
       const arr = map.get(id) ?? [];
       arr.push(slot);
       map.set(id, arr);
     });
     return map;
-  }, [library.slotBindings]);
+  }, [activeSlotBindings, maxProfiles]);
 
   const profileById = useMemo(() => {
     const map = new Map<string, LocalProfile>();
@@ -245,9 +388,71 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     return counts;
   }, [autoProfileConfig.rules]);
 
+  // Generate share code whenever Share modal opens
+  useEffect(() => {
+    if (!shareProfile) {
+      setShareCode('');
+      setShareCodeCopied(false);
+      return;
+    }
+    let cancelled = false;
+    setShareCode('');
+    setShareCodeCopied(false);
+    void encodeProfileShareCode(shareProfile).then((code) => {
+      if (!cancelled) setShareCode(code);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shareProfile]);
+
+  // Live-decode pasted share code / JSON inside Import modal
+  useEffect(() => {
+    if (!importOpen) return;
+    const raw = importText.trim();
+    if (!raw) {
+      setImportPreview(null);
+      setImportError(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void decodeProfileShareCode(raw)
+        .then((decoded) => {
+          if (!cancelled) {
+            setImportPreview(decoded);
+            setImportError(null);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setImportPreview(null);
+            setImportError(err instanceof Error ? err.message : 'Invalid Gauss profile');
+          }
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [importText, importOpen]);
+
+  const importPreviewSummary = useMemo(
+    () => (importPreview ? summarizeLocalProfile(importPreview) : null),
+    [importPreview]
+  );
+
+  const importPreviewCompat = useMemo(
+    () => (importPreview ? analyzeProfileCompatibility(importPreview.snapshot, currentSnapshot) : null),
+    [importPreview, currentSnapshot]
+  );
+
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = library.profiles.filter((p) => {
+      if (boardFilter === 'current' && (p.snapshot.info?.deviceId ?? 2704) !== currentDeviceId) {
+        return false;
+      }
       if (selectedTag !== 'ALL') {
         const hasTag = p.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase());
         if (!hasTag) return false;
@@ -255,7 +460,9 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
+        (p.author ?? '').toLowerCase().includes(q) ||
         p.notes.toLowerCase().includes(q) ||
+        (p.snapshot.info?.productName ?? '').toLowerCase().includes(q) ||
         p.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
@@ -263,12 +470,47 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
       if (sortMode === 'name') return a.name.localeCompare(b.name);
       return b.updatedAt - a.updatedAt;
     });
-  }, [library.profiles, search, selectedTag, sortMode]);
+  }, [library.profiles, search, selectedTag, sortMode, boardFilter, currentDeviceId]);
+
+  const openImportModal = () => {
+    setImportOpen(true);
+    setImportText('');
+    setImportPreview(null);
+    setImportError(null);
+  };
+
+  const handleQuickCopyShareCode = async (prof: LocalProfile) => {
+    try {
+      const code = await encodeProfileShareCode(prof);
+      await navigator.clipboard.writeText(code);
+      setCopiedId(prof.id);
+      onNotify(`Copied share code for "${prof.name}"`);
+      window.setTimeout(() => {
+        setCopiedId((cur) => (cur === prof.id ? null : cur));
+      }, 1800);
+    } catch {
+      setShareProfile(prof);
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = parseImportedLocalProfile(text, file.name);
+      setImportPreview(parsed);
+      setImportError(null);
+      setImportText(text);
+    } catch (err) {
+      setImportPreview(null);
+      setImportError(err instanceof Error ? err.message : 'Failed to parse profile JSON file');
+    }
+  };
 
   const openSaveModal = () => {
     const activeNick = autoProfileConfig.profileNames[activeProfile]?.trim();
     setEditingProfileId(null);
     setDraftName(activeNick || `Profile P${activeProfile + 1}`);
+    setDraftAuthor('');
     setDraftNotes('');
     setDraftTags([]);
     setCustomTagInput('');
@@ -281,6 +523,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const openEditModal = (prof: LocalProfile) => {
     setEditingProfileId(prof.id);
     setDraftName(prof.name);
+    setDraftAuthor(prof.author ?? '');
     setDraftNotes(prof.notes);
     setDraftTags([...prof.tags]);
     setCustomTagInput('');
@@ -313,6 +556,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   const handleSubmitMetaModal = (e: React.FormEvent) => {
     e.preventDefault();
     const finalName = sanitizeProfileName(draftName, `Profile P${activeProfile + 1}`);
+    const finalAuthor = sanitizeProfileAuthor(draftAuthor);
     const finalTags = customTagInput.trim()
       ? sanitizeProfileTags([...draftTags, customTagInput.trim()])
       : sanitizeProfileTags(draftTags);
@@ -321,6 +565,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     if (metaModalMode === 'save') {
       onSaveCurrentProfile({
         name: finalName,
+        author: finalAuthor,
         notes: finalNotes,
         tags: finalTags,
         color: draftColor,
@@ -330,6 +575,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
     } else if (metaModalMode === 'edit' && editingProfileId) {
       onUpdateProfileMeta(editingProfileId, {
         name: finalName,
+        author: finalAuthor || undefined,
         notes: finalNotes,
         tags: finalTags,
         color: draftColor,
@@ -340,25 +586,55 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   };
 
   const openApplyModal = (prof: LocalProfile) => {
-    // Default target slot: if this profile is already bound to a slot, select it; else current active slot
+    // Default target slot: if this profile is already bound to a slot on this board, select it; else current active slot
     const bound = boundSlotsByProfile.get(prof.id);
-    const initialSlot = (bound && bound.length > 0 ? bound[0] : activeProfile) as 0 | 1 | 2 | 3;
+    const rawInitial = bound && bound.length > 0 ? bound[0] : activeProfile;
+    const initialSlot = Math.max(0, Math.min(maxProfiles - 1, rawInitial)) as 0 | 1 | 2 | 3;
     setApplySlot(initialSlot);
     setSyncNickname(true);
     setSyncGamepad(Boolean(prof.gamepadProfile));
-    setIncludeFnLayers(false);
+    setIncludePerformance(true);
+    setPerformanceScope('all');
+    setIncludeRgb(true);
+    setRgbScope('all');
+    setIncludeKeymaps(true);
+    setKeymapScope('all');
+    setIncludeSettings(true);
+    setSettingsScope('all');
+    setFn1TargetSource('none');
+    setFn2TargetSource('none');
     setApplyTargetProfile(prof);
   };
 
+  const hasAnyApplySelection =
+    includePerformance ||
+    includeRgb ||
+    includeKeymaps ||
+    includeSettings ||
+    fn1TargetSource !== 'none' ||
+    (fnLayerCount >= 2 && fn2TargetSource !== 'none') ||
+    (Boolean(displayedApplyProfile?.gamepadProfile) && syncGamepad);
+
   const handleConfirmApply = async () => {
-    if (!applyTargetProfile || busy) return;
+    if (!applyTargetProfile || busy || !hasAnyApplySelection) return;
     const prof = applyTargetProfile;
     setApplyTargetProfile(null);
     await onApplyProfileToSlot(prof, {
       targetSlot: applySlot,
       syncNickname,
       syncGamepad: Boolean(prof.gamepadProfile) && syncGamepad,
-      includeFnLayers,
+      includePerformance,
+      performanceScope,
+      includeRgb,
+      rgbScope,
+      includeKeymaps,
+      keymapScope,
+      includeSettings,
+      settingsScope,
+      fnLayerMapping: {
+        fn1Target: fn1TargetSource,
+        fn2Target: fnLayerCount >= 2 ? fn2TargetSource : 'none',
+      },
     });
   };
 
@@ -374,7 +650,9 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
               <HardDrive className="h-4 w-4 text-amber-400" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-zinc-100">Onboard Hardware Slots (P1–P4)</h2>
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Onboard Hardware Slots ({maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`})
+              </h2>
               <p className="text-[11px] text-zinc-400">
                 Stored directly in keyboard flash for instant ~70 ms switching &amp; Automatic Game Switching.
               </p>
@@ -416,11 +694,21 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
           </div>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          {([0, 1, 2, 3] as const).map((slot) => {
+        <div
+          className={`grid gap-2.5 ${
+            maxProfiles === 1
+              ? 'grid-cols-1 max-w-sm'
+              : maxProfiles === 2
+                ? 'sm:grid-cols-2'
+                : maxProfiles === 3
+                  ? 'sm:grid-cols-3'
+                  : 'sm:grid-cols-2 xl:grid-cols-4'
+          }`}
+        >
+          {availableSlots.map((slot) => {
             const isActive = activeProfile === slot;
             const nickname = autoProfileConfig.profileNames[slot]?.trim();
-            const boundId = library.slotBindings[slot];
+            const boundId = activeSlotBindings[slot];
             const boundProfile = boundId ? profileById.get(boundId) ?? null : null;
             const ruleCount = autoRulesPerSlot[slot];
 
@@ -500,32 +788,37 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-400">
                   {library.profiles.length} saved
                 </span>
-                <span className="hidden rounded-full border border-zinc-800/80 bg-zinc-950/70 px-2 py-0.5 font-mono text-[9.5px] text-zinc-500 sm:inline-block">
-                  {hasNative ? '%APPDATA%\\Gauss' : 'Browser Storage'}
+                <span
+                  className={`hidden rounded-full border px-2 py-0.5 font-mono text-[9.5px] sm:inline-block ${
+                    isSimulator
+                      ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                      : 'border-zinc-800/80 bg-zinc-950/70 text-zinc-500'
+                  }`}
+                >
+                  {isSimulator
+                    ? 'Demo Sandbox (In-Memory)'
+                    : hasNative
+                      ? '%APPDATA%\\Gauss'
+                      : 'Browser Storage'}
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
-                Save unlimited full-keyboard snapshots (Hall actuation, RT, DKS/SOCD, keymaps, RGB &amp; Gamepad) and flash any profile to P1–P4 on demand.
+                Save unlimited full-keyboard snapshots (Hall actuation, RT, DKS/SOCD, keymaps, RGB &amp; Gamepad) and flash any profile to {maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`} on demand.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Tooltip content="Import a Gauss profile .json file into your local library (does not flash immediately)">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:bg-zinc-800 hover:text-sky-200 active:scale-95">
+            <Tooltip content="Import a Gauss profile via Share Code (GAUSS-PROF1:...) or .json file">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openImportModal}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:bg-zinc-800 hover:text-sky-200 active:scale-95 disabled:opacity-40"
+              >
                 <Upload className="h-3.5 w-3.5" />
-                Import .json
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void onImportProfileFile(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+                Import / Code
+              </button>
             </Tooltip>
             <button
               type="button"
@@ -548,7 +841,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search profiles, tags, or notes…"
+                placeholder="Search profiles, author, tags, or notes…"
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-8 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
               />
               {search && (
@@ -603,6 +896,39 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 </div>
               )}
 
+              {hasOtherBoardProfiles && (
+                <div
+                  ref={boardFilterPill.containerRef}
+                  className="relative flex items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+                >
+                  <SlidingPill
+                    rect={boardFilterPill.rect}
+                    className="rounded-lg bg-sky-500/20 ring-1 ring-inset ring-sky-500/40"
+                  />
+                  {(
+                    [
+                      { id: 'all', label: 'All Boards' },
+                      { id: 'current', label: 'This Board' },
+                    ] as const
+                  ).map((b) => {
+                    const active = boardFilter === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        data-sliding-active={active ? 'true' : undefined}
+                        onClick={() => setBoardFilter(b.id)}
+                        className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                          active ? 'text-sky-200' : 'text-zinc-500 hover:text-zinc-300'
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div
                 ref={sortPill.containerRef}
                 className="relative flex items-center gap-0.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
@@ -647,7 +973,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
             <p className="mt-1.5 max-w-md text-xs text-zinc-400">
               Save your current keyboard setup from <span className="font-mono text-zinc-200">P{activeProfile + 1}</span>{' '}
               to keep unlimited game, typing, and lighting profiles on your PC—then flash any of them into{' '}
-              <span className="font-mono text-zinc-200">P1–P4</span> whenever you want.
+              <span className="font-mono text-zinc-200">{maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`}</span> whenever you want.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               <button
@@ -659,20 +985,15 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 <Save className="h-3.5 w-3.5" />
                 Save Current Profile (P{activeProfile + 1})
               </button>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:text-sky-200 active:scale-95">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openImportModal}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 transition hover:border-sky-400 hover:text-sky-200 active:scale-95 disabled:opacity-40"
+              >
                 <Upload className="h-3.5 w-3.5" />
-                Import .json Backup
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void onImportProfileFile(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+                Import / Share Code
+              </button>
             </div>
           </div>
         ) : filteredProfiles.length === 0 ? (
@@ -683,6 +1004,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
               onClick={() => {
                 setSearch('');
                 setSelectedTag('ALL');
+                setBoardFilter('all');
               }}
               className="font-semibold text-amber-300 underline-offset-2 hover:underline"
             >
@@ -726,8 +1048,38 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                             {prof.name}
                           </h3>
                         </div>
-                        <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
-                          Updated {formatRelativeTime(prof.updatedAt)}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-zinc-500">
+                          {prof.author && (
+                            <span className="inline-flex max-w-[140px] items-center gap-1 font-sans text-[10.5px] text-zinc-400">
+                              <User className="h-2.5 w-2.5 shrink-0 text-zinc-500" />
+                              <span className="truncate">{prof.author}</span>
+                            </span>
+                          )}
+                          <span>Updated {formatRelativeTime(prof.updatedAt)}</span>
+                          {(hasOtherBoardProfiles ||
+                            (prof.snapshot.info?.deviceId ?? 2704) !== currentDeviceId) && (
+                            <span
+                              title={
+                                (prof.snapshot.info?.deviceId ?? 2704) !== currentDeviceId
+                                  ? `Saved on ${prof.snapshot.info?.productName || 'another board'} — can be cross-loaded to this keyboard`
+                                  : `Saved on ${prof.snapshot.info?.productName || 'this board'}`
+                              }
+                              className={`inline-flex max-w-[170px] items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-medium ${
+                                (prof.snapshot.info?.deviceId ?? 2704) !== currentDeviceId
+                                  ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                                  : 'border-zinc-800 bg-zinc-900/80 text-zinc-400'
+                              }`}
+                            >
+                              {(prof.snapshot.info?.deviceId ?? 2704) !== currentDeviceId ? (
+                                <ArrowRightLeft className="h-2.5 w-2.5 shrink-0" />
+                              ) : (
+                                <Keyboard className="h-2.5 w-2.5 shrink-0" />
+                              )}
+                              <span className="truncate">
+                                {prof.snapshot.info?.productName || 'Unknown Board'}
+                              </span>
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -886,7 +1238,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                         ) : (
                           <Layers className="h-3.5 w-3.5" />
                         )}
-                        Apply to P1–P4
+                        Apply to {maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`}
                       </button>
 
                       <div className="flex items-center gap-1">
@@ -924,11 +1276,25 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                             <Copy className="h-3.5 w-3.5" />
                           </button>
                         </Tooltip>
+                        <Tooltip content="Copy compact share code (for Discord, Reddit, chat)">
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickCopyShareCode(prof)}
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-sky-500/45 hover:text-sky-300 active:scale-95"
+                            aria-label="Copy share code"
+                          >
+                            {copiedId === prof.id ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Share2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </Tooltip>
                         <Tooltip content="Export profile as .json">
                           <button
                             type="button"
                             onClick={() => void onExportProfile(prof.id)}
-                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-sky-500/45 hover:text-sky-300 active:scale-95"
+                            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100 active:scale-95"
                             aria-label="Export JSON"
                           >
                             <Download className="h-3.5 w-3.5" />
@@ -963,6 +1329,8 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
         config={autoProfileConfig}
         hasNative={hasNative}
         isDesktop={isDesktop}
+        isSimulator={isSimulator}
+        maxProfiles={maxProfiles}
         onChangeConfig={onChangeAutoProfileConfig}
         onNotify={onNotify}
       />
@@ -1021,6 +1389,21 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
                   placeholder="e.g. Valorant Competitive"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
+                />
+              </div>
+
+              {/* Author */}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Author / Creator <span className="text-zinc-500">(optional, shown when shared)</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={draftAuthor}
+                  onChange={(e) => setDraftAuthor(e.target.value)}
+                  placeholder="Your name or handle"
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60"
                 />
               </div>
@@ -1219,7 +1602,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+            className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
               applyModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
             }`}
           >
@@ -1263,18 +1646,88 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
               </div>
             </div>
 
+            {/* Cross-Board / Capability Compatibility Breakdown */}
+            {applyCompat &&
+              (!applyCompat.isSameBoard ||
+                applyCompat.cannotTransfer.length > 0 ||
+                applyCompat.adaptations.length > 0) && (
+                <div
+                  className={`animate-panel-in mb-4 rounded-xl border p-3 text-[11px] ${
+                    applyCompat.cannotTransfer.length > 0
+                      ? 'border-amber-500/35 bg-amber-500/[0.06]'
+                      : 'border-sky-500/35 bg-sky-500/[0.06]'
+                  }`}
+                >
+                  <div className="mb-2 flex items-center gap-2 font-semibold text-zinc-100">
+                    {applyCompat.cannotTransfer.length > 0 ? (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    ) : (
+                      <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    )}
+                    <span className="truncate">
+                      {applyCompat.isSameBoard
+                        ? 'Hardware Compatibility Notes'
+                        : `Cross-Board Load: ${applyCompat.sourceBoardName} → ${applyCompat.targetBoardName}`}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 leading-relaxed">
+                    {applyCompat.canTransfer.length > 0 && (
+                      <div className="space-y-0.5">
+                        {applyCompat.canTransfer.map((item) => (
+                          <div key={item} className="flex items-start gap-1.5 text-emerald-300/95">
+                            <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
+                            <span>{item}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {applyCompat.adaptations.length > 0 && (
+                      <div className="space-y-0.5">
+                        {applyCompat.adaptations.map((item) => (
+                          <div key={item} className="flex items-start gap-1.5 text-sky-200/90">
+                            <Info className="mt-0.5 h-3 w-3 shrink-0 text-sky-400" />
+                            <span>{item}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {applyCompat.cannotTransfer.length > 0 && (
+                      <div className="space-y-0.5 border-t border-amber-500/20 pt-1.5">
+                        {applyCompat.cannotTransfer.map((item) => (
+                          <div key={item} className="flex items-start gap-1.5 text-amber-200/95">
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                            <span>{item}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
             {/* Target Slot Picker */}
             <div className="mb-4">
               <div className="mb-1.5 text-xs font-medium text-zinc-300">Target Onboard Slot</div>
               <div
                 ref={applySlotPill.containerRef}
-                className="relative grid grid-cols-4 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+                className={`relative grid gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1 ${
+                  maxProfiles === 1
+                    ? 'grid-cols-1'
+                    : maxProfiles === 2
+                      ? 'grid-cols-2'
+                      : maxProfiles === 3
+                        ? 'grid-cols-3'
+                        : 'grid-cols-4'
+                }`}
               >
                 <SlidingPill
                   rect={applySlotPill.rect}
                   className="rounded-lg bg-amber-500 shadow shadow-amber-500/25"
                 />
-                {([0, 1, 2, 3] as const).map((slot) => {
+                {availableSlots.map((slot) => {
                   const selected = applySlot === slot;
                   const nick = autoProfileConfig.profileNames[slot]?.trim();
                   return (
@@ -1298,6 +1751,200 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* What to Apply */}
+            <div className="mb-4">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-300">What to Apply</span>
+                <div className="flex items-center gap-2 text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncludePerformance(true);
+                      setIncludeRgb(true);
+                      setIncludeKeymaps(true);
+                      setIncludeSettings(true);
+                    }}
+                    className="font-medium text-amber-400/90 transition hover:text-amber-300"
+                  >
+                    Select All
+                  </button>
+                  <span className="text-zinc-700">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncludePerformance(false);
+                      setIncludeRgb(false);
+                      setIncludeKeymaps(false);
+                      setIncludeSettings(false);
+                      setFn1TargetSource('none');
+                      setFn2TargetSource('none');
+                      setSyncGamepad(false);
+                    }}
+                    className="font-medium text-zinc-400 transition hover:text-zinc-200"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {/* Hall & RT */}
+                <div
+                  className={`flex flex-col gap-2 rounded-xl border p-2.5 transition ${
+                    includePerformance
+                      ? 'border-amber-500/45 bg-amber-500/10 text-amber-200'
+                      : 'border-zinc-800 bg-zinc-950/75 text-zinc-400'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIncludePerformance((v) => !v)}
+                    className="flex items-start gap-2 text-left"
+                  >
+                    <span
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                        includePerformance
+                          ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                          : 'border-zinc-700 bg-zinc-900'
+                      }`}
+                    >
+                      {includePerformance && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold leading-tight">Hall &amp; RT</div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400/90">Actuation, RT, DKS, SOCD</div>
+                    </div>
+                  </button>
+                  {includePerformance && (
+                    <StudioSelect
+                      compact
+                      value={performanceScope}
+                      options={PERFORMANCE_SCOPE_OPTIONS}
+                      onChange={setPerformanceScope}
+                      ariaLabel="Hall & RT apply scope"
+                      className="w-full"
+                    />
+                  )}
+                </div>
+
+                {/* RGB Lighting */}
+                <div
+                  className={`flex flex-col gap-2 rounded-xl border p-2.5 transition ${
+                    includeRgb
+                      ? 'border-sky-500/45 bg-sky-500/10 text-sky-200'
+                      : 'border-zinc-800 bg-zinc-950/75 text-zinc-400'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIncludeRgb((v) => !v)}
+                    className="flex items-start gap-2 text-left"
+                  >
+                    <span
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                        includeRgb
+                          ? 'border-sky-400 bg-sky-500 text-zinc-950'
+                          : 'border-zinc-700 bg-zinc-900'
+                      }`}
+                    >
+                      {includeRgb && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold leading-tight">RGB Lighting</div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400/90">FX, Per-Key &amp; Side LED</div>
+                    </div>
+                  </button>
+                  {includeRgb && (
+                    <StudioSelect
+                      compact
+                      value={rgbScope}
+                      options={RGB_SCOPE_OPTIONS}
+                      onChange={setRgbScope}
+                      ariaLabel="RGB Lighting apply scope"
+                      className="w-full"
+                    />
+                  )}
+                </div>
+
+                {/* Base Keymap */}
+                <div
+                  className={`flex flex-col gap-2 rounded-xl border p-2.5 transition ${
+                    includeKeymaps
+                      ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-200'
+                      : 'border-zinc-800 bg-zinc-950/75 text-zinc-400'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIncludeKeymaps((v) => !v)}
+                    className="flex items-start gap-2 text-left"
+                  >
+                    <span
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                        includeKeymaps
+                          ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                          : 'border-zinc-700 bg-zinc-900'
+                      }`}
+                    >
+                      {includeKeymaps && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold leading-tight">Base Keymap</div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400/90">Base layer key bindings</div>
+                    </div>
+                  </button>
+                  {includeKeymaps && (
+                    <StudioSelect
+                      compact
+                      value={keymapScope}
+                      options={KEYMAP_SCOPE_OPTIONS}
+                      onChange={setKeymapScope}
+                      ariaLabel="Base Keymap apply scope"
+                      className="w-full"
+                    />
+                  )}
+                </div>
+
+                {/* Device Settings */}
+                <div
+                  className={`flex flex-col gap-2 rounded-xl border p-2.5 transition ${
+                    includeSettings
+                      ? 'border-violet-500/45 bg-violet-500/10 text-violet-200'
+                      : 'border-zinc-800 bg-zinc-950/75 text-zinc-400'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIncludeSettings((v) => !v)}
+                    className="flex items-start gap-2 text-left"
+                  >
+                    <span
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                        includeSettings
+                          ? 'border-violet-400 bg-violet-500 text-zinc-950'
+                          : 'border-zinc-700 bg-zinc-900'
+                      }`}
+                    >
+                      {includeSettings && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold leading-tight">Device Settings</div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400/90">Polling, OS, Win Lock</div>
+                    </div>
+                  </button>
+                  {includeSettings && (
+                    <StudioSelect
+                      compact
+                      value={settingsScope}
+                      options={SETTINGS_SCOPE_OPTIONS}
+                      onChange={setSettingsScope}
+                      ariaLabel="Device Settings apply scope"
+                      className="w-full"
+                    />
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1339,26 +1986,91 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/75 px-3 py-2.5">
-                <div>
-                  <div className="text-xs font-medium text-zinc-200">
-                    Overwrite global Fn1 / Fn2 layers
+              {/* Fn Layer Mapping (Source -> Target) */}
+              {(() => {
+                const hasFn1 = Object.keys(displayedApplyProfile.snapshot.keymaps?.fn1 ?? {}).length > 0;
+                const hasFn2 = Object.keys(displayedApplyProfile.snapshot.keymaps?.fn2 ?? {}).length > 0;
+                const fn1Options: StudioSelectOption<FnSourceChoice>[] = [
+                  { value: 'none', label: "Don't overwrite", description: 'Keep target Fn1 layer unchanged' },
+                  {
+                    value: 'fn1',
+                    label: 'Profile Fn1',
+                    hint: hasFn1 ? undefined : 'Empty',
+                    disabled: !hasFn1,
+                  },
+                  {
+                    value: 'fn2',
+                    label: 'Profile Fn2',
+                    hint: hasFn2 ? undefined : 'Empty',
+                    disabled: !hasFn2,
+                  },
+                ];
+                const fn2Options: StudioSelectOption<FnSourceChoice>[] = [
+                  { value: 'none', label: "Don't overwrite", description: 'Keep target Fn2 layer unchanged' },
+                  {
+                    value: 'fn2',
+                    label: 'Profile Fn2',
+                    hint: hasFn2 ? undefined : 'Empty',
+                    disabled: !hasFn2,
+                  },
+                  {
+                    value: 'fn1',
+                    label: 'Profile Fn1',
+                    hint: hasFn1 ? undefined : 'Empty',
+                    disabled: !hasFn1,
+                  },
+                ];
+                return (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 px-3 py-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-medium text-zinc-200">Fn Layer Mapping</div>
+                        <div className="text-[10.5px] text-zinc-500">
+                          Route profile Fn layers to target {fnLayerCount === 1 ? 'Fn1' : 'Fn1 / Fn2'} (shared across slots)
+                        </div>
+                      </div>
+                    </div>
+                    <div className={`grid gap-2 ${fnLayerCount >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      <div>
+                        <div className="mb-1 font-mono text-[10px] font-semibold text-zinc-400">
+                          Target Fn1 ←
+                        </div>
+                        <StudioSelect
+                          compact
+                          value={fn1TargetSource}
+                          options={fn1Options}
+                          onChange={setFn1TargetSource}
+                          ariaLabel="Source layer for Target Fn1"
+                          className="w-full"
+                        />
+                      </div>
+                      {fnLayerCount >= 2 ? (
+                        <div>
+                          <div className="mb-1 font-mono text-[10px] font-semibold text-zinc-400">
+                            Target Fn2 ←
+                          </div>
+                          <StudioSelect
+                            compact
+                            value={fn2TargetSource}
+                            options={fn2Options}
+                            onChange={setFn2TargetSource}
+                            ariaLabel="Source layer for Target Fn2"
+                            className="w-full"
+                          />
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-zinc-500">
+                          Target keyboard only supports a single Fn1 layer.
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[10.5px] text-zinc-500">
-                    V509 shares Fn1/Fn2 across all 4 slots; off by default to protect shared bindings
-                  </div>
-                </div>
-                <StudioSwitch
-                  checked={includeFnLayers}
-                  accent="sky"
-                  label="Overwrite global Fn1 / Fn2 layers"
-                  onChange={() => setIncludeFnLayers((v) => !v)}
-                />
-              </div>
+                );
+              })()}
             </div>
 
             <p className="mt-3.5 text-[10.5px] leading-relaxed text-zinc-500">
-              Only changed Hall, keymap &amp; RGB fields are written to flash (~1–2 s). Automatic Game Switching stays on instant onboard P1–P4 switching.
+              Only changed Hall, keymap &amp; RGB fields are written to flash (~1–2 s). Automatic Game Switching stays on instant onboard {maxProfiles === 1 ? 'P1' : `P1–P${maxProfiles}`} switching.
             </p>
 
             <div className="mt-4 flex justify-end gap-2">
@@ -1371,7 +2083,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !hasAnyApplySelection}
                 onClick={() => void handleConfirmApply()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 shadow shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
               >
@@ -1390,6 +2102,333 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
             </div>
           </div>
         </div>,
+          document.body
+        )}
+
+      {/* Share Modal (fallback when clipboard isn't available directly) */}
+      {shareModalPresence.mounted &&
+        displayedShareProfile &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm ${
+              shareModalPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            }`}
+            onPointerDown={(e) => {
+              backdropPointerDownRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+                setShareProfile(null);
+              }
+              backdropPointerDownRef.current = false;
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-md rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+                shareModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Share2 className="h-4 w-4 text-sky-400" />
+                  <h3 className="truncate text-sm font-semibold text-zinc-100">
+                    Share "{displayedShareProfile.name}"
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareProfile(null)}
+                  className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <textarea
+                readOnly
+                rows={4}
+                value={shareCode}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mb-3 w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-300 outline-none"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onExportProfile(displayedShareProfile.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 active:scale-95"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download JSON
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!shareCode}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(shareCode);
+                      setShareCodeCopied(true);
+                      onNotify(`Copied share code for "${displayedShareProfile.name}"`);
+                    } catch {
+                      // user can still copy from selected textarea
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  {shareCodeCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {shareCodeCopied ? 'Copied!' : 'Copy Share Code'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Import Profile Modal (Share Code OR JSON File) */}
+      {importModalPresence.mounted &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm ${
+              importModalPresence.exiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop'
+            }`}
+            onPointerDown={(e) => {
+              backdropPointerDownRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+                setImportOpen(false);
+              }
+              backdropPointerDownRef.current = false;
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#0d1017] p-5 shadow-2xl ${
+                importModalPresence.exiting ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <FolderPlus className="h-4 w-4 text-sky-400" />
+                  <h3 className="text-sm font-semibold text-zinc-100">Import Profile</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* File Drop Zone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setImportDragActive(true);
+                }}
+                onDragLeave={() => setImportDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setImportDragActive(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleImportFile(file);
+                }}
+                className={`mb-3 flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-4 text-center transition ${
+                  importDragActive
+                    ? 'border-sky-400 bg-sky-500/10'
+                    : 'border-zinc-700/80 bg-zinc-950/60 hover:border-zinc-600'
+                }`}
+              >
+                <input
+                  ref={importFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImportFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <p className="text-xs text-zinc-300">
+                  Drop a Gauss profile <span className="font-mono text-sky-300">.json</span> file here, or{' '}
+                  <button
+                    type="button"
+                    onClick={() => importFileInputRef.current?.click()}
+                    className="font-semibold text-amber-400 underline-offset-2 hover:underline"
+                  >
+                    browse files
+                  </button>
+                </p>
+              </div>
+
+              {/* Or Paste Share Code */}
+              <div className="mb-3">
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Or paste a Share Code (<span className="font-mono">GAUSS-PROF1:...</span>) or JSON
+                </label>
+                <textarea
+                  rows={3}
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder="GAUSS-PROF1:..."
+                  className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-200 placeholder-zinc-600 outline-none focus:border-sky-400/70"
+                />
+              </div>
+
+              {importError && (
+                <div className="animate-panel-in mb-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {importError}
+                </div>
+              )}
+
+              {/* Live Preview of Decoded Profile */}
+              {importPreview && importPreviewSummary && importPreviewCompat && (
+                <div className="animate-panel-in mb-4 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            importPreview.customColor
+                              ? ''
+                              : (ACCENT_STYLES[importPreview.color] ?? ACCENT_STYLES.amber).dot
+                          }`}
+                          style={
+                            importPreview.customColor
+                              ? { backgroundColor: importPreview.customColor }
+                              : undefined
+                          }
+                        />
+                        <div className="truncate text-xs font-semibold text-zinc-100">
+                          {importPreview.name}
+                        </div>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
+                        {importPreview.author && <span>by {importPreview.author}</span>}
+                        <span className="font-mono text-zinc-500">
+                          {importPreviewCompat.sourceBoardName}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                        importPreviewCompat.isSameBoard
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                          : 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                      }`}
+                    >
+                      {importPreviewCompat.isSameBoard
+                        ? 'Same Board'
+                        : `Cross-Board · ${importPreviewCompat.matchedCount}/${importPreviewCompat.targetTotalKeys} keys`}
+                    </span>
+                  </div>
+
+                  {importPreview.notes && (
+                    <p className="mb-2 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                      {importPreview.notes}
+                    </p>
+                  )}
+
+                  {importPreview.tags.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-1">
+                      {importPreview.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-1.5 border-t border-zinc-800/70 pt-2 font-mono text-[10px]">
+                    <span className="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-zinc-300">
+                      Act {importPreviewSummary.actuationLabel}
+                    </span>
+                    <span className="rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-sky-300">
+                      {importPreviewSummary.pollingShort}
+                    </span>
+                    {importPreviewSummary.rtCount > 0 && (
+                      <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                        RT {importPreviewSummary.rtCount === importPreviewSummary.totalKeys ? 'All' : `${importPreviewSummary.rtCount}k`}
+                      </span>
+                    )}
+                    {importPreviewSummary.socdCount > 0 && (
+                      <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+                        SOCD {importPreviewSummary.socdCount}
+                      </span>
+                    )}
+                    {importPreviewSummary.dksCount > 0 && (
+                      <span className="rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-violet-300">
+                        DKS {importPreviewSummary.dksCount}
+                      </span>
+                    )}
+                    {importPreviewSummary.modTapCount > 0 && (
+                      <span className="rounded-lg border border-teal-500/35 bg-teal-500/10 px-2 py-0.5 text-teal-300">
+                        MT {importPreviewSummary.modTapCount}
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2 py-0.5 text-zinc-400">
+                      {!importPreviewSummary.ledOff && (
+                        <span
+                          className="h-2 w-2 rounded-full border border-white/25"
+                          style={{ backgroundColor: importPreviewSummary.rgbHex }}
+                        />
+                      )}
+                      {importPreviewSummary.rgbLabel}
+                    </span>
+                    {importPreviewSummary.hasGamepad && (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-purple-500/40 bg-purple-500/15 px-2 py-0.5 text-purple-300">
+                        <Gamepad2 className="h-2.5 w-2.5" />
+                        Gamepad
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!importPreview || busy}
+                  onClick={() => {
+                    if (!importPreview) return;
+                    onImportProfile(importPreview);
+                    setImportOpen(false);
+                  }}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-100 transition hover:border-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  Save to Library
+                </button>
+                <button
+                  type="button"
+                  disabled={!importPreview || busy}
+                  onClick={() => {
+                    if (!importPreview) return;
+                    const saved = onImportProfile(importPreview);
+                    setImportOpen(false);
+                    openApplyModal(saved);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+                >
+                  <Layers className="h-3.5 w-3.5" /> Save &amp; Flash…
+                </button>
+              </div>
+            </div>
+          </div>,
           document.body
         )}
     </div>

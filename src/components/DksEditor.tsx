@@ -14,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  KEY_BY_IDX,
   formatUnitsMm,
   mmToUnits,
 } from '../data/ukIsoLayout';
@@ -44,11 +43,18 @@ interface DksEditorProps {
   selectedList: number[];
   primaryIdx: number | undefined;
   primaryCfg: KeyHallConfig | undefined;
+  primaryDefaultCode?: number;
+  disabledByMechanical?: boolean;
   keys: Record<number, KeyHallConfig>;
   liveTravel: Record<number, number>;
   settings: DeviceSettings;
   travelStepUnits: number;
   travelShiftMultiplier: number;
+  unitsPerMm?: number;
+  profileMaxTravelMm?: number;
+  supportsSwitchTypes?: boolean;
+  supportsFalsetouchGuard?: boolean;
+  isYc500?: boolean;
   osLayoutMap: Map<string, string>;
   busy: boolean;
   labelFor: (idx: number) => string;
@@ -58,6 +64,7 @@ interface DksEditorProps {
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
   onHydrateDksKey?: (keyIdx: number) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
@@ -132,11 +139,18 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   selectedList,
   primaryIdx,
   primaryCfg,
+  primaryDefaultCode = 0,
+  disabledByMechanical = false,
   keys,
   liveTravel,
   settings,
   travelStepUnits,
   travelShiftMultiplier,
+  unitsPerMm = 200,
+  profileMaxTravelMm,
+  supportsSwitchTypes = true,
+  supportsFalsetouchGuard = true,
+  isYc500 = false,
   osLayoutMap,
   busy,
   labelFor,
@@ -146,6 +160,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   onWriteActionSlot,
   onHydrateDksKey,
   onRestoreDefaultBaseKeys,
+  onRunHistoryGroup,
   onHoverFeature,
 }) => {
   const [draftShallow, setDraftShallow] = useState<number | null>(null);
@@ -167,9 +182,8 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   const rippleSeqRef = useRef(0);
 
   const hasSelection = Boolean(primaryCfg && primaryIdx !== undefined);
-  const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
   const isDksActive = primaryCfg?.mode === 2;
-  const controlsDisabled = busy || !hasSelection;
+  const controlsDisabled = busy || !hasSelection || disabledByMechanical;
 
   // Hydrate stored DKS actions & slots 1..3 from flash on demand when inspecting a key
   useEffect(() => {
@@ -215,28 +229,41 @@ export const DksEditor: React.FC<DksEditorProps> = ({
     }, 360);
   };
 
-  // Compute exact V509 hardware Stage 2 depth for the selected switch
+  // Compute exact hardware Stage 2 depth for the selected switch
   const { maxTravelUnits, deepUnits } = useMemo(
     () =>
       getDksDeepPointUnits(
         primaryCfg?.switchTypeId ?? 0x18,
-        primaryCfg?.bottomDeadzoneUnits ?? 20,
+        primaryCfg?.bottomDeadzoneUnits ?? mmToUnits(0.1, unitsPerMm),
         settings.antiJitter,
-        settings.stabilizerLevel
+        settings.stabilizerLevel,
+        unitsPerMm,
+        profileMaxTravelMm,
+        supportsSwitchTypes
       ),
     [
       primaryCfg?.switchTypeId,
       primaryCfg?.bottomDeadzoneUnits,
       settings.antiJitter,
       settings.stabilizerLevel,
+      unitsPerMm,
+      profileMaxTravelMm,
+      supportsSwitchTypes,
     ]
   );
 
   // Stage 1 must stay strictly below Stage 2 so the Shallow zone exists
-  const maxShallowUnits = Math.max(40, deepUnits - 40);
-  const rawShallowUnits = draftShallow ?? primaryCfg?.dksActuationUnits ?? 200;
-  const shownShallowUnits = Math.max(20, Math.min(maxShallowUnits, rawShallowUnits));
-  const shallowOutOfRange = Boolean(primaryCfg && primaryCfg.dksActuationUnits >= deepUnits - 20);
+  const minShallowMm = isYc500 ? 0.2 : 0.1;
+  const minShallowUnits = Math.max(1, mmToUnits(minShallowMm, unitsPerMm));
+  const gapUnits = Math.max(2, mmToUnits(0.2, unitsPerMm));
+  const defaultShallowUnits = mmToUnits(1.0, unitsPerMm);
+  const maxShallowUnits = Math.max(minShallowUnits * 2, deepUnits - gapUnits);
+  const restThresholdUnits = unitsPerMm <= 10 ? 0 : Math.max(1, mmToUnits(0.05, unitsPerMm));
+  const rawShallowUnits = draftShallow ?? primaryCfg?.dksActuationUnits ?? defaultShallowUnits;
+  const shownShallowUnits = Math.max(minShallowUnits, Math.min(maxShallowUnits, rawShallowUnits));
+  const shallowOutOfRange = Boolean(
+    primaryCfg && primaryCfg.dksActuationUnits >= deepUnits - minShallowUnits
+  );
 
   const currentTravelUnits = primaryIdx !== undefined ? (liveTravel[primaryIdx] ?? 0) : 0;
   const travelClampedUnits = Math.min(maxTravelUnits, Math.max(0, currentTravelUnits));
@@ -312,8 +339,8 @@ export const DksEditor: React.FC<DksEditorProps> = ({
         rtEnabled: false,
         socdPartnerIdx: 0xff,
       };
-      if (primaryCfg.dksActuationUnits >= deepUnits - 20) {
-        patch.dksActuationUnits = Math.min(200, maxShallowUnits);
+      if (primaryCfg.dksActuationUnits >= deepUnits - minShallowUnits) {
+        patch.dksActuationUnits = Math.min(defaultShallowUnits, maxShallowUnits);
       }
       await onUpdateKeys(selectedList, patch);
     }
@@ -340,67 +367,90 @@ export const DksEditor: React.FC<DksEditorProps> = ({
       patch.mode = 2;
       patch.rtEnabled = false;
       patch.socdPartnerIdx = 0xff;
-      if (primaryCfg.dksActuationUnits >= deepUnits - 20) {
-        patch.dksActuationUnits = Math.min(200, maxShallowUnits);
+      if (primaryCfg.dksActuationUnits >= deepUnits - minShallowUnits) {
+        patch.dksActuationUnits = Math.min(defaultShallowUnits, maxShallowUnits);
       }
     }
     await onUpdateKeys(selectedList, patch);
   };
 
   const applyPreset = async (kind: 'walkSprint' | 'doubleTap' | 'tapHold' | 'clear') => {
-    if (!primaryCfg || !primaryDef || selectedList.length === 0) return;
+    if (!primaryCfg || selectedList.length === 0) return;
 
-    if (kind === 'clear') {
-      await onUpdateKeys(selectedList, {
-        dksActions: [0, 0, 0, 0],
-      });
-      for (const s of [1, 2, 3] as const) {
-        if (getSlotCode(s) !== 0) {
-          await onWriteActionSlot(selectedList, s, 0);
+    const label =
+      kind === 'clear'
+        ? 'Clear DKS bindings'
+        : kind === 'walkSprint'
+          ? 'Apply Walk / Sprint DKS preset'
+          : kind === 'doubleTap'
+            ? 'Apply Double Tap DKS preset'
+            : 'Apply Light Tap / Deep Hold DKS preset';
+
+    const execute = async () => {
+      if (kind === 'clear') {
+        await onUpdateKeys(selectedList, {
+          dksActions: [0, 0, 0, 0],
+        });
+        for (const s of [1, 2, 3] as const) {
+          if (getSlotCode(s) !== 0) {
+            await onWriteActionSlot(selectedList, s, 0);
+          }
         }
+        return;
       }
-      return;
-    }
 
-    await unpairSocdPartnersIfNeeded();
+      await unpairSocdPartnersIfNeeded();
 
-    const baseCode = getSlotCode(0) || primaryDef.defaultCode;
-    if (getSlotCode(0) === 0 && baseCode !== 0) {
-      await onWriteActionSlot(selectedList, 0, baseCode);
-    }
+      const baseCode = getSlotCode(0) || primaryDefaultCode;
+      if (getSlotCode(0) === 0 && baseCode !== 0) {
+        await onWriteActionSlot(selectedList, 0, baseCode);
+      }
 
-    if (kind === 'walkSprint') {
-      await onWriteActionSlot(selectedList, 1, DKS_PRESETS.WALK_SPRINT.slot1Code);
-      await onUpdateKeys(selectedList, {
-        mode: 2,
-        rtEnabled: false,
-        socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(DKS_PRESETS.WALK_SPRINT.dksActuationUnits, maxShallowUnits),
-        dksActions: [...DKS_PRESETS.WALK_SPRINT.dksActions],
-      });
-    } else if (kind === 'doubleTap') {
-      await onUpdateKeys(selectedList, {
-        mode: 2,
-        rtEnabled: false,
-        socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(DKS_PRESETS.DOUBLE_TAP.dksActuationUnits, maxShallowUnits),
-        dksActions: [...DKS_PRESETS.DOUBLE_TAP.dksActions],
-      });
+      if (kind === 'walkSprint') {
+        await onWriteActionSlot(selectedList, 1, DKS_PRESETS.WALK_SPRINT.slot1Code);
+        await onUpdateKeys(selectedList, {
+          mode: 2,
+          rtEnabled: false,
+          socdPartnerIdx: 0xff,
+          dksActuationUnits: Math.min(
+            mmToUnits(DKS_PRESETS.WALK_SPRINT.dksActuationMm, unitsPerMm),
+            maxShallowUnits
+          ),
+          dksActions: [...DKS_PRESETS.WALK_SPRINT.dksActions],
+        });
+      } else if (kind === 'doubleTap') {
+        await onUpdateKeys(selectedList, {
+          mode: 2,
+          rtEnabled: false,
+          socdPartnerIdx: 0xff,
+          dksActuationUnits: Math.min(
+            mmToUnits(DKS_PRESETS.DOUBLE_TAP.dksActuationMm, unitsPerMm),
+            maxShallowUnits
+          ),
+          dksActions: [...DKS_PRESETS.DOUBLE_TAP.dksActions],
+        });
+      } else {
+        const slot1 = getSlotCode(1) || DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.slot1Code;
+        if (getSlotCode(1) === 0) {
+          await onWriteActionSlot(selectedList, 1, slot1);
+        }
+        await onUpdateKeys(selectedList, {
+          mode: 2,
+          rtEnabled: false,
+          socdPartnerIdx: 0xff,
+          dksActuationUnits: Math.min(
+            mmToUnits(DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActuationMm, unitsPerMm),
+            maxShallowUnits
+          ),
+          dksActions: [...DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActions],
+        });
+      }
+    };
+
+    if (onRunHistoryGroup) {
+      await onRunHistoryGroup(label, execute);
     } else {
-      const slot1 = getSlotCode(1) || DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.slot1Code;
-      if (getSlotCode(1) === 0) {
-        await onWriteActionSlot(selectedList, 1, slot1);
-      }
-      await onUpdateKeys(selectedList, {
-        mode: 2,
-        rtEnabled: false,
-        socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(
-          DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActuationUnits,
-          maxShallowUnits
-        ),
-        dksActions: [...DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActions],
-      });
+      await execute();
     }
   };
 
@@ -494,12 +544,12 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   const deepPct = Math.max(0, Math.min(100, (deepUnits / maxTravelUnits) * 100));
   const livePct = Math.max(0, Math.min(100, (travelClampedUnits / maxTravelUnits) * 100));
 
-  const formatDeltaMm = (units: number) => `${formatUnitsMm(units)} mm`;
+  const formatDeltaMm = (units: number) => `${formatUnitsMm(units, false, unitsPerMm)} mm`;
 
   const liveStageBadge =
     fullReleasePulse
       ? { label: '↑↑ Stage 4 · Full Release', cls: 'border-violet-400/70 bg-violet-500/20 text-violet-200' }
-      : travelClampedUnits <= 10
+      : travelClampedUnits <= restThresholdUnits
         ? { label: 'Rest', cls: 'border-zinc-800 bg-zinc-950 text-zinc-500' }
         : liveFwState === 1
           ? { label: '↓ Stage 1 · Light', cls: 'border-sky-400/60 bg-sky-500/15 text-sky-200' }
@@ -509,7 +559,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
               ? { label: '↑ Stage 3 · Partial', cls: 'border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-200' }
               : { label: '↑↑ Stage 4 · Released', cls: 'border-zinc-700 bg-zinc-900 text-zinc-300' };
 
-  const disabledCardClass = !hasSelection ? 'opacity-50 grayscale-[30%] select-none' : '';
+  const disabledCardClass = !hasSelection || disabledByMechanical ? 'opacity-50 grayscale-[30%] select-none' : '';
 
   return (
     <div
@@ -614,15 +664,15 @@ export const DksEditor: React.FC<DksEditorProps> = ({
       {shallowOutOfRange && primaryCfg && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
           <span>
-            This key&apos;s stored DKS Shallow Point ({formatUnitsMm(primaryCfg.dksActuationUnits)} mm) is at or below
-            bottom-out ({formatUnitsMm(deepUnits)} mm), which prevents Stage 1 from triggering cleanly.
+            This key&apos;s stored DKS Shallow Point ({formatUnitsMm(primaryCfg.dksActuationUnits, false, unitsPerMm)} mm) is at or below
+            bottom-out ({formatUnitsMm(deepUnits, false, unitsPerMm)} mm), which prevents Stage 1 from triggering cleanly.
           </span>
           <button
             type="button"
             disabled={controlsDisabled}
             onClick={() =>
               void onUpdateKeys(selectedList, {
-                dksActuationUnits: Math.min(200, maxShallowUnits),
+                dksActuationUnits: Math.min(defaultShallowUnits, maxShallowUnits),
               })
             }
             className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-zinc-950 hover:bg-amber-300"
@@ -641,15 +691,21 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                 Stage 1 Shallow Actuation
               </span>
               <span className="font-mono text-sm font-bold tabular-nums text-sky-300">
-                {formatUnitsMm(shownShallowUnits, true)}{' '}
+                {formatUnitsMm(shownShallowUnits, true, unitsPerMm)}{' '}
                 <span className="text-[11px] font-normal text-zinc-500">mm</span>
               </span>
               <span className="text-zinc-700">·</span>
-              <Tooltip content="Stock V509 firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm with Falsetouch Guard OFF)">
+              <Tooltip
+                content={
+                  supportsFalsetouchGuard
+                    ? 'Firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm with Falsetouch Guard OFF)'
+                    : 'Firmware fixes Stage 2 (Bottom-Out) at maxTravel − 0.30 mm (or shallower if Bottom Deadzone exceeds 0.30 mm)'
+                }
+              >
                 <span className="inline-flex cursor-help items-center gap-1 text-[11px] text-zinc-400">
                   Stage 2 Bottom-Out:{' '}
                   <strong className="font-mono text-violet-300">
-                    {formatUnitsMm(deepUnits)} mm
+                    {formatUnitsMm(deepUnits, false, unitsPerMm)} mm
                   </strong>
                   <Info className="h-3 w-3 text-zinc-500" />
                 </span>
@@ -660,7 +716,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
               {hasSelection && (
                 <span className="font-mono text-[11px] tabular-nums text-zinc-400">
                   Live:{' '}
-                  <strong className="text-sky-300">{formatUnitsMm(travelClampedUnits)} mm</strong>
+                  <strong className="text-sky-300">{formatUnitsMm(travelClampedUnits, false, unitsPerMm)} mm</strong>
                 </span>
               )}
               <span
@@ -697,7 +753,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
               style={{ left: `${shallowPct}%` }}
             >
               <span className="absolute left-1.5 top-1 whitespace-nowrap rounded bg-zinc-950/90 px-1 py-px font-mono text-[9px] font-bold text-sky-300">
-                ↓ {formatUnitsMm(shownShallowUnits)}
+                ↓ {formatUnitsMm(shownShallowUnits, false, unitsPerMm)}
               </span>
             </div>
 
@@ -707,7 +763,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
               style={{ left: `${deepPct}%` }}
             >
               <span className="absolute right-1.5 bottom-1 whitespace-nowrap rounded bg-zinc-950/90 px-1 py-px font-mono text-[9px] font-bold text-violet-300">
-                ↓↓ {formatUnitsMm(deepUnits)}
+                ↓↓ {formatUnitsMm(deepUnits, false, unitsPerMm)}
               </span>
             </div>
 
@@ -716,12 +772,12 @@ export const DksEditor: React.FC<DksEditorProps> = ({
               0.0
             </span>
             <span className="pointer-events-none absolute right-1.5 top-1 font-mono text-[9px] text-zinc-600">
-              {formatUnitsMm(maxTravelUnits)} mm
+              {formatUnitsMm(maxTravelUnits, false, unitsPerMm)} mm
             </span>
           </div>
 
           <CommitSlider
-            min={20}
+            min={minShallowUnits}
             max={maxShallowUnits}
             step={1}
             stepperStep={travelStepUnits}
@@ -730,14 +786,14 @@ export const DksEditor: React.FC<DksEditorProps> = ({
             accent="violet"
             showSteppers
             disabled={controlsDisabled}
-            value={Math.min(maxShallowUnits, primaryCfg?.dksActuationUnits ?? 200)}
+            value={Math.min(maxShallowUnits, primaryCfg?.dksActuationUnits ?? defaultShallowUnits)}
             onDraftChange={setDraftShallow}
             onCommit={(v) => void onUpdateKeys(selectedList, { dksActuationUnits: v })}
           />
 
           <div className="mt-2.5 flex flex-wrap items-center gap-1">
-            {SHALLOW_PRESET_PILLS_MM.filter((mm) => mmToUnits(mm) <= maxShallowUnits).map((mm) => {
-              const u = mmToUnits(mm);
+            {SHALLOW_PRESET_PILLS_MM.filter((mm) => mmToUnits(mm, unitsPerMm) <= maxShallowUnits).map((mm) => {
+              const u = mmToUnits(mm, unitsPerMm);
               const active = hasSelection && shownShallowUnits === u;
               return (
                 <button
@@ -784,11 +840,11 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                   const Icon = col.icon;
                   const depthMm =
                     col.stage === 0 || col.stage === 3
-                      ? formatUnitsMm(shownShallowUnits)
-                      : formatUnitsMm(deepUnits);
+                      ? formatUnitsMm(shownShallowUnits, false, unitsPerMm)
+                      : formatUnitsMm(deepUnits, false, unitsPerMm);
                   const isLiveCol =
                     (col.stage === 3 && fullReleasePulse) ||
-                    (travelClampedUnits > 10 &&
+                    (travelClampedUnits > restThresholdUnits &&
                       ((col.stage === 0 && liveFwState === 1) ||
                         (col.stage === 1 && liveFwState === 2) ||
                         (col.stage === 2 && liveFwState === 3)));
@@ -834,7 +890,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
                 const missingBinding = hasActions && code === 0;
                 const isHoldingNow =
                   hasSelection &&
-                  travelClampedUnits > 10 &&
+                  travelClampedUnits > restThresholdUnits &&
                   isDksRowHoldingInState(primaryCfg?.dksActions[slot] ?? 0, liveFwState);
                 const isRowTapPulsing = ((tapPulseNodes >>> (slot * 4)) & 0x0f) !== 0;
                 const rowFiring = isHoldingNow || isRowTapPulsing;

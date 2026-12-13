@@ -9,7 +9,9 @@ import {
   type HidTransactRequest,
 } from './desktopHid';
 import { decodeMacroSlot, encodeMacroSlot } from './macroCodec';
+import { getLinkConnectionType } from './rongyuan/wirelessLink';
 import type {
+  BatteryStatus,
   DeviceHardwareEvent,
   DeviceInfo,
   DeviceSettings,
@@ -195,9 +197,15 @@ function createWebHidLink(): HidLink {
 }
 
 export class AkkoV509Transport implements KeyboardTransport {
-  private link: HidLink = isTauriDesktop()
-    ? createTauriHidLink(TELEMETRY_REPORT_ID)
-    : createWebHidLink();
+  private link: HidLink;
+  private preopened: boolean;
+
+  constructor(preopenedLink?: HidLink) {
+    this.preopened = Boolean(preopenedLink);
+    this.link =
+      preopenedLink ??
+      (isTauriDesktop() ? createTauriHidLink(TELEMETRY_REPORT_ID) : createWebHidLink());
+  }
   private queue: Promise<unknown> = Promise.resolve();
   private logListeners = new Set<(entry: PacketLogEntry) => void>();
   private hwEventListeners = new Set<(ev: DeviceHardwareEvent) => void>();
@@ -244,6 +252,18 @@ export class AkkoV509Transport implements KeyboardTransport {
   onHardwareEvent(cb: (ev: DeviceHardwareEvent) => void): () => void {
     this.hwEventListeners.add(cb);
     return () => this.hwEventListeners.delete(cb);
+  }
+
+  async getBatteryStatus(): Promise<BatteryStatus | null> {
+    const src = this.link.batterySource;
+    if (!src) return null;
+    return src.refreshBattery();
+  }
+
+  onBatteryChange(cb: (status: BatteryStatus) => void): () => void {
+    const src = this.link.batterySource;
+    if (!src) return () => {};
+    return src.onBatteryChange(cb);
   }
 
   private emitHwEvent(ev: DeviceHardwareEvent) {
@@ -323,14 +343,25 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   async connect(): Promise<DeviceInfo> {
-    if (!isTauriDesktop()) {
+    if (this.preopened && this.link.isOpen) {
+      this.link.setReportHandler?.((bytes) => this.handleReport5(bytes));
+      return this.readDeviceInfo();
+    }
+    if (!this.preopened && !isTauriDesktop()) {
       const useHelper = isHelperConnected() || (await probeHelper(250));
       this.link = useHelper
         ? createHelperHidLink(TELEMETRY_REPORT_ID)
         : createWebHidLink();
     }
     await this.link.open((bytes) => this.handleReport5(bytes));
-    return this.readDeviceInfo();
+    const info = await this.readDeviceInfo();
+    if (info.deviceId !== 2704) {
+      await this.link.close().catch(() => {});
+      throw new Error(
+        `Device ID mismatch for AkkoV509Transport: expected 2704 (MOD007S V3 HE / YOTD V2), got ${info.deviceId}.`
+      );
+    }
+    return info;
   }
 
   async disconnect(): Promise<void> {
@@ -622,7 +653,8 @@ export class AkkoV509Transport implements KeyboardTransport {
   }
 
   private parseDeviceInfo(r: Uint8Array): DeviceInfo {
-    const deviceId = r[1] | (r[2] << 8);
+    const deviceId =
+      ((r[1] ?? 0) | ((r[2] ?? 0) << 8) | ((r[3] ?? 0) << 16) | ((r[4] ?? 0) << 24)) >>> 0;
     const resolvedId = deviceId || 2704;
     const fwVerNum = r[7] | (r[8] << 8);
     const validVer = r[0] === 0x8f && fwVerNum >= 0x100 && fwVerNum <= 0x9999;
@@ -641,6 +673,35 @@ export class AkkoV509Transport implements KeyboardTransport {
       firmwareVersion: validVer ? `V${fwVerNum.toString(16).toUpperCase()}` : 'V509',
       protocolType: 'akko-v509',
       productName,
+      travelMultiplier: 200,
+      layoutMode: 'mod007-iso',
+      boardTier: 'proven',
+      company: 'akko',
+      vid: this.link.vid ?? AKKO_VID,
+      pid: this.link.pid ?? AKKO_PID,
+      connectionType: getLinkConnectionType(this.link),
+      profileMaxTravelMm: 3.55,
+      precisionStepMm: 0.005,
+      capabilities: {
+        allowBootloader: true,
+        requiresCalibrationWarning: false,
+        usbWiredOnly: true,
+        supportsSocd: true,
+        supportsTopDeadzone: true,
+        supportsSwitchTypes: true,
+        supportsRtStabilizer: true,
+        supportsFalsetouchGuard: true,
+        supportsPollingRate: true,
+        maxProfiles: 4,
+        fnLayerCount: 2,
+        supportsSideLed: false,
+        supportsWireless: false,
+        supportsRawAdc: true,
+        calibrationAdcThreshold: 500,
+        calibrationTopDwellMs: 300,
+        supportsPerKeyRgb: true,
+        modTapTickMs: 5,
+      },
     };
   }
 

@@ -1,7 +1,31 @@
 //! Lightweight pure-Win32 GDI dark rounded OSD toast (zero WebView2 overhead, click-through, no focus steal).
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsdKind {
+    Gamepad,
+    Profile,
+    Battery,
+}
+
+impl Default for OsdKind {
+    fn default() -> Self {
+        Self::Gamepad
+    }
+}
+
+impl OsdKind {
+    pub fn from_str_opt(s: Option<&str>) -> Self {
+        match s.map(|v| v.to_ascii_lowercase()).as_deref() {
+            Some("profile") => Self::Profile,
+            Some("battery") => Self::Battery,
+            _ => Self::Gamepad,
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win_osd {
+    use super::OsdKind;
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,11 +57,13 @@ mod win_osd {
     const FW_NORMAL: i32 = 400;
     const CLEARTYPE_QUALITY: u32 = 5;
     const DT_LEFT: u32 = 0x0000;
+    const DT_CENTER: u32 = 0x0001;
     const DT_SINGLELINE: u32 = 0x0020;
     const DT_END_ELLIPSIS: u32 = 0x8000;
     const DT_VCENTER: u32 = 0x0004;
+    const DT_NOPREFIX: u32 = 0x0800;
 
-    const OSD_W: i32 = 328;
+    const OSD_W: i32 = 342;
     const OSD_H: i32 = 72;
 
     #[repr(C)]
@@ -166,7 +192,6 @@ mod win_osd {
             w: i32,
             h: i32,
         ) -> i32;
-        fn Ellipse(hdc: *mut c_void, left: i32, top: i32, right: i32, bottom: i32) -> i32;
         fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
         fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
         fn CreateFontW(
@@ -197,6 +222,8 @@ mod win_osd {
         title: String,
         subtitle: String,
         active: bool,
+        kind: OsdKind,
+        badge_text: Option<String>,
     }
 
     static OSD_HWND: AtomicU64 = AtomicU64::new(0);
@@ -261,41 +288,78 @@ mod win_osd {
                     .unwrap_or_default();
 
                 let bg_brush = CreateSolidBrush(rgb(13, 16, 23));
-                let border_color = if content.active {
-                    rgb(45, 212, 191)
-                } else {
-                    rgb(63, 63, 70)
-                };
+                let (border_color, badge_bg_col, accent_col, pill_bg_col, pill_txt_col, glyph, default_badge) =
+                    match content.kind {
+                        OsdKind::Battery => (
+                            rgb(245, 158, 11),
+                            rgb(69, 39, 10),
+                            rgb(252, 211, 77),
+                            rgb(251, 191, 36),
+                            rgb(9, 9, 11),
+                            "\u{E850}", // BatteryLow
+                            "LOW",
+                        ),
+                        OsdKind::Profile => (
+                            rgb(56, 189, 248),
+                            rgb(12, 54, 78),
+                            rgb(125, 211, 252),
+                            rgb(56, 189, 248),
+                            rgb(9, 9, 11),
+                            "\u{E81E}", // Layers / MapLayers
+                            "AUTO",
+                        ),
+                        OsdKind::Gamepad => {
+                            if content.active {
+                                (
+                                    rgb(52, 211, 153),
+                                    rgb(19, 78, 74),
+                                    rgb(52, 211, 153),
+                                    rgb(52, 211, 153),
+                                    rgb(9, 9, 11),
+                                    "\u{E7FC}", // Game
+                                    "ON",
+                                )
+                            } else {
+                                (
+                                    rgb(63, 63, 70),
+                                    rgb(30, 32, 40),
+                                    rgb(161, 161, 170),
+                                    rgb(24, 24, 27),
+                                    rgb(161, 161, 170),
+                                    "\u{E7FC}", // Game
+                                    "OFF",
+                                )
+                            }
+                        }
+                    };
                 let border_pen = CreatePen(PS_SOLID, s(2).max(1), border_color);
                 let old_brush = SelectObject(hdc, bg_brush);
                 let old_pen = SelectObject(hdc, border_pen);
                 RoundRect(hdc, 1, 1, w - 1, h - 1, s(16), s(16));
 
                 // Left accent badge circle
-                let badge_bg = if content.active {
-                    CreateSolidBrush(rgb(19, 78, 74))
-                } else {
-                    CreateSolidBrush(rgb(30, 32, 40))
-                };
+                let badge_bg = CreateSolidBrush(badge_bg_col);
                 let badge_pen = CreatePen(PS_SOLID, 1, border_color);
                 SelectObject(hdc, badge_bg);
                 SelectObject(hdc, badge_pen);
-                Ellipse(hdc, s(16), s(18), s(52), s(54));
+                RoundRect(hdc, s(15), s(17), s(53), s(55), s(12), s(12));
 
-                let dot_color = if content.active {
-                    rgb(45, 212, 191)
-                } else {
-                    rgb(161, 161, 170)
-                };
-                let dot_brush = CreateSolidBrush(dot_color);
-                let dot_pen = CreatePen(PS_SOLID, 1, dot_color);
-                SelectObject(hdc, dot_brush);
-                SelectObject(hdc, dot_pen);
-                Ellipse(hdc, s(28), s(30), s(40), s(42));
+                // Right status pill
+                let pill_w = s(50);
+                let pill_l = w - s(14) - pill_w;
+                let pill_r = w - s(14);
+                let pill_t = s(25);
+                let pill_b = s(47);
+                let pill_bg = CreateSolidBrush(pill_bg_col);
+                let pill_pen = CreatePen(PS_SOLID, 1, border_color);
+                SelectObject(hdc, pill_bg);
+                SelectObject(hdc, pill_pen);
+                RoundRect(hdc, pill_l, pill_t, pill_r, pill_b, s(18), s(18));
 
-                // Text
+                // Text & icon glyphs
                 SetBkMode(hdc, TRANSPARENT_BK);
                 let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+                let icon_face: Vec<u16> = "Segoe MDL2 Assets\0".encode_utf16().collect();
                 let font_title = CreateFontW(
                     -s(15),
                     0,
@@ -328,8 +392,58 @@ mod win_osd {
                     0,
                     face.as_ptr(),
                 );
+                let font_badge = CreateFontW(
+                    -s(11),
+                    0,
+                    0,
+                    0,
+                    700,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    CLEARTYPE_QUALITY,
+                    0,
+                    face.as_ptr(),
+                );
+                let font_icon = CreateFontW(
+                    -s(16),
+                    0,
+                    0,
+                    0,
+                    FW_NORMAL,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    CLEARTYPE_QUALITY,
+                    0,
+                    icon_face.as_ptr(),
+                );
 
-                let old_font = SelectObject(hdc, font_title);
+                let old_font = SelectObject(hdc, font_icon);
+                SetTextColor(hdc, accent_col);
+                let glyph_w: Vec<u16> = glyph.encode_utf16().chain(std::iter::once(0)).collect();
+                let mut rc_icon = Rect {
+                    left: s(15),
+                    top: s(17),
+                    right: s(53),
+                    bottom: s(55),
+                };
+                DrawTextW(
+                    hdc,
+                    glyph_w.as_ptr(),
+                    (glyph_w.len() - 1) as i32,
+                    &mut rc_icon,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                );
+
+                let text_right = pill_l - s(10);
+                SelectObject(hdc, font_title);
                 SetTextColor(hdc, rgb(244, 244, 245));
                 if !content.title.is_empty() {
                     let title_w: Vec<u16> = content
@@ -340,7 +454,7 @@ mod win_osd {
                     let mut rc_title = Rect {
                         left: s(64),
                         top: s(15),
-                        right: w - s(16),
+                        right: text_right,
                         bottom: s(37),
                     };
                     DrawTextW(
@@ -348,7 +462,7 @@ mod win_osd {
                         title_w.as_ptr(),
                         (title_w.len() - 1) as i32,
                         &mut rc_title,
-                        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
                 }
 
@@ -363,7 +477,7 @@ mod win_osd {
                     let mut rc_sub = Rect {
                         left: s(64),
                         top: s(37),
-                        right: w - s(16),
+                        right: text_right,
                         bottom: s(57),
                     };
                     DrawTextW(
@@ -371,17 +485,45 @@ mod win_osd {
                         sub_w.as_ptr(),
                         (sub_w.len() - 1) as i32,
                         &mut rc_sub,
-                        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
                 }
+
+                let badge_label = content
+                    .badge_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_badge);
+                SelectObject(hdc, font_badge);
+                SetTextColor(hdc, pill_txt_col);
+                let badge_w: Vec<u16> = badge_label
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mut rc_pill = Rect {
+                    left: pill_l,
+                    top: pill_t,
+                    right: pill_r,
+                    bottom: pill_b,
+                };
+                DrawTextW(
+                    hdc,
+                    badge_w.as_ptr(),
+                    (badge_w.len() - 1) as i32,
+                    &mut rc_pill,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                );
 
                 SelectObject(hdc, old_font);
                 SelectObject(hdc, old_brush);
                 SelectObject(hdc, old_pen);
                 DeleteObject(font_title);
                 DeleteObject(font_sub);
-                DeleteObject(dot_brush);
-                DeleteObject(dot_pen);
+                DeleteObject(font_badge);
+                DeleteObject(font_icon);
+                DeleteObject(pill_bg);
+                DeleteObject(pill_pen);
                 DeleteObject(badge_bg);
                 DeleteObject(badge_pen);
                 DeleteObject(bg_brush);
@@ -444,7 +586,13 @@ mod win_osd {
         }
     }
 
-    pub fn show(title: String, subtitle: String, active: bool) {
+    pub fn show(
+        title: String,
+        subtitle: String,
+        active: bool,
+        kind: OsdKind,
+        badge_text: Option<String>,
+    ) {
         let hwnd = OSD_HWND.load(Ordering::Relaxed) as usize;
         if hwnd == 0 {
             return;
@@ -454,6 +602,8 @@ mod win_osd {
                 title,
                 subtitle,
                 active,
+                kind,
+                badge_text,
             });
         }
         let seq = OSD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -477,8 +627,18 @@ pub fn init_on_main_thread() {
 }
 
 pub fn show(title: String, subtitle: String, active: bool) {
+    show_with_kind(title, subtitle, active, OsdKind::Gamepad, None);
+}
+
+pub fn show_with_kind(
+    title: String,
+    subtitle: String,
+    active: bool,
+    kind: OsdKind,
+    badge_text: Option<String>,
+) {
     #[cfg(windows)]
-    win_osd::show(title, subtitle, active);
+    win_osd::show(title, subtitle, active, kind, badge_text);
     #[cfg(not(windows))]
-    let _ = (title, subtitle, active);
+    let _ = (title, subtitle, active, kind, badge_text);
 }

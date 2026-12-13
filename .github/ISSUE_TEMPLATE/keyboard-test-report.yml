@@ -1,0 +1,116 @@
+name: Keyboard Test Report
+description: Report test results (working, partial, or broken) for a keyboard model
+title: "[Board Test] "
+labels: ["board-test"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing **Gauss** on your keyboard! Both **"everything works"** and **"something broke"** reports are welcome — working reports help promote your board to **Proven** in `COMPATIBILITY.md`.
+        See the full step-by-step checklist in [TESTING.md](https://github.com/ItzBrooksFTW/gauss/blob/main/TESTING.md).
+
+  - type: input
+    id: model
+    attributes:
+      label: Keyboard Model & Physical Layout
+      description: Exact model name, revision/variant, and layout (ANSI / ISO / JIS).
+      placeholder: e.g. MonsGeek M1 V5 TMR ISO, Akko 5087V5 HE ANSI
+    validations:
+      required: true
+
+  - type: input
+    id: dev_id
+    attributes:
+      label: Firmware dev_id
+      description: Shown on the Connect screen, Diagnostics, or About → Copy System Info.
+      placeholder: e.g. 3900
+    validations:
+      required: false
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware Version
+      description: Shown in Gauss Diagnostics or About (e.g. V509, V104).
+      placeholder: e.g. V104
+    validations:
+      required: false
+
+  - type: input
+    id: vid_pid
+    attributes:
+      label: USB VID:PID
+      description: Shown on the Connect screen or About → Copy System Info.
+      placeholder: e.g. 0x38EE:0x0001
+    validations:
+      required: false
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection Mode Tested
+      options:
+        - USB Wired
+        - 2.4 GHz Wireless Dongle
+        - Bluetooth
+        - Multiple (specify below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app_mode
+    attributes:
+      label: Gauss Runtime Mode
+      options:
+        - Web Only (WebHID)
+        - Web + Gauss Helper
+        - Gauss Desktop (.exe)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Overall Result
+      options:
+        - All Tested Features Working
+        - Partial (connects, some issues)
+        - Does Not Connect / Crash
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Features Verified Working
+      description: Check everything that worked cleanly on your board.
+      options:
+        - label: Connects & detects correct model/layout
+        - label: Key matrix alignment (every physical key matches the visual layout)
+        - label: Live analog travel readout (USB wired)
+        - label: Profile switching (P1–P4 / P1–P2)
+        - label: Actuation & Rapid Trigger read/write + persists after replug
+        - label: Main RGB & Per-Key RGB (and Side LED if equipped)
+        - label: Keymap remapping (Base / Fn1 / Fn2) & Restore Default
+        - label: Advanced Keys (SOCD / DKS / Mod-Tap / Toggle)
+        - label: Onboard Macros
+        - label: Hall Calibration (USB wired)
+        - label: Hybrid Mechanical Switch / Onboard Screen / Wireless Battery (if applicable)
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Issues Found / Notes
+      description: Describe any swapped keys, wrong values, timeouts, or quirks — or note "Everything worked!" if there were no issues.
+      placeholder: What happened vs. what you expected?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: System Info, Packet Log, or Screenshots
+      description: Optional — paste About → Copy System Info, Hex Packet Log (>_ button), browser F12 console errors, or drag/paste screenshots here.
+      render: text
+    validations:
+      required: false

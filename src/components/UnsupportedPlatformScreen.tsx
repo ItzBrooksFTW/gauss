@@ -30,8 +30,8 @@ export function UnsupportedPlatformScreen({
         </h1>
 
         <p className="mx-auto mb-6 max-w-md text-sm text-zinc-400">
-          Gauss is a desktop hardware configurator for the{' '}
-          <strong className="text-zinc-200">Akko MOD007S V3 HE / YOTD V2</strong> and cannot be
+          Gauss is a desktop hardware configurator for{' '}
+          <strong className="text-zinc-200">Akko &amp; MonsGeek Hall-Effect keyboards</strong> and cannot be
           used on phones, tablets, or other non-PC devices.
         </p>
 

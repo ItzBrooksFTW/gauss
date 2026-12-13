@@ -3,7 +3,6 @@
 //! Shown without activation (WS_EX_NOACTIVATE) so the Windows 11 tray overflow flyout stays open.
 
 use crate::config::get_autostart;
-use crate::hid::HidManager;
 use crate::updater::{UpdatePhase, UpdateSnapshot};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -67,6 +66,7 @@ const DT_END_ELLIPSIS: u32 = 0x8000;
 // Layout in logical pixels @ 96 DPI (scaled per-monitor at paint time)
 const W: f32 = 304.0;
 const H_BASE: f32 = 352.0;
+const KNOB_ROW_H: f32 = 48.0;
 const UPDATE_EXTRA_H: f32 = 58.0;
 const BTN_Y_BASE: f32 = 302.0;
 const QUIT_W: f32 = 104.0;
@@ -300,7 +300,9 @@ static DWM_ROUNDED: AtomicBool = AtomicBool::new(false);
 static GDIP_TOKEN: AtomicUsize = AtomicUsize::new(0);
 static ICON_HANDLE: AtomicUsize = AtomicUsize::new(0);
 static ICON_PX: AtomicI32 = AtomicI32::new(0);
+static LAST_SHOWN_KNOB_CARD: AtomicBool = AtomicBool::new(true);
 static LAST_SHOWN_UPDATE_CARD: AtomicBool = AtomicBool::new(false);
+static LAST_MAX_PROFILES: AtomicU32 = AtomicU32::new(4);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -351,49 +353,104 @@ fn has_update_card() -> bool {
         .unwrap_or(false)
 }
 
-fn popup_h(show_update: bool) -> f32 {
+fn has_knob_card() -> bool {
+    crate::GLOBAL_STATE
+        .get()
+        .and_then(|st| st.config.lock().ok().map(|g| g.has_knob))
+        .unwrap_or(true)
+}
+
+fn popup_h(show_knob: bool, show_update: bool) -> f32 {
+    let mut h = H_BASE;
+    if !show_knob {
+        h -= KNOB_ROW_H;
+    }
     if show_update {
-        H_BASE + UPDATE_EXTRA_H
-    } else {
-        H_BASE
+        h += UPDATE_EXTRA_H;
+    }
+    h
+}
+
+fn max_profiles_count() -> usize {
+    crate::GLOBAL_STATE
+        .get()
+        .and_then(|st| st.config.lock().ok().map(|g| g.max_profiles.clamp(1, 4) as usize))
+        .unwrap_or(4)
+}
+
+fn gamepad_is_available() -> bool {
+    if !KB_CONNECTED.load(Ordering::Relaxed) {
+        return false;
+    }
+    if let Some(st) = crate::GLOBAL_STATE.get() {
+        if st.hid.is_open() && !st.hid.has_telemetry() {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_hit_interactive(id: i32) -> bool {
+    if id < 0 {
+        return false;
+    }
+    let idu = id as usize;
+    match idu {
+        ID_PROFILE_0..=ID_PROFILE_3 => {
+            let max_p = LAST_MAX_PROFILES.load(Ordering::Relaxed).clamp(1, 4) as usize;
+            KB_CONNECTED.load(Ordering::Relaxed) && (idu - ID_PROFILE_0) < max_p
+        }
+        ID_TOGGLE_GAMEPAD => gamepad_is_available(),
+        ID_INSTALL_UPDATE => !current_update_snapshot().map(|u| u.is_busy()).unwrap_or(false),
+        ID_TOGGLE_KNOB | ID_TOGGLE_AUTOSTART | ID_OPEN_WEB | ID_QUIT => true,
+        _ => false,
     }
 }
 
-fn seg_rect(i: usize) -> R {
-    let bw = (W - 28.0 - 6.0 - 9.0) / 4.0;
-    R::new(17.0 + i as f32 * (bw + 3.0), 97.0, bw, 30.0)
+fn seg_rect(i: usize, count: usize) -> R {
+    let n = count.clamp(1, 4);
+    let gap = 3.0;
+    let bw = (W - 28.0 - 6.0 - gap * (n.saturating_sub(1) as f32)) / (n as f32);
+    R::new(17.0 + i as f32 * (bw + gap), 97.0, bw, 30.0)
 }
 
 fn row_rect(i: usize) -> R {
     R::new(8.0, 142.0 + i as f32 * 48.0, W - 16.0, 46.0)
 }
 
-fn update_card_rect() -> R {
-    R::new(14.0, 294.0, W - 28.0, 48.0)
+fn update_card_rect(show_knob: bool) -> R {
+    let y = if show_knob { 294.0 } else { 294.0 - KNOB_ROW_H };
+    R::new(14.0, y, W - 28.0, 48.0)
 }
 
-fn footer_divider_y(show_update: bool) -> f32 {
-    if show_update {
-        292.0 + UPDATE_EXTRA_H
-    } else {
-        292.0
+fn footer_divider_y(show_knob: bool, show_update: bool) -> f32 {
+    let mut y = 292.0;
+    if !show_knob {
+        y -= KNOB_ROW_H;
     }
-}
-
-fn btn_y(show_update: bool) -> f32 {
     if show_update {
-        BTN_Y_BASE + UPDATE_EXTRA_H
-    } else {
-        BTN_Y_BASE
+        y += UPDATE_EXTRA_H;
     }
+    y
 }
 
-fn open_rect(show_update: bool) -> R {
-    R::new(14.0, btn_y(show_update), W - 28.0 - QUIT_W - 8.0, 36.0)
+fn btn_y(show_knob: bool, show_update: bool) -> f32 {
+    let mut y = BTN_Y_BASE;
+    if !show_knob {
+        y -= KNOB_ROW_H;
+    }
+    if show_update {
+        y += UPDATE_EXTRA_H;
+    }
+    y
 }
 
-fn quit_rect(show_update: bool) -> R {
-    R::new(W - 14.0 - QUIT_W, btn_y(show_update), QUIT_W, 36.0)
+fn open_rect(show_knob: bool, show_update: bool) -> R {
+    R::new(14.0, btn_y(show_knob, show_update), W - 28.0 - QUIT_W - 8.0, 36.0)
+}
+
+fn quit_rect(show_knob: bool, show_update: bool) -> R {
+    R::new(W - 14.0 - QUIT_W, btn_y(show_knob, show_update), QUIT_W, 36.0)
 }
 
 fn badge_rect() -> R {
@@ -401,25 +458,31 @@ fn badge_rect() -> R {
 }
 
 fn hit_test(lx: f32, ly: f32) -> i32 {
+    let show_knob = LAST_SHOWN_KNOB_CARD.load(Ordering::Relaxed);
     let show_update = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-    for i in 0..4 {
-        if seg_rect(i).contains(lx, ly) {
+    let count = LAST_MAX_PROFILES.load(Ordering::Relaxed).clamp(1, 4) as usize;
+    for i in 0..count {
+        if seg_rect(i, count).contains(lx, ly) {
             return (ID_PROFILE_0 + i) as i32;
         }
     }
-    let rows = [ID_TOGGLE_KNOB, ID_TOGGLE_GAMEPAD, ID_TOGGLE_AUTOSTART];
+    let rows: &[usize] = if show_knob {
+        &[ID_TOGGLE_KNOB, ID_TOGGLE_GAMEPAD, ID_TOGGLE_AUTOSTART]
+    } else {
+        &[ID_TOGGLE_GAMEPAD, ID_TOGGLE_AUTOSTART]
+    };
     for (i, id) in rows.iter().enumerate() {
         if row_rect(i).contains(lx, ly) {
             return *id as i32;
         }
     }
-    if show_update && update_card_rect().contains(lx, ly) {
+    if show_update && update_card_rect(show_knob).contains(lx, ly) {
         return ID_INSTALL_UPDATE as i32;
     }
-    if open_rect(show_update).contains(lx, ly) {
+    if open_rect(show_knob, show_update).contains(lx, ly) {
         return ID_OPEN_WEB as i32;
     }
-    if quit_rect(show_update).contains(lx, ly) {
+    if quit_rect(show_knob, show_update).contains(lx, ly) {
         return ID_QUIT as i32;
     }
     -1
@@ -623,6 +686,7 @@ struct RowSpec {
     title: &'static str,
     sub: String,
     sub_warn: bool,
+    disabled: bool,
     on: bool,
     accent: u32,
     accent_txt: u32,
@@ -643,62 +707,87 @@ unsafe fn paint(hwnd: *mut c_void) {
 
     // Snapshot live state
     let mut profile = 0u8;
+    let mut max_profiles = 4usize;
     let mut knob_on = false;
+    let mut show_knob = true;
+    let mut knob_label = String::from("Vol − / Vol +");
+    let mut firmware = String::new();
+    let mut polling_label = String::from("8K");
+    let mut profile_names = [String::new(), String::new(), String::new(), String::new()];
     let mut gp_on = false;
     let mut driver_ok = true;
     let mut preset = String::from("Analog Movement");
+    let mut hid_wireless = false;
     if let Some(st) = crate::GLOBAL_STATE.get() {
         if let Ok(g) = st.config.lock() {
             profile = g.profile & 3;
+            max_profiles = g.max_profiles.clamp(1, 4) as usize;
             preset = g.preset_name.clone();
+            show_knob = g.has_knob;
+            if !g.knob_actions_label.trim().is_empty() {
+                knob_label = g.knob_actions_label.clone();
+            }
+            firmware = g.firmware.clone();
+            polling_label = g.polling_label.clone();
+            profile_names = g.profile_names.clone();
         }
         knob_on = st.knob.is_enabled();
         gp_on = st.gamepad.is_enabled();
         driver_ok = st.gamepad.preview().driver_installed;
+        hid_wireless = st.hid.is_open() && !st.hid.has_telemetry();
     }
     let kb = KB_CONNECTED.load(Ordering::Relaxed);
+    let gp_disabled = !kb || hid_wireless;
     let auto_on = AUTOSTART_ON.load(Ordering::Relaxed);
     let hover = HOVER.load(Ordering::Relaxed);
     let upd_snap = current_update_snapshot();
     let show_update = LAST_SHOWN_UPDATE_CARD.load(Ordering::Relaxed);
-    let h_log = popup_h(show_update);
+    let h_log = popup_h(show_knob, show_update);
 
-    let rows = [
-        RowSpec {
+    let mut rows = Vec::with_capacity(3);
+    if show_knob {
+        rows.push(RowSpec {
             id: ID_TOGGLE_KNOB,
             glyph: GLYPH_KNOB,
             title: "Knob 2:1 Filter",
-            sub: "1 input per detent · Vol − / Vol +".to_string(),
+            sub: format!("1 input per detent · {knob_label}"),
             sub_warn: false,
+            disabled: false,
             on: knob_on,
             accent: 0xFF2D_D4BF,
             accent_txt: cref(94, 234, 212),
+        });
+    }
+    rows.push(RowSpec {
+        id: ID_TOGGLE_GAMEPAD,
+        glyph: GLYPH_GAMEPAD,
+        title: "Gamepad Mode",
+        sub: if !kb {
+            "Keyboard offline".to_string()
+        } else if hid_wireless {
+            "USB wired required".to_string()
+        } else if driver_ok {
+            format!("{preset} · Xbox 360")
+        } else {
+            "ViGEmBus driver not installed".to_string()
         },
-        RowSpec {
-            id: ID_TOGGLE_GAMEPAD,
-            glyph: GLYPH_GAMEPAD,
-            title: "Gamepad Mode",
-            sub: if driver_ok {
-                format!("{preset} · Xbox 360")
-            } else {
-                "ViGEmBus driver not installed".to_string()
-            },
-            sub_warn: !driver_ok,
-            on: gp_on,
-            accent: 0xFF34_D399,
-            accent_txt: cref(110, 231, 183),
-        },
-        RowSpec {
-            id: ID_TOGGLE_AUTOSTART,
-            glyph: GLYPH_AUTOSTART,
-            title: "Start with Windows",
-            sub: "Launch quietly on sign-in".to_string(),
-            sub_warn: false,
-            on: auto_on,
-            accent: 0xFFF5_9E0B,
-            accent_txt: cref(252, 211, 77),
-        },
-    ];
+        sub_warn: kb && !hid_wireless && !driver_ok,
+        disabled: gp_disabled,
+        on: gp_on && !gp_disabled,
+        accent: 0xFF34_D399,
+        accent_txt: cref(110, 231, 183),
+    });
+    rows.push(RowSpec {
+        id: ID_TOGGLE_AUTOSTART,
+        glyph: GLYPH_AUTOSTART,
+        title: "Start with Windows",
+        sub: "Launch quietly on sign-in".to_string(),
+        sub_warn: false,
+        disabled: false,
+        on: auto_on,
+        accent: 0xFFF5_9E0B,
+        accent_txt: cref(252, 211, 77),
+    });
 
     // Background
     let bg = CreateSolidBrush(cref(13, 16, 23));
@@ -737,7 +826,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         // Dividers
         p.fill_rect(R::new(14.0, 64.0, W - 28.0, 1.0), 0xFF1C_2028);
         p.fill_rect(
-            R::new(14.0, footer_divider_y(show_update), W - 28.0, 1.0),
+            R::new(14.0, footer_divider_y(show_knob, show_update), W - 28.0, 1.0),
             0xFF1C_2028,
         );
 
@@ -745,8 +834,8 @@ unsafe fn paint(hwnd: *mut c_void) {
         let seg_box = R::new(14.0, 94.0, W - 28.0, 36.0);
         p.fill_round(seg_box, 11.0, 0xFF08_0A0F);
         p.stroke_round(seg_box, 11.0, 0xFF23_262E, 1.0);
-        for i in 0..4 {
-            let r = seg_rect(i);
+        for i in 0..max_profiles {
+            let r = seg_rect(i, max_profiles);
             let id = (ID_PROFILE_0 + i) as i32;
             if kb && profile as usize == i {
                 p.fill_round(r, 8.0, 0xFFF5_9E0B);
@@ -758,7 +847,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         // Toggle rows
         for (i, row) in rows.iter().enumerate() {
             let r = row_rect(i);
-            if hover == row.id as i32 {
+            if hover == row.id as i32 && !row.disabled {
                 p.fill_round(r, 12.0, 0xFF15_1922);
             }
             let tile = R::new(r.x + 12.0, r.y + 9.0, 28.0, 28.0);
@@ -785,7 +874,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         // Update Available / Progress Card (shown only when a newer Helper release exists)
         if show_update {
             if let Some(ref u) = upd_snap {
-                let ur = update_card_rect();
+                let ur = update_card_rect(show_knob);
                 let is_err = u.phase == UpdatePhase::Error;
                 let is_busy = u.is_busy();
                 let uh = hover == ID_INSTALL_UPDATE as i32 && !is_busy;
@@ -832,13 +921,13 @@ unsafe fn paint(hwnd: *mut c_void) {
         }
 
         // Footer buttons
-        let o = open_rect(show_update);
+        let o = open_rect(show_knob, show_update);
         p.fill_round(
             o,
             10.0,
             if hover == ID_OPEN_WEB as i32 { 0xFFFB_BF24 } else { 0xFFF5_9E0B },
         );
-        let q = quit_rect(show_update);
+        let q = quit_rect(show_knob, show_update);
         let qh = hover == ID_QUIT as i32;
         p.fill_round(q, 10.0, if qh { 0x1FEF_4444 } else { 0xFF0F_1218 });
         p.stroke_round(q, 10.0, if qh { 0x80EF_4444 } else { 0xFF2A_2D35 }, 1.0);
@@ -869,11 +958,24 @@ unsafe fn paint(hwnd: *mut c_void) {
     let old_font = SelectObject(mem, f_title);
 
     draw_text(mem, f_title, cref(244, 244, 245), "Gauss Helper", R::new(64.0, 14.0, W - 64.0 - 62.0, 22.0), s, DT_LEFT);
+    let status_text = if kb {
+        let fw = firmware.trim();
+        let poll = polling_label.trim();
+        if !fw.is_empty() && !poll.is_empty() {
+            format!("{fw} · {poll}")
+        } else if !fw.is_empty() {
+            fw.to_string()
+        } else {
+            "Keyboard · Ready".to_string()
+        }
+    } else {
+        "Waiting for keyboard".to_string()
+    };
     draw_text(
         mem,
         f_status,
         if kb { cref(52, 211, 153) } else { cref(113, 113, 122) },
-        if kb { "MOD007S V3 HE · Ready" } else { "Waiting for keyboard" },
+        &status_text,
         R::new(76.0, 33.0, W - 76.0 - 62.0, 17.0),
         s,
         DT_LEFT,
@@ -882,11 +984,31 @@ unsafe fn paint(hwnd: *mut c_void) {
         draw_text(mem, f_badge, cref(252, 211, 77), &format!("P{}", profile + 1), badge_rect(), s, DT_CENTER);
     }
 
-    draw_text(mem, f_label, cref(113, 113, 122), "ONBOARD PROFILE", R::new(16.0, 72.0, 180.0, 18.0), s, DT_LEFT);
+    draw_text(mem, f_label, cref(113, 113, 122), "ONBOARD PROFILE", R::new(16.0, 72.0, 140.0, 18.0), s, DT_LEFT);
     if !kb {
-        draw_text(mem, f_label, cref(82, 82, 91), "Offline", R::new(W - 16.0 - 80.0, 72.0, 80.0, 18.0), s, DT_RIGHT);
+        draw_text(mem, f_label, cref(82, 82, 91), "Offline", R::new(W - 16.0 - 110.0, 72.0, 110.0, 18.0), s, DT_RIGHT);
+    } else {
+        let preview_p = if hover >= ID_PROFILE_0 as i32
+            && (hover - ID_PROFILE_0 as i32) < max_profiles as i32
+        {
+            (hover - ID_PROFILE_0 as i32) as usize
+        } else {
+            (profile as usize).min(max_profiles.saturating_sub(1))
+        };
+        let nick = profile_names[preview_p].trim();
+        if !nick.is_empty() {
+            draw_text(
+                mem,
+                f_label,
+                cref(252, 211, 77),
+                nick,
+                R::new(W - 16.0 - 126.0, 72.0, 126.0, 18.0),
+                s,
+                DT_RIGHT,
+            );
+        }
     }
-    for i in 0..4 {
+    for i in 0..max_profiles {
         let id = (ID_PROFILE_0 + i) as i32;
         let color = if !kb {
             cref(82, 82, 91)
@@ -897,7 +1019,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         } else {
             cref(161, 161, 170)
         };
-        draw_text(mem, f_seg, color, &format!("P{}", i + 1), seg_rect(i), s, DT_CENTER);
+        draw_text(mem, f_seg, color, &format!("P{}", i + 1), seg_rect(i, max_profiles), s, DT_CENTER);
     }
 
     for (i, row) in rows.iter().enumerate() {
@@ -906,18 +1028,38 @@ unsafe fn paint(hwnd: *mut c_void) {
         draw_text(
             mem,
             f_icon,
-            if row.on { row.accent_txt } else { cref(113, 113, 122) },
+            if row.disabled {
+                cref(82, 82, 91)
+            } else if row.on {
+                row.accent_txt
+            } else {
+                cref(113, 113, 122)
+            },
             row.glyph,
             tile,
             s,
             DT_CENTER,
         );
         let text_w = r.w - 52.0 - 62.0;
-        draw_text(mem, f_row, cref(244, 244, 245), row.title, R::new(r.x + 52.0, r.y + 6.0, text_w, 19.0), s, DT_LEFT);
+        draw_text(
+            mem,
+            f_row,
+            if row.disabled { cref(113, 113, 122) } else { cref(244, 244, 245) },
+            row.title,
+            R::new(r.x + 52.0, r.y + 6.0, text_w, 19.0),
+            s,
+            DT_LEFT,
+        );
         draw_text(
             mem,
             f_sub,
-            if row.sub_warn { cref(251, 191, 36) } else { cref(139, 139, 148) },
+            if row.disabled {
+                cref(82, 82, 91)
+            } else if row.sub_warn {
+                cref(251, 191, 36)
+            } else {
+                cref(139, 139, 148)
+            },
             &row.sub,
             R::new(r.x + 52.0, r.y + 24.0, text_w, 16.0),
             s,
@@ -927,7 +1069,7 @@ unsafe fn paint(hwnd: *mut c_void) {
 
     if show_update {
         if let Some(ref u) = upd_snap {
-            let ur = update_card_rect();
+            let ur = update_card_rect(show_knob);
             let tile = R::new(ur.x + 10.0, ur.y + 9.0, 28.0, 28.0);
             let is_err = u.phase == UpdatePhase::Error;
             let ver = u.latest_version.as_deref().unwrap_or("new");
@@ -1001,7 +1143,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         }
     }
 
-    draw_button_content(mem, f_icon_sm, f_btn, GLYPH_GLOBE, "Open Gauss", cref(11, 14, 20), open_rect(show_update), s);
+    draw_button_content(mem, f_icon_sm, f_btn, GLYPH_GLOBE, "Open Gauss", cref(11, 14, 20), open_rect(show_knob, show_update), s);
     draw_button_content(
         mem,
         f_icon_sm,
@@ -1009,7 +1151,7 @@ unsafe fn paint(hwnd: *mut c_void) {
         GLYPH_POWER,
         "Quit",
         if hover == ID_QUIT as i32 { cref(252, 165, 165) } else { cref(161, 161, 170) },
-        quit_rect(show_update),
+        quit_rect(show_knob, show_update),
         s,
     );
 
@@ -1039,11 +1181,11 @@ unsafe fn on_click(hwnd: *mut c_void, id: i32) {
         return;
     }
     let idu = id as usize;
+    if !is_hit_interactive(id) {
+        return;
+    }
     match idu {
         ID_PROFILE_0..=ID_PROFILE_3 => {
-            if !KB_CONNECTED.load(Ordering::Relaxed) {
-                return;
-            }
             // Optimistic highlight for instant feedback
             if let Some(st) = crate::GLOBAL_STATE.get() {
                 if let Ok(mut g) = st.config.lock() {
@@ -1099,7 +1241,7 @@ unsafe extern "system" fn popup_wnd_proc(hwnd: *mut c_void, msg: u32, w_param: u
         WM_SETCURSOR => {
             if (l_param & 0xFFFF) == 1 {
                 let id = HOVER.load(Ordering::Relaxed);
-                let cur = if id >= 0 { IDC_HAND } else { IDC_ARROW };
+                let cur = if is_hit_interactive(id) { IDC_HAND } else { IDC_ARROW };
                 SetCursor(LoadCursorW(std::ptr::null_mut(), cur as *const u16));
                 return 1;
             }
@@ -1119,7 +1261,7 @@ unsafe extern "system" fn popup_wnd_proc(hwnd: *mut c_void, msg: u32, w_param: u
             let (lx, ly) = logical_from_lparam(l_param);
             let id = hit_test(lx, ly);
             if HOVER.swap(id, Ordering::Relaxed) != id {
-                let cur = if id >= 0 { IDC_HAND } else { IDC_ARROW };
+                let cur = if is_hit_interactive(id) { IDC_HAND } else { IDC_ARROW };
                 SetCursor(LoadCursorW(std::ptr::null_mut(), cur as *const u16));
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
@@ -1274,20 +1416,36 @@ pub fn toggle_at_cursor() {
 /// Call on the tray GUI thread.
 pub fn refresh() {
     AUTOSTART_ON.store(get_autostart().enabled, Ordering::Relaxed);
+    LAST_MAX_PROFILES.store(max_profiles_count() as u32, Ordering::SeqCst);
     if let Some(st) = crate::GLOBAL_STATE.get() {
-        if st.hid.is_open() {
+        if st.hid.is_open_and_present() {
             KB_CONNECTED.store(true, Ordering::Relaxed);
+        } else {
+            KB_CONNECTED.store(false, Ordering::Relaxed);
+            let hid = std::sync::Arc::clone(&st.hid);
+            std::thread::spawn(move || {
+                let ok = hid.probe_connected_self(None);
+                KB_CONNECTED.store(ok, Ordering::Relaxed);
+                let h = POPUP_HWND.load(Ordering::Relaxed);
+                if h != 0 && VISIBLE.load(Ordering::Relaxed) {
+                    unsafe {
+                        PostMessageW(h as *mut c_void, WM_APP_POPUP_REFRESH, 0, 0);
+                    }
+                }
+            });
         }
     }
     let hwnd = POPUP_HWND.load(Ordering::Relaxed) as *mut c_void;
     if !hwnd.is_null() && is_visible() {
+        let want_knob = has_knob_card();
         let want_update = has_update_card();
+        let prev_knob = LAST_SHOWN_KNOB_CARD.swap(want_knob, Ordering::SeqCst);
         let prev_update = LAST_SHOWN_UPDATE_CARD.swap(want_update, Ordering::SeqCst);
         unsafe {
-            if prev_update != want_update {
+            if prev_knob != want_knob || prev_update != want_update {
                 let s = DPI.load(Ordering::Relaxed).max(96) as f32 / 96.0;
                 let w = (W * s).round() as i32;
-                let h = (popup_h(want_update) * s).round() as i32;
+                let h = (popup_h(want_knob, want_update) * s).round() as i32;
                 let mut wr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
                 GetWindowRect(hwnd, &mut wr);
                 let new_y = (wr.bottom - h).max(8);
@@ -1321,8 +1479,11 @@ fn show_at_cursor() {
     if let Some(st) = crate::GLOBAL_STATE.get() {
         st.check_update_async(false);
     }
+    let show_knob = has_knob_card();
     let show_update = has_update_card();
+    LAST_SHOWN_KNOB_CARD.store(show_knob, Ordering::SeqCst);
     LAST_SHOWN_UPDATE_CARD.store(show_update, Ordering::SeqCst);
+    LAST_MAX_PROFILES.store(max_profiles_count() as u32, Ordering::SeqCst);
 
     unsafe {
         let mut pt = Point { x: 0, y: 0 };
@@ -1340,7 +1501,7 @@ fn show_at_cursor() {
         let s = dpi as f32 / 96.0;
 
         let w = (W * s).round() as i32;
-        let h = (popup_h(show_update) * s).round() as i32;
+        let h = (popup_h(show_knob, show_update) * s).round() as i32;
         let pad = (8.0 * s).round() as i32;
         let gap = (12.0 * s).round() as i32;
 
@@ -1359,19 +1520,23 @@ fn show_at_cursor() {
         AUTOSTART_ON.store(get_autostart().enabled, Ordering::Relaxed);
         let hid_open = crate::GLOBAL_STATE
             .get()
-            .map(|st| st.hid.is_open())
+            .map(|st| st.hid.is_open_and_present())
             .unwrap_or(false);
         if hid_open {
             KB_CONNECTED.store(true, Ordering::Relaxed);
         } else {
-            std::thread::spawn(|| {
-                let ok = HidManager::probe_connected();
-                KB_CONNECTED.store(ok, Ordering::Relaxed);
-                let h = POPUP_HWND.load(Ordering::Relaxed);
-                if h != 0 {
-                    PostMessageW(h as *mut c_void, WM_APP_POPUP_REFRESH, 0, 0);
-                }
-            });
+            KB_CONNECTED.store(false, Ordering::Relaxed);
+            if let Some(st) = crate::GLOBAL_STATE.get() {
+                let hid = std::sync::Arc::clone(&st.hid);
+                std::thread::spawn(move || {
+                    let ok = hid.probe_connected_self(None);
+                    KB_CONNECTED.store(ok, Ordering::Relaxed);
+                    let h = POPUP_HWND.load(Ordering::Relaxed);
+                    if h != 0 {
+                        PostMessageW(h as *mut c_void, WM_APP_POPUP_REFRESH, 0, 0);
+                    }
+                });
+            }
         }
 
         if !DWM_ROUNDED.load(Ordering::Relaxed) {

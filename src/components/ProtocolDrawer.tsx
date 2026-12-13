@@ -54,7 +54,7 @@ export const ProtocolDrawer: React.FC<ProtocolDrawerProps> = ({
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
           <Terminal className="h-4 w-4 text-amber-400" />
-          WebHID Packet Inspector (64B Feature Reports · IF2 0xFFFF:0x02)
+          HID Packet Inspector
           <span className="font-mono text-[10px] font-normal text-zinc-500">
             ({entries.length} entries)
           </span>

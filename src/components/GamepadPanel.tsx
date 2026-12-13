@@ -22,8 +22,16 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { KEY_BY_IDX, formatAkkoKeycode, getSwitchMaxTravelMm } from '../data/ukIsoLayout';
-import type { KeyHallConfig } from '../protocol/types';
+import {
+  KEY_BY_IDX,
+  UK_ISO_KEYS,
+  formatAkkoKeycode,
+  getSwitchMaxTravelMm,
+  isMechanicalSwitch,
+  type BoardLayoutDef,
+} from '../data/ukIsoLayout';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
+import type { ConnectionType, KeyHallConfig } from '../protocol/types';
 import { Tooltip } from './Tooltip';
 import {
   GAUSS_INSTALLER_URL,
@@ -98,76 +106,146 @@ export const GAMEPAD_TARGET_BY_ID = new Map<GamepadTarget, GamepadTargetMeta>(
   GAMEPAD_TARGETS.map((t) => [t.id, t])
 );
 
+function resolveKeyDefaultCode(
+  keyIdx: number,
+  boardLayout?: BoardLayoutDef,
+  slotByIdx?: Map<number, RongyuanMatrixSlot> | null
+): number {
+  const fromBoard = boardLayout?.keyByIdx.get(keyIdx)?.defaultCode;
+  if (fromBoard !== undefined) return fromBoard;
+  const fromSlot = slotByIdx?.get(keyIdx)?.defaultCode;
+  if (fromSlot !== undefined) return fromSlot;
+  if (!boardLayout && !slotByIdx) return KEY_BY_IDX.get(keyIdx)?.defaultCode ?? 0;
+  return 0;
+}
+
 function makeBinding(
   keyIdx: number,
   target: GamepadTarget,
-  baseKeymap?: Record<number, number>
+  baseKeymap?: Record<number, number>,
+  boardLayout?: BoardLayoutDef,
+  slotByIdx?: Map<number, RongyuanMatrixSlot> | null
 ): GamepadBinding {
-  const code = baseKeymap?.[keyIdx] ?? KEY_BY_IDX.get(keyIdx)?.defaultCode ?? 0;
+  const code = baseKeymap?.[keyIdx] ?? resolveKeyDefaultCode(keyIdx, boardLayout, slotByIdx);
   const vk = akkoCodeToWinVk(code).vk ?? 0;
   return { keyIdx, target, vkCode: vk };
 }
 
+function findKeyIdxByHidUsage(
+  usageCode: number,
+  boardLayout?: BoardLayoutDef,
+  slots?: RongyuanMatrixSlot[]
+): number | null {
+  if (boardLayout) {
+    for (const k of boardLayout.keys) {
+      if (k.defaultCode === usageCode) return k.keyIdx;
+    }
+    return null;
+  }
+  if (slots) {
+    for (const s of slots) {
+      if (s.defaultCode === usageCode) return s.keyIdx;
+    }
+    return null;
+  }
+  for (const k of UK_ISO_KEYS) {
+    if (k.defaultCode === usageCode) return k.keyIdx;
+  }
+  return null;
+}
+
+const HID_W = 0x001a0000;
+const HID_S = 0x00160000;
+const HID_A = 0x00040000;
+const HID_D = 0x00070000;
+const HID_Q = 0x00140000;
+const HID_E = 0x00080000;
+const HID_R = 0x00150000;
+const HID_F = 0x00090000;
+const HID_C = 0x00060000;
+const HID_SPACE = 0x002c0000;
+const HID_LSHIFT = 0x00e10000;
+const HID_LCTRL = 0x00e00000;
+const HID_ENTER = 0x00280000;
+const HID_UP = 0x00520000;
+const HID_DOWN = 0x00510000;
+const HID_LEFT = 0x00500000;
+const HID_RIGHT = 0x004f0000;
+
 export function buildGamepadPreset(
   preset: 'movement' | 'racing' | 'dualstick',
-  baseKeymap?: Record<number, number>
+  baseKeymap?: Record<number, number>,
+  boardLayout?: BoardLayoutDef,
+  slots?: RongyuanMatrixSlot[]
 ): { label: string; curveGamma: number; bindings: GamepadBinding[] } {
+  const slotByIdx = slots ? new Map(slots.map((s) => [s.keyIdx, s])) : null;
+  const resolveList = (pairs: [number, GamepadTarget][]): GamepadBinding[] => {
+    const out: GamepadBinding[] = [];
+    for (const [usage, target] of pairs) {
+      const idx = findKeyIdxByHidUsage(usage, boardLayout, slots);
+      if (idx !== null) {
+        out.push(makeBinding(idx, target, baseKeymap, boardLayout, slotByIdx));
+      }
+    }
+    return out;
+  };
+
   if (preset === 'racing') {
     return {
       label: 'Racing',
       curveGamma: 1.65,
-      bindings: [
-        makeBinding(14, 'rt', baseKeymap),      // W -> Throttle (RT)
-        makeBinding(15, 'lt', baseKeymap),      // S -> Brake (LT)
-        makeBinding(9, 'lsLeft', baseKeymap),   // A -> Steer Left
-        makeBinding(21, 'lsRight', baseKeymap), // D -> Steer Right
-        makeBinding(41, 'a', baseKeymap),       // Space -> Handbrake (A)
-        makeBinding(20, 'rb', baseKeymap),      // E -> Shift Up (RB)
-        makeBinding(8, 'lb', baseKeymap),       // Q -> Shift Down (LB)
-        makeBinding(28, 'y', baseKeymap),       // C -> Camera (Y)
-        makeBinding(26, 'x', baseKeymap),       // R -> Rewind (X)
-        makeBinding(4, 'b', baseKeymap),        // LShift -> Nitro/Clutch (B)
-      ],
+      bindings: resolveList([
+        [HID_W, 'rt'],      // W -> Throttle (RT)
+        [HID_S, 'lt'],      // S -> Brake (LT)
+        [HID_A, 'lsLeft'],  // A -> Steer Left
+        [HID_D, 'lsRight'], // D -> Steer Right
+        [HID_SPACE, 'a'],   // Space -> Handbrake (A)
+        [HID_E, 'rb'],      // E -> Shift Up (RB)
+        [HID_Q, 'lb'],      // Q -> Shift Down (LB)
+        [HID_C, 'y'],       // C -> Camera (Y)
+        [HID_R, 'x'],       // R -> Rewind (X)
+        [HID_LSHIFT, 'b'],  // LShift -> Nitro/Clutch (B)
+      ]),
     };
   }
   if (preset === 'dualstick') {
     return {
       label: 'Dual-Stick',
       curveGamma: 1.2,
-      bindings: [
-        makeBinding(14, 'lsUp', baseKeymap),    // W
-        makeBinding(15, 'lsDown', baseKeymap),  // S
-        makeBinding(9, 'lsLeft', baseKeymap),   // A
-        makeBinding(21, 'lsRight', baseKeymap), // D
-        makeBinding(82, 'rsUp', baseKeymap),    // ↑
-        makeBinding(83, 'rsDown', baseKeymap),  // ↓
-        makeBinding(77, 'rsLeft', baseKeymap),  // ←
-        makeBinding(89, 'rsRight', baseKeymap), // →
-        makeBinding(8, 'lt', baseKeymap),       // Q -> LT
-        makeBinding(20, 'rt', baseKeymap),      // E -> RT
-        makeBinding(41, 'a', baseKeymap),       // Space -> A
-        makeBinding(4, 'b', baseKeymap),        // LShift -> B
-        makeBinding(81, 'start', baseKeymap),   // Enter -> Start
-      ],
+      bindings: resolveList([
+        [HID_W, 'lsUp'],
+        [HID_S, 'lsDown'],
+        [HID_A, 'lsLeft'],
+        [HID_D, 'lsRight'],
+        [HID_UP, 'rsUp'],
+        [HID_DOWN, 'rsDown'],
+        [HID_LEFT, 'rsLeft'],
+        [HID_RIGHT, 'rsRight'],
+        [HID_Q, 'lt'],
+        [HID_E, 'rt'],
+        [HID_SPACE, 'a'],
+        [HID_LSHIFT, 'b'],
+        [HID_ENTER, 'start'],
+      ]),
     };
   }
   // Default: Analog Movement (WASD Left Stick + hybrid controls)
   return {
     label: 'Analog Movement',
     curveGamma: 1.15,
-    bindings: [
-      makeBinding(14, 'lsUp', baseKeymap),    // W
-      makeBinding(15, 'lsDown', baseKeymap),  // S
-      makeBinding(9, 'lsLeft', baseKeymap),   // A
-      makeBinding(21, 'lsRight', baseKeymap), // D
-      makeBinding(41, 'a', baseKeymap),       // Space -> A
-      makeBinding(5, 'b', baseKeymap),        // LCtrl -> B
-      makeBinding(26, 'x', baseKeymap),       // R -> X
-      makeBinding(20, 'y', baseKeymap),       // E -> Y
-      makeBinding(4, 'l3', baseKeymap),       // LShift -> L3
-      makeBinding(8, 'lb', baseKeymap),       // Q -> LB
-      makeBinding(27, 'rb', baseKeymap),      // F -> RB
-    ],
+    bindings: resolveList([
+      [HID_W, 'lsUp'],
+      [HID_S, 'lsDown'],
+      [HID_A, 'lsLeft'],
+      [HID_D, 'lsRight'],
+      [HID_SPACE, 'a'],
+      [HID_LCTRL, 'b'],
+      [HID_R, 'x'],
+      [HID_E, 'y'],
+      [HID_LSHIFT, 'l3'],
+      [HID_Q, 'lb'],
+      [HID_F, 'rb'],
+    ]),
   };
 }
 
@@ -190,9 +268,16 @@ interface GamepadPanelProps {
   selectedKeyIdx: number | null;
   baseKeymap: Record<number, number>;
   keys?: Record<number, KeyHallConfig>;
+  boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  unitsPerMm?: number;
+  profileMaxTravelMm?: number;
+  supportsSwitchTypes?: boolean;
+  maxProfiles?: number;
   osLayoutMap?: Map<string, string>;
   liveTravel: Record<number, number>;
   isSimulator: boolean;
+  connectionType?: ConnectionType;
   onChangeConfig: (next: GamepadConfig, presetLabel?: string) => void;
   onChangeScope: (scope: GamepadSettingsScope) => void;
   onSetProfileEnabled: (target: 0 | 1 | 2 | 3 | 'all' | 'none') => void;
@@ -202,6 +287,7 @@ interface GamepadPanelProps {
   onChangeChimeEnabled: (next: boolean) => void;
   onSelectKey: (keyIdx: number) => void;
   onNotify: (msg: string) => void;
+  onCapturingHotkeyChange?: (active: boolean) => void;
 }
 
 const DEFAULT_PREVIEW: GamepadLivePreview = {
@@ -332,9 +418,16 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   selectedKeyIdx,
   baseKeymap,
   keys,
+  boardLayout,
+  slots,
+  unitsPerMm = 200,
+  profileMaxTravelMm,
+  supportsSwitchTypes = true,
+  maxProfiles = 4,
   osLayoutMap,
   liveTravel,
   isSimulator,
+  connectionType,
   onChangeConfig,
   onChangeScope,
   onSetProfileEnabled,
@@ -344,11 +437,21 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   onChangeChimeEnabled,
   onSelectKey,
   onNotify,
+  onCapturingHotkeyChange,
 }) => {
   const stickSocdPill = useSlidingIndicator(config.stickSocdMode);
   const scopePill = useSlidingIndicator(gamepadStore.scope);
-  const allProfilesEnabled = gamepadStore.profiles.every((p) => p.enabled);
-  const noProfilesEnabled = gamepadStore.profiles.every((p) => !p.enabled);
+  const profileCount = Math.max(1, Math.min(4, maxProfiles));
+  const profileIndices = useMemo(
+    () => ([0, 1, 2, 3] as const).slice(0, profileCount),
+    [profileCount]
+  );
+  const slotByIdx = useMemo(
+    () => (slots ? new Map(slots.map((s) => [s.keyIdx, s])) : null),
+    [slots]
+  );
+  const allProfilesEnabled = profileIndices.every((idx) => gamepadStore.profiles[idx]?.enabled);
+  const noProfilesEnabled = profileIndices.every((idx) => !gamepadStore.profiles[idx]?.enabled);
   const isDesktop = isTauriDesktop();
   const hostOs = isDesktop ? 'windows' : detectHostOs();
   const [helperConnected, setHelperConnected] = useState<boolean>(() => isHelperConnected());
@@ -366,17 +469,20 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
   const switchMaxTravelMm = useMemo(() => {
-    if (!keys) return getSwitchMaxTravelMm();
+    const fallbackMm = profileMaxTravelMm ?? getSwitchMaxTravelMm();
+    if (!supportsSwitchTypes || !keys) return fallbackMm;
     const boundIds = config.bindings
       .map((b) => keys[b.keyIdx]?.switchTypeId)
-      .filter((id): id is number => id !== undefined);
+      .filter((id): id is number => id !== undefined && !isMechanicalSwitch(id));
     const ids =
       boundIds.length > 0
         ? boundIds
-        : Object.values(keys).map((k) => k.switchTypeId);
-    if (ids.length === 0) return getSwitchMaxTravelMm();
+        : Object.values(keys)
+            .map((k) => k.switchTypeId)
+            .filter((id) => !isMechanicalSwitch(id));
+    if (ids.length === 0) return fallbackMm;
     return Math.max(...ids.map((id) => getSwitchMaxTravelMm(id)));
-  }, [keys, config.bindings]);
+  }, [keys, config.bindings, supportsSwitchTypes, profileMaxTravelMm]);
   const effectiveMaxTravelMm = Math.min(config.maxTravelMm, switchMaxTravelMm);
 
   const [draftDeadzone, setDraftDeadzone] = useState<number | null>(null);
@@ -471,6 +577,13 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     };
   }, [recordingHotkey, onChangeHotkey]);
 
+  useEffect(() => {
+    onCapturingHotkeyChange?.(recordingHotkey);
+    return () => {
+      onCapturingHotkeyChange?.(false);
+    };
+  }, [recordingHotkey, onCapturingHotkeyChange]);
+
   const probeDriver = async () => {
     if (!hasNative) return;
     setProbing(true);
@@ -558,10 +671,10 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   const effectivePreview = useMemo<GamepadLivePreview>(() => {
     if (hasNative && !isSimulator) return preview;
     const dz = config.deadzoneMm;
-    const dzUnits = dz * 200;
+    const dzUnits = dz * unitsPerMm;
     const span = Math.max(0.1, effectiveMaxTravelMm - dz);
     const norm = (idx: number) => {
-      const mm = (liveTravel[idx] ?? 0) / 200;
+      const mm = (liveTravel[idx] ?? 0) / unitsPerMm;
       if (mm <= dz) return 0;
       return Math.pow(Math.min(1, (mm - dz) / span), config.curveGamma);
     };
@@ -581,7 +694,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     let rsU = 0, rsUSeq = 0, rsD = 0, rsDSeq = 0, rsL = 0, rsLSeq = 0, rsR = 0, rsRSeq = 0;
     let lt = 0, rt = 0;
     let buttons = 0;
-    const thresh = config.buttonThresholdMm * 200;
+    const thresh = config.buttonThresholdMm * unitsPerMm;
     const pick = (curV: number, curS: number, v: number, s: number): [number, number] =>
       v > curV || (v === curV && v > 0 && s > curS) ? [v, s] : [curV, curS];
 
@@ -640,16 +753,18 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
     const [lx, ly] = clamp(resolveAxis(lsR, lsRSeq, lsL, lsLSeq), resolveAxis(lsU, lsUSeq, lsD, lsDSeq));
     const [rx, ry] = clamp(resolveAxis(rsR, rsRSeq, rsL, rsLSeq), resolveAxis(rsU, rsUSeq, rsD, rsDSeq));
     return { ...preview, lx, ly, rx, ry, lt, rt, buttons };
-  }, [hasNative, isSimulator, preview, config, effectiveMaxTravelMm, liveTravel]);
+  }, [hasNative, isSimulator, preview, config, effectiveMaxTravelMm, liveTravel, unitsPerMm]);
 
-  const selectedKeyDef = selectedKeyIdx !== null ? KEY_BY_IDX.get(selectedKeyIdx) : undefined;
   const selectedKeyLabel =
     selectedKeyIdx !== null
       ? formatAkkoKeycode(
-          baseKeymap[selectedKeyIdx] ?? selectedKeyDef?.defaultCode ?? 0,
+          baseKeymap[selectedKeyIdx] ??
+            resolveKeyDefaultCode(selectedKeyIdx, boardLayout, slotByIdx),
           osLayoutMap
         )
       : 'None';
+  const selectedKeyIsMechanical =
+    selectedKeyIdx !== null && isMechanicalSwitch(keys?.[selectedKeyIdx]?.switchTypeId);
   const selectedBinding =
     selectedKeyIdx !== null
       ? config.bindings.find((b) => b.keyIdx === selectedKeyIdx) ?? null
@@ -658,18 +773,20 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   const setKeyBinding = (keyIdx: number, target: GamepadTarget | 'none') => {
     const filtered = config.bindings.filter((b) => b.keyIdx !== keyIdx);
     const nextBindings =
-      target === 'none' ? filtered : [...filtered, makeBinding(keyIdx, target, baseKeymap)];
+      target === 'none'
+        ? filtered
+        : [...filtered, makeBinding(keyIdx, target, baseKeymap, boardLayout, slotByIdx)];
     onChangeConfig({ ...config, bindings: nextBindings }, 'Custom');
   };
 
   const applyPreset = (kind: 'movement' | 'racing' | 'dualstick') => {
-    const p = buildGamepadPreset(kind, baseKeymap);
+    const p = buildGamepadPreset(kind, baseKeymap, boardLayout, slots);
     onChangeConfig({ ...config, curveGamma: p.curveGamma, bindings: p.bindings }, p.label);
     onNotify(`Loaded ${p.label} gamepad preset`);
   };
 
   const resetToDefault = () => {
-    const def = buildGamepadPreset('movement', baseKeymap);
+    const def = buildGamepadPreset('movement', baseKeymap, boardLayout, slots);
     setDraftDeadzone(null);
     setDraftMaxTravel(null);
     setDraftButtonThreshold(null);
@@ -745,18 +862,43 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
           </Tooltip>
           <button
             type="button"
-            disabled={!hasNative || isSimulator || (!config.enabled && !preview.driverInstalled)}
+            disabled={
+              !hasNative ||
+              isSimulator ||
+              connectionType === '24g' ||
+              connectionType === 'bt' ||
+              (!config.enabled && !preview.driverInstalled)
+            }
             onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
             className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition active:scale-[0.98] disabled:opacity-40 ${
-              config.enabled
+              config.enabled && connectionType !== '24g' && connectionType !== 'bt'
                 ? 'bg-teal-400 text-zinc-950 shadow-lg shadow-teal-500/20 hover:bg-teal-300'
                 : 'border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-teal-400/70 hover:text-teal-200'
             }`}
           >
-            {config.enabled ? 'Gamepad Mode: ON' : 'Enable Gamepad Mode'}
+            {config.enabled && connectionType !== '24g' && connectionType !== 'bt'
+              ? 'Gamepad Mode: ON'
+              : 'Enable Gamepad Mode'}
           </button>
         </div>
       </div>
+
+      {/* Wireless Connection Notice */}
+      {!isSimulator && (connectionType === '24g' || connectionType === 'bt') && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <div>
+            <div className="font-semibold text-amber-200">
+              USB Wired Connection Required for Analog Gamepad Mode
+            </div>
+            <div className="mt-0.5 text-[11px] text-amber-200/80">
+              {connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz wireless'} connections do not stream
+              real-time Hall-effect key travel telemetry, so Analog Gamepad Mode is disabled to
+              prevent locking out your bound keys. Plug in via USB to use virtual Xbox 360 output.
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ViGEmBus Driver Status Banner */}
       {hasNative && !preview.driverInstalled && !probing && (
@@ -940,8 +1082,8 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
               <span className="text-xs font-semibold text-zinc-100">Active on Profiles</span>
             </div>
             <div className="flex items-center gap-1">
-              {([0, 1, 2, 3] as const).map((idx) => {
-                const isOn = gamepadStore.profiles[idx].enabled;
+              {profileIndices.map((idx) => {
+                const isOn = gamepadStore.profiles[idx]?.enabled;
                 const isCurrent = activeProfile === idx;
                 return (
                   <Tooltip
@@ -965,33 +1107,37 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                   </Tooltip>
                 );
               })}
-              <span className="mx-0.5 h-4 w-px bg-zinc-800" />
-              <Tooltip content="Save Gamepad Mode ON for all 4 profiles">
-                <button
-                  type="button"
-                  onClick={() => onSetProfileEnabled('all')}
-                  className={`rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition active:scale-95 ${
-                    allProfilesEnabled
-                      ? 'border-teal-400/50 bg-teal-400/15 text-teal-200'
-                      : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                  }`}
-                >
-                  All
-                </button>
-              </Tooltip>
-              <Tooltip content="Save Gamepad Mode OFF for all 4 profiles">
-                <button
-                  type="button"
-                  onClick={() => onSetProfileEnabled('none')}
-                  className={`rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition active:scale-95 ${
-                    noProfilesEnabled
-                      ? 'border-zinc-700 bg-zinc-800 text-zinc-200'
-                      : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                  }`}
-                >
-                  None
-                </button>
-              </Tooltip>
+              {profileCount > 1 && (
+                <>
+                  <span className="mx-0.5 h-4 w-px bg-zinc-800" />
+                  <Tooltip content={`Save Gamepad Mode ON for all ${profileCount} profiles`}>
+                    <button
+                      type="button"
+                      onClick={() => onSetProfileEnabled('all')}
+                      className={`rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition active:scale-95 ${
+                        allProfilesEnabled
+                          ? 'border-teal-400/50 bg-teal-400/15 text-teal-200'
+                          : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                      }`}
+                    >
+                      All
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={`Save Gamepad Mode OFF for all ${profileCount} profiles`}>
+                    <button
+                      type="button"
+                      onClick={() => onSetProfileEnabled('none')}
+                      className={`rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition active:scale-95 ${
+                        noProfilesEnabled
+                          ? 'border-zinc-700 bg-zinc-800 text-zinc-200'
+                          : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                      }`}
+                    >
+                      None
+                    </button>
+                  </Tooltip>
+                </>
+              )}
             </div>
           </div>
           <p className="text-[10.5px] leading-snug text-zinc-400">
@@ -1049,34 +1195,36 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                 Editing <span className="font-mono font-semibold text-amber-300">P{activeProfile + 1}</span>{' '}
                 bindings &amp; curve independently.
               </span>
-              <div className="flex items-center gap-1">
-                <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500">
-                  <Copy className="h-3 w-3" /> Copy to:
-                </span>
-                {([0, 1, 2, 3] as const)
-                  .filter((idx) => idx !== activeProfile)
-                  .map((idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => onCopyToProfile(idx)}
-                      className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-200 active:scale-95"
-                    >
-                      P{idx + 1}
-                    </button>
-                  ))}
-                <button
-                  type="button"
-                  onClick={() => onCopyToProfile('all')}
-                  className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-200 active:scale-95"
-                >
-                  All
-                </button>
-              </div>
+              {profileCount > 1 && (
+                <div className="flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500">
+                    <Copy className="h-3 w-3" /> Copy to:
+                  </span>
+                  {profileIndices
+                    .filter((idx) => idx !== activeProfile)
+                    .map((idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => onCopyToProfile(idx)}
+                        className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-200 active:scale-95"
+                      >
+                        P{idx + 1}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    onClick={() => onCopyToProfile('all')}
+                    className="rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-200 active:scale-95"
+                  >
+                    All
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <p className="text-[10.5px] leading-snug text-zinc-400">
-              All 4 profiles share the same bindings, curve, deadzone, and SOCD settings.
+              All {profileCount} {profileCount === 1 ? 'profile shares' : 'profiles share'} the same bindings, curve, deadzone, and SOCD settings.
             </p>
           )}
         </div>
@@ -1337,6 +1485,15 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
               </span>
             </div>
 
+            {selectedKeyIdx !== null && selectedKeyIsMechanical && (
+              <div className="animate-panel-in mb-3 flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>
+                  <strong>{selectedKeyLabel}</strong> is set to Mechanical Switch mode (0x07) and does not report analog Hall travel. Switch it back to a magnetic profile in <strong>Performance</strong> to use it as an analog axis or trigger.
+                </span>
+              </div>
+            )}
+
             {selectedKeyIdx !== null && (
               <div className="animate-panel-in mb-3 flex items-center gap-2">
                 <div className="flex-1">
@@ -1377,17 +1534,21 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                 config.bindings.map((b) => {
                   const meta = GAMEPAD_TARGET_BY_ID.get(b.target);
                   const kLabel = formatAkkoKeycode(
-                    baseKeymap[b.keyIdx] ?? KEY_BY_IDX.get(b.keyIdx)?.defaultCode ?? 0,
+                    baseKeymap[b.keyIdx] ??
+                      resolveKeyDefaultCode(b.keyIdx, boardLayout, slotByIdx),
                     osLayoutMap
                   );
                   const isSel = selectedKeyIdx === b.keyIdx;
+                  const isMech = isMechanicalSwitch(keys?.[b.keyIdx]?.switchTypeId);
                   return (
                     <div
                       key={`${b.keyIdx}-${b.target}`}
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
                         isSel
                           ? 'border-amber-500/60 bg-amber-500/12 text-amber-200'
-                          : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900/70'
+                          : isMech
+                            ? 'border-amber-500/35 bg-amber-500/[0.06] text-amber-200 hover:border-amber-400/60'
+                            : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900/70'
                       }`}
                     >
                       <button
@@ -1396,6 +1557,11 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
                         className="inline-flex items-center gap-1.5 font-mono"
                       >
                         <span className="font-bold text-zinc-100">{kLabel}</span>
+                        {isMech && (
+                          <span className="rounded bg-amber-500/20 px-1 py-px text-[9px] font-bold text-amber-300">
+                            MX
+                          </span>
+                        )}
                         <span className="text-zinc-600">→</span>
                         <span className={meta?.analog ? 'text-teal-300' : 'text-sky-300'}>
                           {meta?.short ?? b.target}

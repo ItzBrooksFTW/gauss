@@ -4,41 +4,48 @@ import {
   Ban,
   Crosshair,
   Eraser,
+  HelpCircle,
   Keyboard,
   Layers,
+  LayoutGrid,
   Lightbulb,
   Lock,
   Paintbrush,
   Redo2,
   RotateCcw,
+  Save,
+  SlidersHorizontal,
   Sparkles,
   Undo2,
 } from 'lucide-react';
 import {
   DEFAULT_MAC_FN_LAYER,
   DEFAULT_WIN_FN_LAYER,
-  FPS_CLUSTER_INDICES,
   KEY_BY_IDX,
   KNOB_BY_IDX,
   RGB_COLOR_PRESETS,
   RGB_EFFECTS,
   UK_ISO_KEYS,
-  WASD_INDICES,
   formatAkkoKeycode,
   getFilteredRemapKeycodes,
+  type BoardLayoutDef,
   type RemapGroup,
 } from '../data/ukIsoLayout';
 import {
   detectProfileSwitchKeys,
+  resolveBasePerKeyMap,
   resolveSlotIndicatorColor,
   type ProfileIndicatorColorSource,
   type ProfileIndicatorConfig,
   type ProfileIndicatorTargetMode,
 } from '../protocol/profileIndicator';
+import type { LightingGalleryStore, SavedLightingLayout } from '../protocol/lightingGallery';
 import type { LocalProfileLibrary } from '../protocol/profileLibrary';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { getKeycodeVisual, isHardlockedKeycode } from './KeyVisuals';
+import { LightingGalleryPanel, type SaveLightingLayoutMeta } from './LightingGalleryPanel';
 import { SlidingPill } from './SlidingPill';
 import { StudioColorPicker } from './StudioColorPicker';
 import { StudioSelect } from './StudioSelect';
@@ -46,7 +53,11 @@ import { StudioSwitch } from './StudioSwitch';
 import { Tooltip } from './Tooltip';
 import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 
+export type LightingSubTab = 'edit' | 'gallery';
+
 interface LightingPanelProps {
+  subTab: LightingSubTab;
+  onSubTabChange: (tab: LightingSubTab) => void;
   rgb: RgbSettings;
   ledPowerOff: boolean;
   perKeyRgb: Record<number, RgbColor>;
@@ -55,6 +66,8 @@ interface LightingPanelProps {
   paintBrushActive: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  undoLabel?: string | null;
+  redoLabel?: string | null;
   onUndo: () => Promise<void>;
   onRedo: () => Promise<void>;
   onChangeBrushColor: (c: RgbColor) => void;
@@ -82,6 +95,25 @@ interface LightingPanelProps {
   onSwitchIndicatorToPerKeyCustom: () => Promise<void>;
   onRestoreSavedPerKeyCustom: () => Promise<void>;
   osLayoutMap: Map<string, string>;
+  boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  maxProfiles?: number;
+  deviceId?: number;
+  rgbCommonColor?: Record<number, number>;
+  isYc500?: boolean;
+  supportsSideLed?: boolean;
+  sideRgb?: RgbSettings;
+  onUpdateSideRgb?: (next: RgbSettings) => Promise<void>;
+  lightingGallery: LightingGalleryStore;
+  onSaveCurrentLightingLayout: (meta: SaveLightingLayoutMeta, overwriteId?: string) => void;
+  onUpdateLightingLayoutMeta: (id: string, meta: SaveLightingLayoutMeta) => void;
+  onOverwriteLightingLayoutColors: (id: string) => void;
+  onDuplicateLightingLayout: (id: string) => void;
+  onDeleteLightingLayout: (id: string) => void;
+  onImportLightingLayout: (layout: SavedLightingLayout, applyImmediately: boolean) => Promise<void>;
+  onExportLightingLayout: (layout: SavedLightingLayout) => Promise<void>;
+  onApplyLightingLayout: (layout: SavedLightingLayout) => Promise<void>;
+  onNotify: (msg: string) => void;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -106,6 +138,8 @@ const BRUSH_SWATCHES: { name: string; color: RgbColor }[] = [
 ];
 
 export const LightingPanel: React.FC<LightingPanelProps> = ({
+  subTab: lightingSubTab,
+  onSubTabChange: setLightingSubTab,
   rgb,
   ledPowerOff,
   perKeyRgb,
@@ -114,6 +148,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   paintBrushActive,
   canUndo,
   canRedo,
+  undoLabel,
+  redoLabel,
   onUndo,
   onRedo,
   onChangeBrushColor,
@@ -134,21 +170,96 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   onSwitchIndicatorToPerKeyCustom,
   onRestoreSavedPerKeyCustom,
   osLayoutMap,
+  boardLayout,
+  slots,
+  maxProfiles = 4,
+  deviceId,
+  rgbCommonColor,
+  isYc500 = false,
+  supportsSideLed = false,
+  sideRgb,
+  onUpdateSideRgb,
+  lightingGallery,
+  onSaveCurrentLightingLayout,
+  onUpdateLightingLayoutMeta,
+  onOverwriteLightingLayoutColors,
+  onDuplicateLightingLayout,
+  onDeleteLightingLayout,
+  onImportLightingLayout,
+  onExportLightingLayout,
+  onApplyLightingLayout,
+  onNotify,
 }) => {
+  const layoutKeys = boardLayout?.keys ?? UK_ISO_KEYS;
+  const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
+  const profileCount = Math.max(1, Math.min(4, maxProfiles));
+  const profileSlots = useMemo(
+    () => [0, 1, 2, 3].slice(0, profileCount),
+    [profileCount]
+  );
+  const availableEffects = useMemo(
+    () => (isYc500 ? RGB_EFFECTS.filter((fx) => fx.id !== 23 && fx.id !== 24) : RGB_EFFECTS),
+    [isYc500]
+  );
+  const colorPresets = useMemo(() => {
+    const base = RGB_COLOR_PRESETS.filter((p) => p.id !== 8);
+    if (!rgbCommonColor) return base;
+    return base.map((p) => {
+      if (p.hex === 'rainbow') return p;
+      const packed = rgbCommonColor[p.id];
+      if (packed === undefined) return p;
+      const r = (packed >>> 16) & 0xff;
+      const g = (packed >>> 8) & 0xff;
+      const b = packed & 0xff;
+      return { ...p, hex: rgbToHex(r, g, b), _fromPalette: true as const };
+    });
+  }, [rgbCommonColor]);
+  const [autoOpenSaveModal, setAutoOpenSaveModal] = useState(false);
+  const lightingSubTabPill = useSlidingIndicator(lightingSubTab, [lightingGallery.items.length]);
   // Stock V509 speed byte is a delay divisor: 0 = fastest (delay 1), 4 = slowest (delay 5).
   // Map to intuitive UI scale where 0/4 = slowest and 4/4 = fastest.
   const uiSpeedFromHw = (hw: number) => Math.max(0, Math.min(4, 4 - Math.round(hw)));
   const [draftBr, setDraftBr] = useState(rgb.brightness);
   const [draftSpd, setDraftSpd] = useState(() => uiSpeedFromHw(rgb.speed));
+  const [draftSideBr, setDraftSideBr] = useState(sideRgb?.brightness ?? 3);
+  const [draftSideSpd, setDraftSideSpd] = useState(() => uiSpeedFromHw(sideRgb?.speed ?? 2));
   const lastBrightnessRef = useRef(rgb.brightness > 0 ? rgb.brightness : 3);
-  const dirPill = useSlidingIndicator(ledPowerOff ? null : (rgb.direction ?? 0), [rgb.mode, ledPowerOff]);
-  const targetModePill = useSlidingIndicator(profileIndicator.targetMode, [profileIndicator.enabled]);
-  const colorSourcePill = useSlidingIndicator(profileIndicator.colorSource, [profileIndicator.enabled]);
+  const dirPill = useSlidingIndicator(
+    lightingSubTab === 'edit' && !ledPowerOff ? (rgb.direction ?? 0) : null,
+    [rgb.mode, ledPowerOff, lightingSubTab]
+  );
+  const sideColorPill = useSlidingIndicator(
+    lightingSubTab === 'edit' && sideRgb && sideRgb.mode !== 0
+      ? sideRgb.colorPreset === 7
+        ? 'rainbow'
+        : 'custom'
+      : null,
+    [sideRgb?.mode, sideRgb?.colorPreset, lightingSubTab]
+  );
+  const targetModePill = useSlidingIndicator(profileIndicator.targetMode, [
+    profileIndicator.enabled,
+    lightingSubTab,
+  ]);
+  const colorSourcePill = useSlidingIndicator(profileIndicator.colorSource, [
+    profileIndicator.enabled,
+    lightingSubTab,
+    profileIndicator.targetMode,
+  ]);
 
-  const detectedProfileKeys = useMemo(() => detectProfileSwitchKeys(keymaps), [keymaps]);
+  useEffect(() => {
+    if (sideRgb) {
+      setDraftSideBr(sideRgb.brightness);
+      setDraftSideSpd(uiSpeedFromHw(sideRgb.speed));
+    }
+  }, [sideRgb?.brightness, sideRgb?.speed]);
+
+  const detectedProfileKeys = useMemo(
+    () => detectProfileSwitchKeys(keymaps, layoutKeys),
+    [keymaps, layoutKeys]
+  );
 
   const formatKeyIdxLabel = (keyIdx: number) => {
-    const def = KEY_BY_IDX.get(keyIdx);
+    const def = layoutKeyByIdx.get(keyIdx);
     return def ? formatAkkoKeycode(def.defaultCode, osLayoutMap) : `k${keyIdx}`;
   };
 
@@ -162,45 +273,146 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
   const paintSelected = async (color: RgbColor) => {
     if (selectedKeys.size === 0) return;
-    const next = { ...perKeyRgb };
+    const base = profileIndicator.enabled
+      ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys, rgbCommonColor)
+      : perKeyRgb;
+    const next = { ...base };
     for (const idx of selectedKeys) next[idx] = { ...color };
     await onApplyPerKeyColors(next, true);
   };
 
   const fillAll = async (color: RgbColor) => {
     const next: Record<number, RgbColor> = {};
-    for (const k of UK_ISO_KEYS) next[k.keyIdx] = { ...color };
+    for (const k of layoutKeys) next[k.keyIdx] = { ...color };
     await onApplyPerKeyColors(next, true);
   };
 
-  const applyFpsZones = async () => {
-    const next: Record<number, RgbColor> = {};
-    for (const k of UK_ISO_KEYS) {
-      if (WASD_INDICES.includes(k.keyIdx)) {
-        next[k.keyIdx] = { r: 245, g: 158, b: 11 }; // Amber WASD
-      } else if (FPS_CLUSTER_INDICES.includes(k.keyIdx)) {
-        next[k.keyIdx] = { r: 56, g: 189, b: 248 }; // Cyan FPS keys
-      } else if (k.keyIdx === 0) {
-        next[k.keyIdx] = { r: 239, g: 68, b: 68 }; // Red Esc
-      } else if (k.category === 'nav') {
-        next[k.keyIdx] = { r: 168, g: 85, b: 247 }; // Violet Arrows/Nav
-      } else {
-        next[k.keyIdx] = { r: 18, g: 22, b: 30 }; // Subtle neutral
-      }
-    }
-    await onApplyPerKeyColors(next, true);
-  };
+  const basePerKeyRgb = useMemo(
+    () =>
+      profileIndicator.enabled
+        ? resolveBasePerKeyMap(profileIndicator, perKeyRgb, layoutKeys, rgbCommonColor)
+        : perKeyRgb,
+    [profileIndicator, perKeyRgb, layoutKeys, rgbCommonColor]
+  );
 
-  const activeEffect = RGB_EFFECTS.find((fx) => fx.id === rgb.mode);
-  const isPerKeyMode = !ledPowerOff && rgb.mode === 13;
-  const globalColorDisabled = ledPowerOff || rgb.mode === 3 || rgb.mode === 13;
-  const speedDisabled = ledPowerOff || rgb.mode === 1 || rgb.mode === 13;
-  const brightnessDisabled = ledPowerOff;
+  const isIndicatorStaticBackdrop =
+    profileIndicator.enabled &&
+    !ledPowerOff &&
+    rgb.mode === 13 &&
+    profileIndicator.backgroundOrigin?.kind === 'staticColor';
+  const isIndicatorOffBackdrop =
+    profileIndicator.enabled &&
+    !ledPowerOff &&
+    rgb.mode === 13 &&
+    profileIndicator.backgroundOrigin?.kind === 'off';
+  const isIndicatorVirtualBackdrop = isIndicatorStaticBackdrop || isIndicatorOffBackdrop;
+
+  const displayMode = isIndicatorStaticBackdrop
+    ? 1
+    : isIndicatorOffBackdrop
+      ? 0
+      : ledPowerOff
+        ? 0
+        : rgb.mode;
+  const displayColorRgb =
+    isIndicatorStaticBackdrop && profileIndicator.backgroundOrigin?.kind === 'staticColor'
+      ? profileIndicator.backgroundOrigin.rgb
+      : rgb;
+
+  const activeEffect = RGB_EFFECTS.find((fx) => fx.id === displayMode);
+  const isPerKeyMode = !ledPowerOff && rgb.mode === 13 && !isIndicatorVirtualBackdrop;
+  const globalColorDisabled =
+    isIndicatorOffBackdrop ||
+    (!isIndicatorStaticBackdrop && (ledPowerOff || rgb.mode === 3 || rgb.mode === 13));
+  const speedDisabled =
+    isIndicatorVirtualBackdrop || ledPowerOff || rgb.mode === 1 || rgb.mode === 13;
+  const brightnessDisabled = ledPowerOff && !isIndicatorOffBackdrop;
   const directionOptions = activeEffect?.directions;
-  const directionDisabled = ledPowerOff || !directionOptions;
+  const directionDisabled = isIndicatorVirtualBackdrop || ledPowerOff || !directionOptions;
 
   return (
     <div className="space-y-4">
+      {/* Lighting Sub-Tab Switcher (Edit / Gallery) */}
+      <div ref={lightingSubTabPill.containerRef} className="relative flex flex-wrap gap-2">
+        <SlidingPill
+          above
+          rect={lightingSubTabPill.rect}
+          className="rounded-xl border border-amber-400/70 bg-amber-500/15"
+        />
+        {(
+          [
+            {
+              id: 'edit' as const,
+              label: 'Edit Lighting',
+              icon: SlidersHorizontal,
+              badge: undefined,
+              tip: 'Configure lighting modes, brightness, speed, per-key painter, and indicator LED',
+            },
+            {
+              id: 'gallery' as const,
+              label: 'Gallery',
+              icon: LayoutGrid,
+              badge: lightingGallery.items.length > 0 ? `${lightingGallery.items.length}` : undefined,
+              tip: 'Browse, save, apply, and share per-key custom RGB lighting layouts',
+            },
+          ] as const
+        ).map((t) => {
+          const Icon = t.icon;
+          const active = lightingSubTab === t.id;
+          return (
+            <Tooltip key={t.id} content={t.tip}>
+              <button
+                type="button"
+                data-sliding-active={active ? 'true' : undefined}
+                onClick={() => setLightingSubTab(t.id)}
+                className={`relative z-10 inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition active:scale-[0.98] ${
+                  active
+                    ? 'border-transparent text-amber-200'
+                    : 'border-zinc-800 bg-[#0d1017]/80 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-900/70 hover:text-zinc-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+                {t.badge && (
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                      active
+                        ? 'bg-amber-500/25 text-amber-200'
+                        : 'bg-zinc-800/90 text-zinc-400'
+                    }`}
+                  >
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+          );
+        })}
+      </div>
+
+      {lightingSubTab === 'gallery' ? (
+        <div className="animate-panel-in">
+          <LightingGalleryPanel
+            gallery={lightingGallery}
+            currentPerKeyRgb={basePerKeyRgb}
+            boardLayout={boardLayout}
+            slots={slots}
+            busy={busy}
+            autoOpenSaveModal={autoOpenSaveModal}
+            onConsumeAutoOpenSaveModal={() => setAutoOpenSaveModal(false)}
+            onSaveCurrentLayout={onSaveCurrentLightingLayout}
+            onUpdateLayoutMeta={onUpdateLightingLayoutMeta}
+            onOverwriteLayoutColors={onOverwriteLightingLayoutColors}
+            onDuplicateLayout={onDuplicateLightingLayout}
+            onDeleteLayout={onDeleteLightingLayout}
+            onImportLayout={onImportLightingLayout}
+            onExportLayout={onExportLightingLayout}
+            onApplyLayout={onApplyLightingLayout}
+            onNotify={onNotify}
+          />
+        </div>
+      ) : (
+        <div className="animate-panel-in space-y-4">
       {/* Global Effects + Brightness/Speed */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
@@ -210,13 +422,22 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {RGB_EFFECTS.map((fx) => {
-              const isSelected = fx.id === 0 ? ledPowerOff : !ledPowerOff && rgb.mode === fx.id;
+            {availableEffects.map((fx) => {
+              const isSelected = fx.id === displayMode;
+              const showIndicatorBackdropHint = isSelected && isIndicatorVirtualBackdrop;
+              const backdropHintText = isIndicatorStaticBackdrop
+                ? 'Hardware is temporarily using Per-Key Custom mode to display the Profile Indicator LED over Static Color. Your saved Per-Key Custom layout is backed up and will be restored when you disable the indicator or switch to Per-Key Custom.'
+                : 'Hardware is temporarily using Per-Key Custom mode to light only the Profile Indicator LED while keeping all other keys off. Your saved Per-Key Custom layout is backed up and will be restored when you disable the indicator or switch to Per-Key Custom.';
               return (
                 <button
                   key={fx.id}
                   disabled={busy}
                   onClick={() => {
+                    if (isSelected && isIndicatorVirtualBackdrop) return;
+                    if (fx.id === 13 && isIndicatorVirtualBackdrop) {
+                      void onRestoreSavedPerKeyCustom();
+                      return;
+                    }
                     if (fx.id === 0) {
                       void onSetLedPowerOff(true);
                     } else {
@@ -235,11 +456,23 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   }`}
                 >
                   <span className="truncate">{fx.name}</span>
-                  {fx.tag && (
-                    <span className="ml-1 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
-                      {fx.tag}
-                    </span>
-                  )}
+                  <span className="ml-1 inline-flex shrink-0 items-center gap-1">
+                    {showIndicatorBackdropHint && (
+                      <Tooltip content={backdropHintText}>
+                        <span
+                          className="inline-flex text-amber-300/85 hover:text-amber-200"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <HelpCircle className="h-3.5 w-3.5" />
+                        </span>
+                      </Tooltip>
+                    )}
+                    {fx.tag && (
+                      <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
+                        {fx.tag}
+                      </span>
+                    )}
+                  </span>
                 </button>
               );
             })}
@@ -338,7 +571,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               <span className="font-semibold text-zinc-300">Global Effect Color</span>
               {globalColorDisabled && (
                 <span className="text-[10px] text-zinc-500">
-                  {ledPowerOff
+                  {ledPowerOff || isIndicatorOffBackdrop
                     ? 'Lighting is Off'
                     : rgb.mode === 3
                       ? 'Automatic in Color Cycle'
@@ -347,18 +580,22 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {RGB_COLOR_PRESETS.filter((p) => p.id !== 8).map((p) => {
-                const isActive =
-                  p.id === 5
-                    ? rgb.colorPreset === 5 || (rgb.colorPreset === 8 && rgb.r === 0 && rgb.g === 255 && rgb.b === 255)
-                    : rgb.colorPreset === p.id;
+              {colorPresets.map((p) => {
+                const useV509CyanWorkaround = !rgbCommonColor && p.id === 5;
+                const isActive = useV509CyanWorkaround
+                  ? displayColorRgb.colorPreset === 5 ||
+                    (displayColorRgb.colorPreset === 8 &&
+                      displayColorRgb.r === 0 &&
+                      displayColorRgb.g === 255 &&
+                      displayColorRgb.b === 255)
+                  : displayColorRgb.colorPreset === p.id;
                 return (
                 <button
                   key={p.id}
                   disabled={busy || globalColorDisabled}
                   onClick={() =>
                     onUpdateRgb(
-                      p.id === 5
+                      useV509CyanWorkaround
                         ? { ...rgb, colorPreset: 8, r: 0, g: 255, b: 255 }
                         : { ...rgb, colorPreset: p.id }
                     )
@@ -387,14 +624,24 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 
               {/* Merged Custom + Color Picker Button */}
               <StudioColorPicker
-                value={{ r: rgb.r, g: rgb.g, b: rgb.b }}
+                value={{ r: displayColorRgb.r, g: displayColorRgb.g, b: displayColorRgb.b }}
                 disabled={busy || globalColorDisabled}
-                active={rgb.colorPreset === 8 && !(rgb.r === 0 && rgb.g === 255 && rgb.b === 255)}
+                active={
+                  displayColorRgb.colorPreset === 8 &&
+                  (Boolean(rgbCommonColor) ||
+                    !(displayColorRgb.r === 0 && displayColorRgb.g === 255 && displayColorRgb.b === 255))
+                }
                 label="Custom"
                 ariaLabel="Custom RGB color"
                 onOpen={() => {
-                  if (!globalColorDisabled && rgb.colorPreset !== 8) {
-                    void onUpdateRgb({ ...rgb, colorPreset: 8 });
+                  if (!globalColorDisabled && displayColorRgb.colorPreset !== 8) {
+                    void onUpdateRgb({
+                      ...rgb,
+                      colorPreset: 8,
+                      r: displayColorRgb.r,
+                      g: displayColorRgb.g,
+                      b: displayColorRgb.b,
+                    });
                   }
                 }}
                 onCommit={(c) => {
@@ -415,15 +662,15 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               <div>
                 <h3 className="text-sm font-semibold text-zinc-100">Per-Key RGB Painter</h3>
                 <p className="text-[11px] text-zinc-400">
-                  Pick a color and either <strong>paint directly across keys</strong> with the brush, or select keys
-                  above and click <strong>Paint Selected</strong>.
+                  Pick a color and either <strong>paint directly across keys</strong> with the brush (right-click to
+                  clear), or select keys above and click <strong>Paint Selected</strong>.
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
-                <Tooltip content="Undo last per-key RGB edit (Ctrl+Z)">
+                <Tooltip content={canUndo && undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}>
                   <button
                     type="button"
                     disabled={busy || !canUndo}
@@ -433,7 +680,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                     <Undo2 className="h-3.5 w-3.5" /> Undo
                   </button>
                 </Tooltip>
-                <Tooltip content="Redo per-key RGB edit (Ctrl+Y)">
+                <Tooltip content={canRedo && redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}>
                   <button
                     type="button"
                     disabled={busy || !canRedo}
@@ -445,7 +692,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 </Tooltip>
               </div>
 
-              <Tooltip content="Click and drag directly across keys on the keyboard above to paint them live">
+              <Tooltip content="Left-click and drag across keys to paint them live; right-click and drag to clear colors">
                 <button
                   type="button"
                   onClick={onTogglePaintBrush}
@@ -460,14 +707,17 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 </button>
               </Tooltip>
 
-              <Tooltip content="Highlight WASD, FPS cluster, Esc & Nav keys in distinct zone colors">
+              <Tooltip content="Save this custom per-key RGB paint to your Lighting Gallery">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={applyFpsZones}
+                  onClick={() => {
+                    setAutoOpenSaveModal(true);
+                    setLightingSubTab('gallery');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/20 active:scale-95 disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5" /> FPS Zones Preset
+                  <Save className="h-3.5 w-3.5" /> Save to Gallery
                 </button>
               </Tooltip>
             </div>
@@ -546,6 +796,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
         </div>
       )}
 
+
+
       {/* Profile Indicator LED Card */}
       <div
         className={`rounded-2xl border p-5 transition ${
@@ -612,7 +864,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
               <span>
-                V509 stock firmware only supports individual key LEDs in{' '}
+                Keyboard firmware only supports individual key LEDs in{' '}
                 <strong>Per-Key Custom</strong> mode (not over animated effects like{' '}
                 <strong>{activeEffect?.name ?? `Mode ${rgb.mode}`}</strong>).
               </span>
@@ -686,9 +938,9 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   Auto-detected profile switch keys (lights up the active profile only):
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {[0, 1, 2, 3].map((slot) => {
+                  {profileSlots.map((slot) => {
                     const isCurrent = slot === activeProfile;
-                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary);
+                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary, deviceId);
                     const hex = rgbToHex(resolved.color.r, resolved.color.g, resolved.color.b);
                     return (
                       <div
@@ -752,7 +1004,9 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 [
                   { id: 'savedProfiles', label: 'Saved Profile Colors' },
                   { id: 'perProfile', label: 'Custom Per-Profile' },
-                  { id: 'static', label: 'Static Color' },
+                  ...(profileIndicator.targetMode === 'profileKeys'
+                    ? [{ id: 'static', label: 'Static Color' }]
+                    : []),
                 ] as { id: ProfileIndicatorColorSource; label: string }[]
               ).map((opt) => {
                 const active = profileIndicator.colorSource === opt.id;
@@ -779,8 +1033,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   Uses each linked saved profile&apos;s accent or custom hex color (unlinked slots use fallback):
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                  {[0, 1, 2, 3].map((slot) => {
-                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary);
+                  {profileSlots.map((slot) => {
+                    const resolved = resolveSlotIndicatorColor(slot, profileIndicator, profileLibrary, deviceId);
                     const hex = rgbToHex(resolved.color.r, resolved.color.g, resolved.color.b);
                     return (
                       <div
@@ -818,7 +1072,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                   Choose a dedicated LED color for each onboard profile:
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {[0, 1, 2, 3].map((slot) => {
+                  {profileSlots.map((slot) => {
                     const col = profileIndicator.perProfileColors[slot];
                     const nick = profileNames[slot]?.trim();
                     return (
@@ -853,51 +1107,212 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               </div>
             )}
 
-            {profileIndicator.colorSource === 'static' && (
-              <div className="animate-panel-in mt-3 space-y-2">
-                <div className="text-[11px] text-zinc-400">
-                  Single static LED color shown on whichever profile key is currently active:
+            {profileIndicator.colorSource === 'static' && (() => {
+              const staticSwatches = BRUSH_SWATCHES.filter((s) => s.name !== 'Dim' && s.name !== 'Off');
+              const staticMatchesSwatch = staticSwatches.some(
+                (s) =>
+                  profileIndicator.staticColor.r === s.color.r &&
+                  profileIndicator.staticColor.g === s.color.g &&
+                  profileIndicator.staticColor.b === s.color.b
+              );
+              return (
+                <div className="animate-panel-in mt-3 space-y-2">
+                  <div className="text-[11px] text-zinc-400">
+                    Single static LED color shown on whichever profile key is currently active:
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {staticSwatches.map((s) => {
+                      const hex = rgbToHex(s.color.r, s.color.g, s.color.b);
+                      const active =
+                        profileIndicator.staticColor.r === s.color.r &&
+                        profileIndicator.staticColor.g === s.color.g &&
+                        profileIndicator.staticColor.b === s.color.b;
+                      return (
+                        <button
+                          key={s.name}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void onUpdateProfileIndicator({ staticColor: { ...s.color } })}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition active:scale-95 ${
+                            active
+                              ? 'border-amber-400 bg-zinc-800 text-zinc-100'
+                              : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/20"
+                            style={{ backgroundColor: hex }}
+                          />
+                          {s.name}
+                        </button>
+                      );
+                    })}
+                    <StudioColorPicker
+                      value={profileIndicator.staticColor}
+                      disabled={busy}
+                      active={!staticMatchesSwatch}
+                      label="Custom"
+                      ariaLabel="Static profile indicator color"
+                      onCommit={(c) => void onUpdateProfileIndicator({ staticColor: c })}
+                    />
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {BRUSH_SWATCHES.filter((s) => s.name !== 'Dim' && s.name !== 'Off').map((s) => {
-                    const hex = rgbToHex(s.color.r, s.color.g, s.color.b);
-                    const active =
-                      profileIndicator.staticColor.r === s.color.r &&
-                      profileIndicator.staticColor.g === s.color.g &&
-                      profileIndicator.staticColor.b === s.color.b;
-                    return (
-                      <button
-                        key={s.name}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void onUpdateProfileIndicator({ staticColor: { ...s.color } })}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition active:scale-95 ${
-                          active
-                            ? 'border-amber-400 bg-zinc-800 text-zinc-100'
-                            : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
-                        }`}
-                      >
-                        <span
-                          className="h-2.5 w-2.5 rounded-full border border-white/20"
-                          style={{ backgroundColor: hex }}
-                        />
-                        {s.name}
-                      </button>
-                    );
-                  })}
-                  <StudioColorPicker
-                    value={profileIndicator.staticColor}
-                    disabled={busy}
-                    label="Custom"
-                    ariaLabel="Static profile indicator color"
-                    onCommit={(c) => void onUpdateProfileIndicator({ staticColor: c })}
-                  />
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       </div>
+
+      {/* Dedicated Side LED Strip Card (matches LightingPanel design) */}
+      {supportsSideLed && sideRgb && onUpdateSideRgb && (
+        <div className="animate-panel-in grid gap-4 lg:grid-cols-2">
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+            <div className="mb-4 flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-amber-400" />
+              <h3 className="text-sm font-semibold text-zinc-100">Side LED Strip</h3>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  { mode: 0, label: 'Off' },
+                  { mode: 1, label: 'Always On' },
+                  { mode: 2, label: 'Breath' },
+                  { mode: 3, label: 'Neon' },
+                  { mode: 4, label: 'Wave' },
+                  { mode: 5, label: 'Snake' },
+                ] as const
+              ).map((item) => {
+                const isSelected = sideRgb.mode === item.mode;
+                return (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onUpdateSideRgb({ ...sideRgb, mode: item.mode })}
+                    className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs font-medium transition active:scale-[0.98] disabled:opacity-40 ${
+                      isSelected
+                        ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                        : 'border-zinc-800 bg-zinc-950/90 text-zinc-300 hover:border-zinc-600'
+                    }`}
+                  >
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-5 rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div
+                className={`rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 transition ${
+                  sideRgb.mode === 0 ? 'pointer-events-none opacity-40' : ''
+                }`}
+              >
+                <div className="mb-2 flex justify-between text-xs">
+                  <span className="text-zinc-300">Brightness</span>
+                  <span className="font-mono font-semibold text-amber-300">{draftSideBr} / 4</span>
+                </div>
+                <CommitSlider
+                  min={0}
+                  max={4}
+                  step={1}
+                  showSteppers
+                  disabled={busy || sideRgb.mode === 0}
+                  value={sideRgb.brightness}
+                  onDraftChange={setDraftSideBr}
+                  onCommit={(v) => onUpdateSideRgb({ ...sideRgb, brightness: v })}
+                />
+              </div>
+
+              <div
+                className={`rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 transition ${
+                  sideRgb.mode === 0 || sideRgb.mode === 1 ? 'pointer-events-none opacity-40' : ''
+                }`}
+              >
+                <div className="mb-2 flex justify-between text-xs">
+                  <span className="text-zinc-300">Effect Speed</span>
+                  <span className="font-mono font-semibold text-sky-300">{draftSideSpd} / 4</span>
+                </div>
+                <CommitSlider
+                  min={0}
+                  max={4}
+                  step={1}
+                  accent="sky"
+                  showSteppers
+                  disabled={busy || sideRgb.mode === 0 || sideRgb.mode === 1}
+                  value={uiSpeedFromHw(sideRgb.speed)}
+                  onDraftChange={setDraftSideSpd}
+                  onCommit={(v) => onUpdateSideRgb({ ...sideRgb, speed: 4 - v })}
+                />
+              </div>
+            </div>
+
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 transition ${
+                sideRgb.mode === 0 || sideRgb.mode === 3 ? 'pointer-events-none opacity-40' : ''
+              }`}
+            >
+              <div>
+                <div className="text-xs font-medium text-zinc-200">Side Strip Color</div>
+                <div className="text-[11px] text-zinc-500">Rainbow cycle or custom solid color</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <div
+                  ref={sideColorPill.containerRef}
+                  className="relative grid grid-cols-2 rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]"
+                >
+                  <SlidingPill
+                    rect={sideColorPill.rect}
+                    className="rounded-md bg-amber-500 shadow shadow-amber-500/20"
+                  />
+                  {(
+                    [
+                      { id: 'rainbow', label: 'Rainbow', preset: 7 },
+                      { id: 'custom', label: 'Custom', preset: 8 },
+                    ] as const
+                  ).map((opt) => {
+                    const active =
+                      sideRgb.mode !== 0 &&
+                      (opt.id === 'rainbow' ? sideRgb.colorPreset === 7 : sideRgb.colorPreset !== 7);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-sliding-active={active ? 'true' : undefined}
+                        disabled={busy || sideRgb.mode === 0}
+                        onClick={() => void onUpdateSideRgb({ ...sideRgb, colorPreset: opt.preset })}
+                        className={`relative z-10 rounded-md px-2.5 py-1 font-semibold transition-colors active:scale-95 ${
+                          active ? 'text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <StudioColorPicker
+                  value={{ r: sideRgb.r, g: sideRgb.g, b: sideRgb.b }}
+                  disabled={busy || sideRgb.mode === 0}
+                  label="Color"
+                  ariaLabel="Side LED color"
+                  onCommit={(c) =>
+                    void onUpdateSideRgb({
+                      ...sideRgb,
+                      colorPreset: 8,
+                      r: c.r,
+                      g: c.g,
+                      b: c.b,
+                    })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+        </div>
+      )}
     </div>
   );
 };
@@ -913,6 +1328,12 @@ interface KeymapPanelProps {
   keys: Record<number, KeyHallConfig>;
   actionSlots: Record<0 | 1 | 2 | 3, Record<number, number>>;
   osLayoutMap: Map<string, string>;
+  boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  defaultFnKeymaps?: { win: Record<number, number>; mac: Record<number, number> };
+  fnLayerCount?: number;
+  maxProfiles?: number;
+  isYc500?: boolean;
   busy: boolean;
   onRemapKey: (keyIdx: number, code: number) => Promise<void>;
 }
@@ -949,6 +1370,12 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   keys,
   actionSlots,
   osLayoutMap,
+  boardLayout,
+  slots,
+  defaultFnKeymaps,
+  fnLayerCount = 2,
+  maxProfiles = 4,
+  isYc500 = false,
   busy,
   onRemapKey,
 }) => {
@@ -956,18 +1383,38 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   const [group, setGroup] = useState<'All' | RemapGroup>('All');
   const [mod1, setMod1] = useState<number>(0);
   const [mod2, setMod2] = useState<number>(0);
-  const [customHex, setCustomHex] = useState<string>('');
 
+  const slotByIdx = useMemo(
+    () => (slots ? new Map(slots.map((s) => [s.keyIdx, s])) : null),
+    [slots]
+  );
   const primaryIdx = Array.from(selectedKeys)[0];
-  const keyDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
-  const knobDef = primaryIdx !== undefined ? KNOB_BY_IDX.get(primaryIdx) : undefined;
-  const targetIdx = keyDef?.keyIdx ?? knobDef?.keyIdx;
-  const targetDefaultCode = keyDef?.defaultCode ?? knobDef?.defaultCode ?? 0;
+  const keyDef =
+    primaryIdx !== undefined
+      ? boardLayout
+        ? boardLayout.keyByIdx.get(primaryIdx)
+        : !slotByIdx
+          ? KEY_BY_IDX.get(primaryIdx)
+          : undefined
+      : undefined;
+  const slotDef = primaryIdx !== undefined ? slotByIdx?.get(primaryIdx) : undefined;
+  const knobDef =
+    primaryIdx !== undefined
+      ? boardLayout
+        ? boardLayout.knob?.actions.find((a) => a.keyIdx === primaryIdx)
+        : !slotByIdx
+          ? KNOB_BY_IDX.get(primaryIdx)
+          : undefined
+      : undefined;
+  const targetIdx = keyDef?.keyIdx ?? knobDef?.keyIdx ?? slotDef?.keyIdx;
+  const targetDefaultCode = keyDef?.defaultCode ?? knobDef?.defaultCode ?? slotDef?.defaultCode ?? 0;
   const targetName = keyDef
     ? formatAkkoKeycode(keyDef.defaultCode, osLayoutMap)
     : knobDef
       ? knobDef.label
-      : null;
+      : slotDef
+        ? slotDef.label
+        : null;
 
   const currentCode =
     targetIdx !== undefined
@@ -976,9 +1423,19 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
   const isTargetHardlocked = targetIdx !== undefined && isHardlockedKeycode(currentCode);
   const assignedCount = Object.values(keymap).filter((c) => c !== 0).length;
   const viewingFnIdx: 0 | 1 | null = activeLayer === 'fn1' ? 0 : activeLayer === 'fn2' ? 1 : null;
-  const defaultFnTable = osMode === 'mac' ? DEFAULT_MAC_FN_LAYER : DEFAULT_WIN_FN_LAYER;
+  const defaultFnTable =
+    osMode === 'mac'
+      ? defaultFnKeymaps?.mac ?? DEFAULT_MAC_FN_LAYER
+      : defaultFnKeymaps?.win ?? DEFAULT_WIN_FN_LAYER;
 
-  const filtered = getFilteredRemapKeycodes(group, search, osLayoutMap);
+  const profileCount = Math.max(1, Math.min(4, maxProfiles));
+  const filtered = getFilteredRemapKeycodes(group, search, osLayoutMap).filter((item) => {
+    if (fnLayerCount < 2 && item.code === 0x00000b0a) return false;
+    if (profileCount < 4 && item.code === 0x03040008) return false;
+    if (profileCount < 3 && item.code === 0x02040008) return false;
+    if (profileCount < 2 && item.code === 0x01040008) return false;
+    return true;
+  });
 
   const handleBindWithModifiers = (baseCode: number) => {
     if (targetIdx === undefined || isTargetHardlocked) return;
@@ -994,19 +1451,14 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
     void onRemapKey(targetIdx, baseCode);
   };
 
-  const handleBindCustomHex = () => {
-    if (targetIdx === undefined || isTargetHardlocked) return;
-    const cleaned = customHex.trim().replace(/^0x/i, '');
-    if (!/^[0-9a-f]{1,8}$/i.test(cleaned)) return;
-    const parsed = parseInt(cleaned, 16) >>> 0;
-    // 1..2 hex digits -> treat as standard USB HID Usage ID (Page 0x07)
-    const finalCode = cleaned.length <= 2 ? ((parsed & 0xff) << 16) >>> 0 : parsed;
-    void onRemapKey(targetIdx, finalCode);
-    setCustomHex('');
-  };
-
   const layerPill = useSlidingIndicator(activeLayer);
   const groupPill = useSlidingIndicator(group);
+
+  React.useEffect(() => {
+    if (fnLayerCount < 2 && activeLayer === 'fn2') {
+      onSelectLayer('base');
+    }
+  }, [fnLayerCount, activeLayer, onSelectLayer]);
 
   return (
     <div className="rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
@@ -1015,7 +1467,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <div
             ref={layerPill.containerRef}
-            className="relative grid grid-cols-3 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]"
+            className={`relative grid ${fnLayerCount >= 2 ? 'grid-cols-3' : 'grid-cols-2'} rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]`}
           >
             <SlidingPill
               rect={layerPill.rect}
@@ -1023,9 +1475,9 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
             />
             {(
               [
-                { id: 'base', label: 'Base' },
-                { id: 'fn1', label: 'Fn Layer 1', fnIdx: 0 as const },
-                { id: 'fn2', label: 'Fn Layer 2', fnIdx: 1 as const },
+                { id: 'base' as const, label: 'Base' },
+                { id: 'fn1' as const, label: 'Fn Layer 1', fnIdx: 0 as const },
+                ...(fnLayerCount >= 2 ? [{ id: 'fn2' as const, label: 'Fn Layer 2', fnIdx: 1 as const }] : []),
               ] as const
             ).map((l) => {
               const isLiveFn = 'fnIdx' in l && activeFnLayer === l.fnIdx;
@@ -1056,7 +1508,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
           {viewingFnIdx !== null && (
             <div className="animate-badge-in flex items-center gap-2">
               <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-sky-300">
-                {osMode.toUpperCase()} · {assignedCount} assigned
+                {isYc500 ? `${assignedCount} assigned` : `${osMode.toUpperCase()} · ${assignedCount} assigned`}
               </span>
               {activeFnLayer !== viewingFnIdx && (
                 <button
@@ -1160,7 +1612,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
             ) : targetName ? (
               `Remap ${targetName} → ${getKeycodeVisual(currentCode, osLayoutMap).fullName}`
             ) : (
-              'Select a Key or Knob Action to Remap'
+              boardLayout?.knob ? 'Select a Key or Knob Action to Remap' : 'Select a Key to Remap'
             )}
           </h3>
         </div>
@@ -1198,7 +1650,7 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
 
       {targetIdx === undefined ? (
         <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
-          Click any keycap or Rotary Knob action above to bind a keycode on{' '}
+          Click any keycap{boardLayout?.knob ? ' or Rotary Knob action' : ''} above to bind a keycode on{' '}
           {activeLayer === 'base' ? 'Base' : activeLayer === 'fn1' ? 'Fn Layer 1' : 'Fn Layer 2'}.
         </div>
       ) : (
@@ -1237,62 +1689,37 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
             })}
           </div>
 
-          {/* Modifier Combo Prefix + Raw USB HID Usage Input */}
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-3 py-2.5 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-zinc-400">Combo Prefix:</span>
-              <StudioSelect
-                compact
-                ariaLabel="Combo Prefix Modifier 1"
-                value={mod1}
-                disabled={busy || isTargetHardlocked}
-                options={CHORD_MODIFIERS.map((m) => ({
-                  value: m.usage,
-                  label: m.label,
-                  disabled: m.usage !== 0 && m.usage === mod2,
-                }))}
-                onChange={setMod1}
-              />
-              <span className="text-zinc-600">+</span>
-              <StudioSelect
-                compact
-                ariaLabel="Combo Prefix Modifier 2"
-                value={mod2}
-                disabled={busy || isTargetHardlocked}
-                options={CHORD_MODIFIERS.map((m) => ({
-                  value: m.usage,
-                  label: m.label,
-                  disabled: m.usage !== 0 && m.usage === mod1,
-                }))}
-                onChange={setMod2}
-              />
-              <span className="text-zinc-500">
-                {mod1 || mod2 ? 'Click any key above to bind chord' : 'Optional (e.g. Ctrl + F13)'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="text-zinc-400">Custom HID Hex:</span>
-              <input
-                type="text"
-                value={customHex}
-                disabled={busy || isTargetHardlocked}
-                onChange={(e) => setCustomHex(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleBindCustomHex();
-                }}
-                placeholder="0x68 or 0x00680000"
-                className="w-36 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-100 outline-none transition focus:border-amber-400 disabled:opacity-45"
-              />
-              <button
-                type="button"
-                disabled={busy || isTargetHardlocked || !customHex.trim()}
-                onClick={handleBindCustomHex}
-                className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-300 transition hover:border-amber-400/70 hover:bg-amber-500/25 active:scale-95 disabled:opacity-40"
-              >
-                Bind
-              </button>
-            </div>
+          {/* Modifier Combo Prefix */}
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-3 py-2.5 text-[11px]">
+            <span className="font-semibold text-zinc-400">Combo Prefix:</span>
+            <StudioSelect
+              compact
+              ariaLabel="Combo Prefix Modifier 1"
+              value={mod1}
+              disabled={busy || isTargetHardlocked}
+              options={CHORD_MODIFIERS.map((m) => ({
+                value: m.usage,
+                label: m.label,
+                disabled: m.usage !== 0 && m.usage === mod2,
+              }))}
+              onChange={setMod1}
+            />
+            <span className="text-zinc-600">+</span>
+            <StudioSelect
+              compact
+              ariaLabel="Combo Prefix Modifier 2"
+              value={mod2}
+              disabled={busy || isTargetHardlocked}
+              options={CHORD_MODIFIERS.map((m) => ({
+                value: m.usage,
+                label: m.label,
+                disabled: m.usage !== 0 && m.usage === mod1,
+              }))}
+              onChange={setMod2}
+            />
+            <span className="text-zinc-500">
+              {mod1 || mod2 ? 'Click any key above to bind chord' : 'Optional (e.g. Ctrl + F13)'}
+            </span>
           </div>
         </>
       )}

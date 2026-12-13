@@ -1,5 +1,6 @@
 use crate::auto_profile::AutoProfileConfig;
 use crate::gamepad::{GamepadBinding, GamepadConfig, StickSocdMode};
+use crate::hid::HidDeviceFilter;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -40,6 +41,10 @@ impl Default for KnobConfig {
     }
 }
 
+fn default_units_per_mm() -> f32 {
+    200.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GamepadSettingsConfig {
@@ -52,6 +57,8 @@ pub struct GamepadSettingsConfig {
     #[serde(default)]
     pub stick_socd_mode: StickSocdMode,
     pub bindings: Vec<GamepadBinding>,
+    #[serde(default = "default_units_per_mm")]
+    pub units_per_mm: f32,
 }
 
 impl GamepadSettingsConfig {
@@ -65,6 +72,7 @@ impl GamepadSettingsConfig {
             circular_clamp: cfg.circular_clamp,
             stick_socd_mode: cfg.stick_socd_mode,
             bindings: cfg.bindings.clone(),
+            units_per_mm: cfg.units_per_mm,
         }
     }
 
@@ -79,6 +87,7 @@ impl GamepadSettingsConfig {
             circular_clamp: self.circular_clamp,
             stick_socd_mode: self.stick_socd_mode,
             bindings: self.bindings.clone(),
+            units_per_mm: self.units_per_mm,
         }
     }
 }
@@ -167,6 +176,18 @@ fn default_slot_colors() -> [[u8; 3]; 4] {
     ]
 }
 
+fn default_max_profiles() -> u8 {
+    4
+}
+
+fn default_knob_actions_label() -> String {
+    "Vol − / Vol +".to_string()
+}
+
+fn default_polling_label() -> String {
+    "8K".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedConfig {
@@ -190,12 +211,30 @@ pub struct PersistedConfig {
     pub auto_profile: AutoProfileConfig,
     #[serde(default)]
     pub profile_indicator_sync: Option<ProfileIndicatorSync>,
+    #[serde(default = "default_true")]
+    pub has_knob: bool,
+    #[serde(default = "default_max_profiles")]
+    pub max_profiles: u8,
+    #[serde(default = "default_units_per_mm")]
+    pub units_per_mm: f32,
+    #[serde(default)]
+    pub last_filters: Vec<HidDeviceFilter>,
+    #[serde(default)]
+    pub last_allowed_dev_ids: Vec<u32>,
+    #[serde(default = "default_knob_actions_label")]
+    pub knob_actions_label: String,
+    #[serde(default)]
+    pub firmware: String,
+    #[serde(default = "default_polling_label")]
+    pub polling_label: String,
+    #[serde(default)]
+    pub profile_names: [String; 4],
 }
 
 impl PersistedConfig {
     pub fn resolve_gamepad_for_profile(&self, profile: u8) -> (GamepadConfig, String) {
         let p = (profile & 3) as usize;
-        if let Some(ref store) = self.gamepad_store {
+        let (mut cfg, preset) = if let Some(ref store) = self.gamepad_store {
             let slot = &store.profiles[p];
             match store.scope {
                 GamepadSettingsScope::Shared => (
@@ -209,7 +248,11 @@ impl PersistedConfig {
             }
         } else {
             (self.gamepad.clone(), self.preset_name.clone())
+        };
+        if self.units_per_mm > 0.0 {
+            cfg.units_per_mm = self.units_per_mm;
         }
+        (cfg, preset)
     }
 
     pub fn ensure_gamepad_store(&mut self) -> &mut GamepadStore {
@@ -283,6 +326,15 @@ impl Default for PersistedConfig {
             profile: 0,
             auto_profile: AutoProfileConfig::default(),
             profile_indicator_sync: None,
+            has_knob: true,
+            max_profiles: default_max_profiles(),
+            units_per_mm: default_units_per_mm(),
+            last_filters: Vec::new(),
+            last_allowed_dev_ids: Vec::new(),
+            knob_actions_label: default_knob_actions_label(),
+            firmware: String::new(),
+            polling_label: default_polling_label(),
+            profile_names: [String::new(), String::new(), String::new(), String::new()],
         }
     }
 }
@@ -340,6 +392,39 @@ pub fn profile_indicator_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     base.join("Gauss").join("profile-indicator.json")
+}
+
+pub fn lighting_gallery_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Gauss").join("lighting-gallery.json")
+}
+
+pub fn load_lighting_gallery() -> Result<Option<String>, String> {
+    let path = lighting_gallery_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read lighting gallery: {e}")),
+    }
+}
+
+pub fn save_lighting_gallery(json: &str) -> Result<(), String> {
+    let path = lighting_gallery_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create lighting gallery directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temporary lighting gallery: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, json.as_bytes())
+            .map_err(|e| format!("Failed to save lighting gallery: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 pub fn load_profile_indicator() -> Result<Option<String>, String> {
@@ -459,6 +544,11 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             let _ = run_key.delete_value(DESKTOP_RUN_VALUE_NAME);
         } else {
             let _ = run_key.delete_value(RUN_VALUE_NAME);
+            if let Ok(approved_key) =
+                hkcu.open_subkey_with_flags(STARTUP_APPROVED_PATH, KEY_SET_VALUE)
+            {
+                let _ = approved_key.delete_value(RUN_VALUE_NAME);
+            }
         }
         Ok(())
     }

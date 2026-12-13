@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import {
+  Bug,
   CheckCircle2,
   ClipboardCheck,
   Copy,
   Cpu,
   Download,
   ExternalLink,
+  FileText,
   Globe,
   HardDrive,
   Keyboard,
@@ -24,6 +26,7 @@ import {
   type AppUpdateSnapshot,
 } from '../protocol/desktopHid';
 import type { KeyboardSnapshot } from '../protocol/types';
+import { buildGitHubIssueUrl } from '../utils/githubIssue';
 import {
   formatBinaryCheckErrorBadge,
   formatBinaryCheckErrorDetail,
@@ -65,12 +68,13 @@ interface AboutPanelProps {
   onCheckUpdates: (force?: boolean) => Promise<void>;
   binaryUpdateProgress: AppUpdateSnapshot | null;
   onInstallDesktopUpdate: () => Promise<void>;
+  onOpenChangelog: () => void;
 }
 
 const FEATURES = [
-  'Per-Key Actuation (0.10–3.60 mm)',
+  'Per-Key Actuation (0.10–4.00 mm)',
   'Continuous Rapid Trigger',
-  'SOCD Snap Key',
+  'SOCD (Opposing Key Priority)',
   'DKS · Mod-Tap · Toggle',
   'Analog Gamepad Mode (Xbox 360)',
   'Snappy Joystick & Analog SOCD',
@@ -94,14 +98,23 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
   onCheckUpdates,
   binaryUpdateProgress,
   onInstallDesktopUpdate,
+  onOpenChangelog,
 }) => {
   const [copied, setCopied] = useState(false);
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.1';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.0';
   const isDesktop = isTauriDesktop();
   const helperActive = !isDesktop && isHelperConnected();
   const helperVer = helperActive ? getHelperVersion() : null;
   const pollDef = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode);
+  const supportsPollingRate = snapshot.info.capabilities?.supportsPollingRate !== false;
+  const connType = snapshot.info.connectionType ?? 'usb';
+  const connTypeLabel = connType === 'bt' ? 'Bluetooth' : connType === '24g' ? '2.4 GHz' : 'USB';
+  const pollingDisplay = !supportsPollingRate
+    ? 'Fixed'
+    : connType === 'bt'
+      ? 'Bluetooth'
+      : pollDef?.short ?? '—';
   const isBinaryUpdating =
     binaryUpdateProgress?.phase === 'checking' ||
     binaryUpdateProgress?.phase === 'downloading' ||
@@ -121,6 +134,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             : 'Web App'
       })`,
       `Device: ${snapshot.info.productName} (ID ${snapshot.info.deviceId})`,
+      `Protocol: ${snapshot.info.protocolType} | Link: ${connTypeLabel}`,
       `Connection: ${
         isSimulator
           ? 'Demo Mode'
@@ -132,7 +146,7 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
       }`,
       `Firmware: ${snapshot.info.firmwareVersion}`,
       `Profile: P${snapshot.settings.profile + 1} | OS Mode: ${snapshot.settings.osMode.toUpperCase()}`,
-      `Polling Rate: ${pollDef ? `${pollDef.label} (${pollDef.ms})` : 'Unknown'}`,
+      `Polling Rate: ${!supportsPollingRate ? 'Fixed' : pollDef ? `${pollDef.label} (${pollDef.ms})` : 'Unknown'}`,
       `Keyboard Layout: ${osLayoutLabel}`,
       `Runtime: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     ];
@@ -167,9 +181,9 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                 )}
               </div>
               <p className="mt-1 max-w-md text-xs text-zinc-400">
-                Open-source Hall-effect keyboard configurator for the Akko MOD007S V3 HE / YOTD V2 —
-                available as a zero-install WebHID app, with an optional lightweight Windows Helper
-                companion or standalone Desktop App.
+                Unofficial, independent open-source Hall-effect keyboard configurator for supported
+                Akko &amp; MonsGeek HE keyboards — available as a zero-install WebHID app, with an
+                optional lightweight Windows Helper companion or standalone Desktop App.
               </p>
             </div>
           </div>
@@ -182,6 +196,19 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
             >
               GitHub <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <a
+              href={buildGitHubIssueUrl({
+                info: snapshot.info,
+                isSimulator,
+                isDesktop,
+                helperActive,
+              })}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:border-amber-400/70 hover:bg-amber-500/20 hover:text-amber-100"
+            >
+              <Bug className="h-3.5 w-3.5" /> Report Issue <ExternalLink className="h-3 w-3 opacity-75" />
             </a>
             <button
               type="button"
@@ -360,6 +387,14 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
                 Download Gauss Setup
               </a>
             )}
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-amber-400/60 hover:text-amber-200 active:scale-[0.98]"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Changelog
+            </button>
             <a
               href={updateStatus?.binary?.releaseUrl ?? GAUSS_RELEASES_URL}
               target="_blank"
@@ -379,6 +414,20 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             </button>
           </div>
         </div>
+        {isBinaryUpdating && (
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-amber-500/20">
+            <div
+              className="h-full rounded-full bg-amber-400 transition-all duration-150"
+              style={{
+                width: `${
+                  binaryUpdateProgress?.phase === 'downloading'
+                    ? Math.max(6, binaryUpdateProgress.percent)
+                    : 100
+                }%`,
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Connected Hardware + Environment Grid */}
@@ -426,14 +475,16 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
-              <dt className="text-zinc-500">Device ID</dt>
-              <dd className="font-mono text-zinc-300">{snapshot.info.deviceId}</dd>
+              <dt className="text-zinc-500">Device ID &amp; Protocol</dt>
+              <dd className="font-mono text-zinc-300">
+                {snapshot.info.deviceId} · {snapshot.info.protocolType} · {connTypeLabel}
+              </dd>
             </div>
             <div className="flex items-center justify-between gap-2">
               <dt className="text-zinc-500">Active Profile &amp; Polling</dt>
               <dd className="font-mono text-zinc-200">
                 P{snapshot.settings.profile + 1} · {snapshot.settings.osMode.toUpperCase()} ·{' '}
-                {pollDef?.short ?? '—'}
+                {pollingDisplay}
               </dd>
             </div>
           </dl>
@@ -449,12 +500,12 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
               <dt className="text-zinc-500">Supported Boards</dt>
               <dd className="text-right font-medium text-zinc-200">
-                Akko MOD007S V3 HE / YOTD V2
+                Akko &amp; MonsGeek Hall-Effect Boards
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
               <dt className="text-zinc-500">Layouts</dt>
-              <dd className="font-medium text-zinc-200">ISO &amp; ANSI · Auto OS Legends</dd>
+              <dd className="font-medium text-zinc-200">ISO / ANSI / JIS · Auto OS Legends</dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
               <dt className="text-zinc-500">Detected Layout</dt>
@@ -512,13 +563,29 @@ export const AboutPanel: React.FC<AboutPanelProps> = ({
         </div>
       </div>
 
-      {/* Privacy & Disclaimer Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 text-[11px] text-zinc-500">
-        <span className="inline-flex items-center gap-1.5">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
-          100% local HID — no accounts, no analytics, no telemetry (only checks GitHub Releases for updates).
-        </span>
-        <span>Licensed under AGPL-3.0 · Not affiliated with Akko.</span>
+      {/* Privacy & Legal Notice Footer (AGPL-3.0 §5(d)) */}
+      <div className="space-y-1.5 rounded-2xl border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 text-[11px] text-zinc-500">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
+            100% local HID — no accounts, no analytics, no telemetry (only checks GitHub Releases for updates).
+          </span>
+          <span>
+            © ItzBrooksFTW ·{' '}
+            <a
+              href="https://github.com/ItzBrooksFTW/gauss/blob/main/LICENSE"
+              target="_blank"
+              rel="noreferrer"
+              className="text-zinc-400 underline decoration-zinc-700 underline-offset-2 hover:text-zinc-200"
+            >
+              GNU AGPL-3.0
+            </a>{' '}
+            · Provided with no warranty.
+          </span>
+        </div>
+        <p className="text-[10.5px] text-zinc-500/90">
+          Unofficial third-party open-source project — not affiliated with, endorsed by, or sponsored by Akko, MonsGeek, Veekos, or Rongyuan. All trademarks belong to their respective owners.
+        </p>
       </div>
     </div>
   );

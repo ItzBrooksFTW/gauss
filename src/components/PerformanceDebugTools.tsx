@@ -9,14 +9,24 @@ import {
   ScanLine,
   Timer,
 } from 'lucide-react';
-import { UK_ISO_KEYS } from '../data/ukIsoLayout';
+import { UK_ISO_KEYS, isMechanicalSwitch, type BoardLayoutDef } from '../data/ukIsoLayout';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
+import type { DeviceCapabilities, KeyHallConfig } from '../protocol/types';
 
 interface PerformanceDebugToolsProps {
+  isSimulator?: boolean;
+  demoInteractiveInput?: boolean;
   osLayoutMap: Map<string, string>;
+  boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  keys?: Record<number, KeyHallConfig>;
+  unitsPerMm?: number;
+  capabilities?: DeviceCapabilities;
   streamEnabled: boolean;
   lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   rgbMode: number;
   busy: boolean;
+  supportsRawAdc?: boolean;
   onReadAdcSnapshot: () => Promise<Record<number, number>>;
   onScanStateChange: (active: boolean) => void;
   onInspectKey: (keyIdx: number) => void;
@@ -54,15 +64,32 @@ const CHATTER_THRESHOLD_MS = 30;
 const MICRO_DROP_HOLD_MS = 12;
 
 export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
+  isSimulator = false,
+  demoInteractiveInput = false,
   osLayoutMap,
+  boardLayout,
+  slots,
+  keys,
+  capabilities,
   streamEnabled,
   lastTravelEvent,
   rgbMode,
   busy,
+  supportsRawAdc: supportsRawAdcProp = true,
   onReadAdcSnapshot,
   onScanStateChange,
   onInspectKey,
 }) => {
+  const supportsRawAdc = capabilities?.supportsRawAdc ?? supportsRawAdcProp;
+  const scanKeys = useMemo(() => {
+    const base = boardLayout
+      ? boardLayout.keys.map((k) => ({ keyIdx: k.keyIdx, label: k.label, domCode: k.domCode }))
+      : slots && slots.length > 0
+        ? slots.map((s) => ({ keyIdx: s.keyIdx, label: s.label, domCode: undefined as string | undefined }))
+        : UK_ISO_KEYS.map((k) => ({ keyIdx: k.keyIdx, label: k.label, domCode: k.domCode }));
+    return base.filter((k) => !isMechanicalSwitch(keys?.[k.keyIdx]?.switchTypeId));
+  }, [boardLayout, slots, keys]);
+  const magneticKeyCount = scanKeys.length;
   const [capturing, setCapturing] = useState(true);
   const [events, setEvents] = useState<KeyTimingEvent[]>([]);
   const [totalStrokes, setTotalStrokes] = useState(0);
@@ -90,7 +117,8 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
 
   const codeToLabel = useMemo(() => {
     const map = new Map<string, string>();
-    for (const k of UK_ISO_KEYS) {
+    const source = boardLayout?.keys ?? UK_ISO_KEYS;
+    for (const k of source) {
       if (!k.domCode) continue;
       const osCh = osLayoutMap.get(k.domCode);
       const lbl =
@@ -98,7 +126,7 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
       map.set(k.domCode, lbl);
     }
     return map;
-  }, [osLayoutMap]);
+  }, [osLayoutMap, boardLayout]);
 
   // Measure live WebHID travel telemetry report cadence when travel stream is active
   useEffect(() => {
@@ -123,9 +151,58 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
     }
   }, [streamEnabled]);
 
-  // Capture high-resolution keyboard down/up timings
+  // In Demo Mode (Simulated), synthesize realistic sample strokes instead of reading the user's real keyboard
+  const demoSimulatedOnly = isSimulator && !demoInteractiveInput;
   useEffect(() => {
-    if (!capturing) return;
+    if (!demoSimulatedOnly || !capturing) return;
+    const sampleSequence: Array<{
+      code: string;
+      label: string;
+      holdMs: number;
+      retriggerMs: number;
+      strafeNote?: KeyTimingEvent['strafeNote'];
+    }> = [
+      { code: 'KeyA', label: 'A', holdMs: 118, retriggerMs: 84 },
+      { code: 'KeyD', label: 'D', holdMs: 112, retriggerMs: 76, strafeNote: { kind: 'snap', ms: 2, pair: 'A→D' } },
+      { code: 'KeyW', label: 'W', holdMs: 164, retriggerMs: 92 },
+      { code: 'KeyA', label: 'A', holdMs: 96, retriggerMs: 68, strafeNote: { kind: 'gap', ms: 14, pair: 'D→A' } },
+      { code: 'KeyD', label: 'D', holdMs: 105, retriggerMs: 62, strafeNote: { kind: 'snap', ms: 1, pair: 'A→D' } },
+      { code: 'KeyS', label: 'S', holdMs: 130, retriggerMs: 88, strafeNote: { kind: 'overlap', ms: 9, pair: 'W↔S' } },
+    ];
+    let step = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const s = sampleSequence[step % sampleSequence.length];
+      step += 1;
+      const jitter = ((step * 7) % 5) - 2;
+      const holdMs = Math.max(40, s.holdMs + jitter);
+      const retriggerMs = Math.max(38, s.retriggerMs + jitter);
+      setIntervals((prev) => [...prev.slice(-29), holdMs + retriggerMs]);
+      setTotalStrokes((n) => n + 1);
+      setFastestRetrigger((prev) => (prev === null ? retriggerMs : Math.min(prev, retriggerMs)));
+      setShortestHold((prev) => (prev === null ? holdMs : Math.min(prev, holdMs)));
+      if (s.strafeNote) setLastStrafe(s.strafeNote);
+      const id = seqRef.current++;
+      setEvents((prev) => [
+        {
+          id,
+          code: s.code,
+          label: s.label,
+          holdMs,
+          retriggerMs,
+          strafeNote: s.strafeNote,
+          chatter: false,
+          microDrop: false,
+        },
+        ...prev.slice(0, 11),
+      ]);
+    }, 850);
+    return () => window.clearInterval(timer);
+  }, [demoSimulatedOnly, capturing]);
+
+  // Capture high-resolution keyboard down/up timings (real hardware, or Demo Mode only when user opted in)
+  useEffect(() => {
+    if (!capturing || demoSimulatedOnly) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -226,7 +303,7 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [capturing, codeToLabel]);
+  }, [capturing, demoSimulatedOnly, codeToLabel]);
 
   const handleResetTiming = () => {
     setEvents([]);
@@ -253,7 +330,7 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
 
       for (let s = 0; s < SAMPLE_COUNT; s++) {
         const snap = await onReadAdcSnapshot();
-        for (const k of UK_ISO_KEYS) {
+        for (const k of scanKeys) {
           const val = snap[k.keyIdx];
           if (!val) continue;
           const st = stats.get(k.keyIdx);
@@ -273,7 +350,7 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
       const rows: { keyIdx: number; label: string; mean: number; delta: number }[] = [];
       let sumJitter = 0;
       let maxJitter = 0;
-      for (const k of UK_ISO_KEYS) {
+      for (const k of scanKeys) {
         const st = stats.get(k.keyIdx);
         if (!st || st.count === 0) continue;
         const delta = st.max - st.min;
@@ -317,6 +394,17 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
             <h3 className="text-sm font-semibold text-zinc-100">
               Input Timing, Counter-Strafe &amp; Chatter Monitor
             </h3>
+            {isSimulator && (
+              <span
+                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  demoInteractiveInput
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                }`}
+              >
+                {demoInteractiveInput ? 'Demo · My Keyboard' : 'Demo · Simulated'}
+              </span>
+            )}
             {hidRateHz !== null && (
               <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
                 Stream: {hidRateHz} Hz
@@ -540,14 +628,15 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
             </span>
           </div>
           <p className="mb-3 text-xs leading-relaxed text-zinc-400">
-            Hands off — samples all 83 Hall sensors 24× to measure magnetic jitter and spot noisy switches or
-            RGB EMI.
+            {supportsRawAdc
+              ? `Hands off — samples all ${magneticKeyCount} Hall sensors 24× to measure magnetic jitter and spot noisy switches or RGB EMI.`
+              : 'This keyboard firmware exposes calibrated travel (mm) rather than raw Hall ADC counts, so raw ADC count noise scanning is not available.'}
           </p>
 
           {scanning && (
             <div className="mb-3 space-y-1.5 rounded-xl border border-emerald-500/30 bg-zinc-950/70 p-3">
               <div className="flex justify-between text-[11px] text-emerald-300">
-                <span>Scanning 83 sensors…</span>
+                <span>Scanning {magneticKeyCount} sensors…</span>
                 <span className="font-mono font-bold">{scanProgress}%</span>
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
@@ -632,12 +721,18 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
 
         <button
           type="button"
-          disabled={busy || scanning}
+          disabled={busy || scanning || !supportsRawAdc}
           onClick={handleRunNoiseScan}
           className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-40"
         >
           <ScanLine className="h-3.5 w-3.5" />
-          {scanning ? 'Scanning Sensors…' : scanResult ? 'Re-Run Noise Scan' : 'Run 83-Key Noise Scan'}
+          {!supportsRawAdc
+            ? 'Raw ADC Unavailable on Firmware'
+            : scanning
+              ? 'Scanning Sensors…'
+              : scanResult
+                ? 'Re-Run Noise Scan'
+                : `Run ${magneticKeyCount}-Key Noise Scan`}
         </button>
       </div>
     </div>

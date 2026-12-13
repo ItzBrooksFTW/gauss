@@ -382,6 +382,7 @@ mod win_tray {
                         }
                         ID_QUIT => {
                             tray_popup::hide();
+                            st.auto_profile.stop_hook();
                             st.gamepad.stop();
                             st.knob.stop();
                             st.hid.close_all();
@@ -396,6 +397,7 @@ mod win_tray {
             WM_CLOSE => {
                 if let Some(st) = GLOBAL_STATE.get() {
                     tray_popup::hide();
+                    st.auto_profile.stop_hook();
                     st.gamepad.stop();
                     st.knob.stop();
                     st.hid.close_all();
@@ -575,18 +577,27 @@ fn main() {
     let hid = Arc::new(HidManager::default());
     let events = Arc::new(EventHub::default());
 
+    // Hydrate persisted HID filters, allowed dev IDs, and 1-byte travel flag
+    hid.hydrate_persisted(
+        &persisted.last_filters,
+        &persisted.last_allowed_dev_ids,
+        persisted.units_per_mm <= 10.0,
+    );
+
     // Restore persisted Auto Profile Switching state immediately on boot
+    auto_profile.set_max_profiles(persisted.max_profiles);
     auto_profile.set_active_profile(persisted.profile, false);
     auto_profile.configure(persisted.auto_profile.clone());
 
     // Restore persisted Knob 2:1 Filter & Global Gamepad Hotkey immediately on boot
+    knob.set_has_knob(persisted.has_knob);
     let knob_vks = if persisted.knob.vks.is_empty() {
         vec![0xAE, 0xAF]
     } else {
         persisted.knob.vks.clone()
     };
     knob.configure(
-        persisted.knob.enabled,
+        persisted.has_knob && persisted.knob.enabled,
         knob_vks,
         persisted.knob.reset_window_ms,
     );

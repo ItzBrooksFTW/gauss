@@ -1,5 +1,8 @@
 import {
   ArrowLeftRight,
+  Battery,
+  Bluetooth,
+  Cable,
   Calculator,
   Compass,
   FolderOpen,
@@ -18,11 +21,13 @@ import {
   Palette,
   Play,
   Power,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
   SkipBack,
   SkipForward,
+  Sliders,
   Sparkles,
   Square,
   Sun,
@@ -154,11 +159,11 @@ export function getKeycodeCategory(code: number): KeycodeCategory {
   const u = code >>> 0;
   if (u === 0) return 'none';
   if (u === 0x00000c0a) return 'rgb'; // LED Power toggle
-  if (u === 0x52e00000 || u === 0x2ce30012) return 'os'; // macOS Mission Control / Spotlight
+  if (u === 0x52e00000 || u === 0x2ce30012 || u === 0x2ce30112) return 'os'; // macOS Mission Control / Spotlight
   const type = u & 0xff;
   if (type === 0x0d) return 'rgb';
   if (type === 0x09) return 'macro';
-  if (type === 0x08 || type === 0x0a) return 'keyboard';
+  if (type === 0x08 || type === 0x0a || type === 0x0e || type === 0x13) return 'keyboard';
   if (type === 0x01) return 'mouse';
   if (type === 0x02) return 'os';
   if (type === 0x03) {
@@ -234,34 +239,87 @@ const KEYCODE_VISUAL_MAP: Record<number, KeycodeVisualMeta> = {
   0x01040008: { icon: Layers, short: 'P2', fullName: 'Switch to Profile 2' },
   0x02040008: { icon: Layers, short: 'P3', fullName: 'Switch to Profile 3' },
   0x03040008: { icon: Layers, short: 'P4', fullName: 'Switch to Profile 4' },
+  0x04040008: { icon: Layers, short: 'P5', fullName: 'Switch to Profile 5' },
   0x00030008: { icon: Layers, short: 'P+', fullName: 'Cycle Next Profile' },
+
+  // Connectivity / Wireless Mode (byte0 = 0x0E)
+  0x0000000e: { icon: Bluetooth, short: 'BT1', fullName: 'Bluetooth Channel 1' },
+  0x0001000e: { icon: Bluetooth, short: 'BT2', fullName: 'Bluetooth Channel 2' },
+  0x0002000e: { icon: Bluetooth, short: 'BT3', fullName: 'Bluetooth Channel 3' },
+  0x0005000e: { icon: Radio, short: '2.4G', fullName: '2.4 GHz Wireless Mode' },
+  0x0006000e: { icon: Cable, short: 'USB', fullName: 'USB Wired Mode' },
 
   // Keyboard Hardware / Fn Controls (byte0 = 0x0A)
   0x0000010a: { short: 'Fn', fullName: 'Fn Modifier (Momentary)' },
+  0x0001010a: { short: 'rFn', fullName: 'Right Fn Modifier' },
   0x0000020a: { icon: RotateCcw, short: 'Rst', fullName: 'Factory Reset (Hold)' },
   0x0000030a: { icon: Lock, short: 'Win', fullName: 'Toggle Windows Key Lock' },
+  0x0000080a: { icon: Battery, short: 'Bat', fullName: 'Check Battery Level' },
+  0x0000090a: { icon: Keyboard, short: 'OS', fullName: 'Switch OS Mode' },
   0x00000a0a: { icon: ArrowLeftRight, short: 'W↔↑', fullName: 'Swap WASD ↔ Arrow Keys' },
   0x00000b0a: { icon: Layers, short: 'Fn2', fullName: 'Toggle Active Fn Layer (Fn 1 / Fn 2)' },
   0x00000c0a: { icon: LightbulbOff, short: 'LED', fullName: 'Toggle LED Backlight Power' },
+  0x00000d0a: { icon: Sliders, short: 'V/Br', fullName: 'Toggle Knob: Volume ↔ Brightness' },
+  0x00000e0a: { icon: Sliders, short: 'V/Br', fullName: 'Toggle Knob: Volume ↔ Brightness' },
+  0x00000f0a: { icon: Sliders, short: 'V/Br', fullName: 'Toggle Knob: Volume ↔ Brightness' },
+  0x0000050a: { icon: Keyboard, short: 'OS', fullName: 'Switch Win / Mac OS Mode' },
   0x0003050a: { icon: Keyboard, short: 'OS', fullName: 'Switch Win / Mac OS Mode (Hold)' },
+  0x0000160a: { icon: Sliders, short: 'Sw+', fullName: 'Cycle Switch / Actuation Profile' },
   0x0000170a: { icon: Keyboard, short: 'App', fullName: 'Fn Context / Secondary RCtrl' },
+  0x0000180a: { icon: Timer, short: 'Tmr', fullName: 'Countdown Timer' },
+  0x0001180a: { icon: Sparkles, short: 'AI1', fullName: 'AI Shortcut 1' },
+  0x0002180a: { icon: Sparkles, short: 'AI2', fullName: 'AI Shortcut 2' },
+  0x0003180a: { icon: Sparkles, short: 'AI', fullName: 'DeepSeek AI Assistant' },
+  0x0000190a: { icon: Sliders, short: 'Act-', fullName: 'Actuation / Mode Preset −' },
+  0x00001a0a: { icon: Sliders, short: 'Act+', fullName: 'Actuation / Mode Preset +' },
+  0x00001b0a: { icon: Sliders, short: 'RT', fullName: 'Toggle Rapid Trigger' },
+  0x00001c0a: { icon: Sliders, short: 'Mod', fullName: 'Cycle Keyboard Mode' },
 
   // RGB Shortcuts (byte0 = 0x0D)
+  0x0000010d: { icon: Sparkles, short: 'FX+', fullName: 'Cycle RGB Effect Mode' },
   0x0001020d: { icon: Sun, short: 'Br+', fullName: 'RGB Brightness Up' },
   0x0002020d: { icon: SunDim, short: 'Br-', fullName: 'RGB Brightness Down' },
   0x0002030d: { icon: Gauge, short: 'Sp+', fullName: 'RGB Speed Up' },
   0x0001030d: { icon: Gauge, short: 'Sp-', fullName: 'RGB Speed Down' },
-  0x0001050d: { icon: Palette, short: '', fullName: 'Cycle RGB Color' },
-  0x0004010d: { icon: Sparkles, short: '1', fullName: 'RGB Effect Group 1' },
-  0x0005010d: { icon: Sparkles, short: '2', fullName: 'RGB Effect Group 2' },
-  0x0006010d: { icon: Sparkles, short: '3', fullName: 'RGB Effect Group 3' },
-  0x0007010d: { icon: Sparkles, short: '4', fullName: 'RGB Effect Group 4' },
+  0x0000050d: { icon: Palette, short: 'Clr', fullName: 'Cycle RGB Color' },
+  0x0001050d: { icon: Palette, short: 'Clr', fullName: 'Cycle RGB Color' },
+  0x0004010d: { icon: Sparkles, short: 'FX1', fullName: 'RGB Effect Group 1' },
+  0x0005010d: { icon: Sparkles, short: 'FX2', fullName: 'RGB Effect Group 2' },
+  0x0006010d: { icon: Sparkles, short: 'FX3', fullName: 'RGB Effect Group 3' },
+  0x0007010d: { icon: Sparkles, short: 'FX4', fullName: 'RGB Effect Group 4' },
+  0x0008010d: { icon: Sparkles, short: 'FX5', fullName: 'RGB Effect Group 5' },
+  0x0009010d: { icon: Sparkles, short: 'FX6', fullName: 'RGB Effect Group 6' },
   0x0200050d: { icon: Compass, short: '←', fullName: 'RGB Effect Direction Left' },
   0x0100050d: { icon: Compass, short: '→', fullName: 'RGB Effect Direction Right' },
 
+  // Side LED & Logo LED Shortcuts (byte0 = 0x0D, byte1 = 0x08 / 0x09)
+  0x0000080d: { icon: Sparkles, short: 'SFx', fullName: 'Cycle Side LED Effect' },
+  0x0001080d: { icon: Sun, short: 'SBr+', fullName: 'Side LED Brightness Up' },
+  0x0002080d: { icon: SunDim, short: 'SBr-', fullName: 'Side LED Brightness Down' },
+  0x0003080d: { icon: Palette, short: 'SClr', fullName: 'Cycle Side LED Color' },
+  0x0005080d: { icon: Gauge, short: 'SSp+', fullName: 'Side LED Speed Up' },
+  0x0006080d: { icon: Gauge, short: 'SSp-', fullName: 'Side LED Speed Down' },
+  0x0000090d: { icon: Sparkles, short: 'LFx', fullName: 'Cycle Logo LED Effect' },
+  0x0003090d: { icon: Palette, short: 'LClr', fullName: 'Cycle Logo LED Color' },
+  0x0101090d: { icon: Sun, short: 'LBr+', fullName: 'Logo LED Brightness Up' },
+  0x0201090d: { icon: SunDim, short: 'LBr-', fullName: 'Logo LED Brightness Down' },
+
+  // Onboard Screen / Special Controls (byte0 = 0x13)
+  0x00000113: { icon: Sliders, short: 'Scr', fullName: 'Toggle Screen Mode' },
+  0x00010113: { icon: Sliders, short: 'Scr+', fullName: 'Next Screen Page' },
+  0x00030113: { icon: Sliders, short: 'Scr-', fullName: 'Previous Screen Page' },
+  0x00010313: { icon: Sliders, short: 'Scr↺', fullName: 'Screen Knob Turn Left (CCW)' },
+  0x00020313: { icon: Sliders, short: 'Scr↻', fullName: 'Screen Knob Turn Right (CW)' },
+  0x00030313: { icon: Sliders, short: 'Scr', fullName: 'Screen Knob Mode Toggle' },
+  0x00040313: { icon: Sliders, short: 'Scr⏺', fullName: 'Screen Knob Press / Confirm' },
+
   // macOS Combos
   0x52e00000: { icon: Layers, short: 'MC', fullName: 'Mission Control (Ctrl + ↑)' },
+  0x0052e000: { icon: Layers, short: 'MC', fullName: 'Mission Control (Ctrl + ↑)' },
   0x2ce30012: { icon: Search, short: 'Spot', fullName: 'Spotlight Search (Cmd + Space)' },
+  0x2ce30112: { icon: Search, short: 'Spot', fullName: 'Spotlight Search (Cmd + Space)' },
+  0x029f0003: { icon: Search, short: 'Mac', fullName: 'macOS Quick Action' },
+  0x02a00003: { icon: Search, short: 'Dict', fullName: 'macOS Dictation / Siri' },
 
   // Unshown Standard HID keys with cleaner short cap labels
   0x00490000: { short: 'Ins', fullName: 'Insert' },
@@ -297,7 +355,7 @@ export function getKeycodeVisual(
   };
 }
 
-/** Crisp Wooting-style micro-icons for keycap badges and legend pills */
+/** Crisp micro-icons for keycap badges and legend pills */
 export const ModeBadgeIcons = {
   RT: (props: { className?: string }) => <Zap className={props.className ?? 'h-2.5 w-2.5 text-sky-400'} />,
   SOCD: (props: { className?: string }) => (

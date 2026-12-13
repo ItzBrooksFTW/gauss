@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Activity,
   AlertTriangle,
+  Bug,
   Download,
   FolderKanban,
   Gamepad2,
@@ -11,18 +12,24 @@ import {
   Lightbulb,
   ListVideo,
   Loader2,
+  Monitor,
   Play,
   Plug,
   PlugZap,
   Radio,
+  Redo2,
   RefreshCw,
+  RotateCcw,
   Settings,
   Sliders,
   SlidersHorizontal,
   Terminal,
+  Undo2,
   Zap,
 } from 'lucide-react';
 import { AboutPanel, GaussMark } from './components/AboutPanel';
+import { buildGitHubIssueUrl } from './utils/githubIssue';
+import { UpdateModal, type UpdateModalMode } from './components/UpdateModal';
 import {
   AdvancedKeysPanel,
   getFirstAdvancedTabForKey,
@@ -42,13 +49,15 @@ import {
   type KeyboardHighlightFeature,
   type StudioTab,
 } from './components/KeyboardVisual';
-import { KeymapPanel, LightingPanel } from './components/LightingAndKeymapPanel';
+import { KeymapPanel, LightingPanel, type LightingSubTab } from './components/LightingAndKeymapPanel';
+import { ScreenPanel } from './components/ScreenPanel';
 import {
   getKeycodeVisual,
   isConfirmableKeyboardFunction,
   isHardlockedKeycode,
 } from './components/KeyVisuals';
 import { MacroPanel } from './components/MacroPanel';
+import { MatrixGridFallback } from './components/MatrixGridFallback';
 import { PerformancePanel } from './components/PerformancePanel';
 import {
   ProfileLibraryPanel,
@@ -58,26 +67,46 @@ import {
 import { ProtocolDrawer } from './components/ProtocolDrawer';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SlidingPill } from './components/SlidingPill';
+import { StudioSwitch } from './components/StudioSwitch';
 import { Tooltip } from './components/Tooltip';
 import { PlatformNoticeCard } from './components/PlatformNoticeCard';
+import { BatteryBadge } from './components/BatteryBadge';
+import { BoardPickerPage } from './components/BoardPickerPage';
+import { KeyboardSilhouette } from './components/KeyboardSilhouette';
 import { UnsupportedPlatformScreen } from './components/UnsupportedPlatformScreen';
 import { useAnimatedPresence } from './hooks/useAnimatedPresence';
+import { useHistoryStack } from './hooks/useHistoryStack';
 import { useSlidingIndicator } from './hooks/useSlidingIndicator';
+import { resolveRongyuanBoardLayout } from './data/keyboardLayouts';
 import {
-  KEY_BY_IDX,
-  KNOB_BY_IDX,
   POLLING_RATES,
   RGB_EFFECTS,
   TRAVEL_SHIFT_MULTIPLIERS,
   TRAVEL_STEP_OPTIONS,
-  UK_ISO_KEYS,
   formatAkkoKeycode,
+  getMod007V509Layout,
+  getTravelStepOptions,
   resolveKeyDomCodes,
+  type BoardLayoutDef,
 } from './data/ukIsoLayout';
 import { useOsKeyboardLayout } from './hooks/useOsKeyboardLayout';
-import { AkkoV509Transport } from './protocol/akkoV509';
+import {
+  connectKeyboardAuto,
+  listRecognizedDevices,
+  type RecognizedDevice,
+} from './protocol/hidTransport';
+import { createMockRongyuanTransport } from './protocol/rongyuan/mockHidLink';
+import {
+  getActiveHidFilters,
+  getExperimentalBoardCount,
+  getExperimentalRongyuanEnabled,
+  resolveRongyuanProfileByDevId,
+  setExperimentalRongyuanEnabled,
+  subscribeExperimentalRongyuan,
+} from './protocol/rongyuan/registry';
 import {
   buildHelperIndicatorSyncPayload,
+  buildStaticPerKeyMap,
   buildUniformPerKeyMap,
   composePerKeyWithIndicator,
   detectProfileSwitchKeys,
@@ -85,22 +114,45 @@ import {
   loadProfileIndicatorConfigFromCache,
   persistProfileIndicatorConfig,
   resolveBasePerKeyMap,
-  resolveStaticRgbColor,
+  type IndicatorLayoutKey,
   type ProfileIndicatorConfig,
 } from './protocol/profileIndicator';
 import {
+  captureLightingLayoutFromBoard,
+  loadLightingGallery,
+  loadLightingGalleryFromCache,
+  makeLightingLayoutId,
+  persistLightingGallery,
+  resolveLightingLayoutForBoard,
+  sanitizeLightingAuthor,
+  sanitizeLightingName,
+  sanitizeLightingTags,
+  serializeLightingLayoutToJson,
+  type LightingGalleryStore,
+  type SavedLightingLayout,
+} from './protocol/lightingGallery';
+import type { SaveLightingLayoutMeta } from './components/LightingGalleryPanel';
+import {
+  adaptKeyHallConfigForTarget,
+  analyzeProfileCompatibility,
   cloneSnapshot,
   loadLocalProfileLibrary,
   loadLocalProfileLibraryFromCache,
   makeProfileId,
-  normalizeKeyHallConfig,
-  parseImportedLocalProfile,
   persistLocalProfileLibrary,
+  removeProfileFromSlotBindings,
+  sanitizeProfileAuthor,
   sanitizeProfileName,
   sanitizeProfileTags,
   serializeLocalProfileForExport,
+  setSlotBindingForDevice,
+  type FnLayerMapping,
+  type KeymapApplyScope,
   type LocalProfile,
   type LocalProfileLibrary,
+  type PerformanceApplyScope,
+  type RgbApplyScope,
+  type SettingsApplyScope,
 } from './protocol/profileLibrary';
 import {
   GAUSS_INSTALLER_URL,
@@ -153,6 +205,7 @@ import {
   updateTrayTooltip,
   type AppUpdateSnapshot,
   type AutoProfileConfig,
+  type AutoProfileSwitchEvent,
   type GamepadConfig,
   type GamepadHotkey,
   type GamepadProfileSlot,
@@ -163,6 +216,7 @@ import {
 } from './protocol/desktopHid';
 import { makeMacroKeycode } from './protocol/macroCodec';
 import { MockAkkoTransport } from './protocol/mockDevice';
+import { createDemoSandboxState, type DemoSandboxState } from './protocol/demoSandbox';
 import {
   checkForUpdates,
   formatBinaryCheckErrorDetail,
@@ -183,6 +237,7 @@ import type {
   MacroRepeatMode,
   MacroSlot,
   PacketLogEntry,
+  BatteryStatus,
   RgbColor,
   RgbSettings,
 } from './protocol/types';
@@ -258,8 +313,12 @@ function saveAutoProfileConfig(cfg: AutoProfileConfig): void {
   }
 }
 
-function makeDefaultGamepadSettings(): { presetName: string; config: GamepadSettingsConfig } {
-  const def = buildGamepadPreset('movement');
+function makeDefaultGamepadSettings(
+  baseKeymap?: Record<number, number>,
+  boardLayout?: BoardLayoutDef,
+  slots?: KeyboardSnapshot['slots']
+): { presetName: string; config: GamepadSettingsConfig } {
+  const def = buildGamepadPreset('movement', baseKeymap, boardLayout, slots);
   return {
     presetName: def.label,
     config: {
@@ -305,10 +364,26 @@ function cloneGamepadSettings(cfg: GamepadSettingsConfig): GamepadSettingsConfig
   return { ...cfg, bindings: cfg.bindings.map((b) => ({ ...b })) };
 }
 
-function loadInitialGamepadStore(): GamepadStore {
-  const def = makeDefaultGamepadSettings();
+function getGamepadStoreStorageKey(deviceId?: number): string {
+  return deviceId !== undefined
+    ? `${GAMEPAD_STORE_STORAGE_KEY}-${deviceId}`
+    : GAMEPAD_STORE_STORAGE_KEY;
+}
+
+function loadInitialGamepadStore(
+  deviceId?: number,
+  baseKeymap?: Record<number, number>,
+  boardLayout?: BoardLayoutDef,
+  slots?: KeyboardSnapshot['slots']
+): GamepadStore {
+  const def = makeDefaultGamepadSettings(baseKeymap, boardLayout, slots);
   try {
-    const rawV2 = localStorage.getItem(GAMEPAD_STORE_STORAGE_KEY);
+    const scopedKey = getGamepadStoreStorageKey(deviceId);
+    const rawV2 =
+      localStorage.getItem(scopedKey) ??
+      (deviceId === undefined || deviceId === 2704
+        ? localStorage.getItem(GAMEPAD_STORE_STORAGE_KEY)
+        : null);
     if (rawV2) {
       const parsed = JSON.parse(rawV2) as Partial<GamepadStore>;
       if (parsed && Array.isArray(parsed.profiles) && parsed.profiles.length === 4) {
@@ -317,7 +392,7 @@ function loadInitialGamepadStore(): GamepadStore {
           typeof parsed.shared?.presetName === 'string' && parsed.shared.presetName
             ? parsed.shared.presetName
             : def.presetName;
-        const slots = parsed.profiles.map((slot) => ({
+        const slotsArr = parsed.profiles.map((slot) => ({
           presetName:
             typeof slot?.presetName === 'string' && slot.presetName
               ? slot.presetName
@@ -329,7 +404,7 @@ function loadInitialGamepadStore(): GamepadStore {
           version: 2,
           scope: parsed.scope === 'shared' ? 'shared' : 'perProfile',
           shared: { presetName: sharedPreset, config: sharedCfg },
-          profiles: slots,
+          profiles: slotsArr,
         };
       }
     }
@@ -337,19 +412,21 @@ function loadInitialGamepadStore(): GamepadStore {
     // ignore malformed v2 store and fall back to legacy migration
   }
 
-  // Migrate legacy single-profile config if present
+  // Migrate legacy single-profile config only for MOD007 / unscoped initial load
   let legacyPreset = def.presetName;
   let legacyCfg = def.config;
-  try {
-    const savedPreset = localStorage.getItem('gauss-gamepad-preset');
-    if (savedPreset) legacyPreset = savedPreset;
-    const rawLegacy = localStorage.getItem('gauss-gamepad-config');
-    if (rawLegacy) {
-      const parsed = JSON.parse(rawLegacy) as Partial<GamepadConfig>;
-      legacyCfg = normalizeGamepadSettings(parsed, def.config);
+  if (deviceId === undefined || deviceId === 2704) {
+    try {
+      const savedPreset = localStorage.getItem('gauss-gamepad-preset');
+      if (savedPreset) legacyPreset = savedPreset;
+      const rawLegacy = localStorage.getItem('gauss-gamepad-config');
+      if (rawLegacy) {
+        const parsed = JSON.parse(rawLegacy) as Partial<GamepadConfig>;
+        legacyCfg = normalizeGamepadSettings(parsed, def.config);
+      }
+    } catch {
+      // ignore malformed legacy config
     }
-  } catch {
-    // ignore malformed legacy config
   }
 
   const makeSlot = (): GamepadProfileSlot => ({
@@ -366,9 +443,13 @@ function loadInitialGamepadStore(): GamepadStore {
   };
 }
 
-function saveGamepadStore(store: GamepadStore): void {
+function saveGamepadStore(store: GamepadStore, deviceId?: number): void {
   try {
-    localStorage.setItem(GAMEPAD_STORE_STORAGE_KEY, JSON.stringify(store));
+    const serialized = JSON.stringify(store);
+    localStorage.setItem(getGamepadStoreStorageKey(deviceId), serialized);
+    if (deviceId === undefined || deviceId === 2704) {
+      localStorage.setItem(GAMEPAD_STORE_STORAGE_KEY, serialized);
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -408,16 +489,69 @@ function GaussApp() {
   const adcTimerRef = useRef<number | null>(null);
   const workspaceScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const osLayout = useOsKeyboardLayout();
-
   const [snapshot, setSnapshot] = useState<KeyboardSnapshot | null>(null);
+  const [batteryStatus, setBatteryStatus] = useState<BatteryStatus | null>(null);
+  const batteryUnsubRef = useRef<(() => void) | null>(null);
+  const lowBatteryNotifiedRef = useRef(false);
+  const resolvedRongyuanLayout = useMemo(() => {
+    if (snapshot?.info.layoutMode !== 'matrix-fallback') return null;
+    return resolveRongyuanBoardLayout(snapshot.info.keyLayout, snapshot.slots);
+  }, [snapshot?.info.layoutMode, snapshot?.info.keyLayout, snapshot?.slots]);
+  const activeBoardLayout = useMemo(
+    () => resolvedRongyuanLayout ?? getMod007V509Layout(),
+    [resolvedRongyuanLayout]
+  );
+  const osLayout = useOsKeyboardLayout(activeBoardLayout.physicalLayout);
+  const getBoardKeysForSnapshot = useCallback(
+    (snap: KeyboardSnapshot): readonly IndicatorLayoutKey[] => {
+      if (snap.info.layoutMode === 'matrix-fallback') {
+        const resolved = resolveRongyuanBoardLayout(snap.info.keyLayout, snap.slots);
+        if (resolved) return resolved.keys;
+        if (snap.slots && snap.slots.length > 0) return snap.slots;
+      }
+      return getMod007V509Layout().keys;
+    },
+    []
+  );
+  const hasKnob = Boolean(activeBoardLayout.knob);
+  useEffect(() => {
+    if (activeBoardLayout.physicalLayout === 'iso' && osLayout.override === 'us') {
+      osLayout.setOverride('auto');
+    }
+  }, [activeBoardLayout.physicalLayout, osLayout.override, osLayout.setOverride]);
   const [activeTab, setActiveTab] = useState<StudioTab>('performance');
-  const [autoProfileConfig, setAutoProfileConfigState] = useState<AutoProfileConfig>(() =>
+  const [demoSandbox, setDemoSandbox] = useState<DemoSandboxState | null>(null);
+  const demoSandboxRef = useRef<DemoSandboxState | null>(null);
+  demoSandboxRef.current = demoSandbox;
+  const [demoInteractiveInput, setDemoInteractiveInput] = useState(false);
+
+  const updateDemoSandbox = useCallback(
+    (updater: (prev: DemoSandboxState) => DemoSandboxState) => {
+      setDemoSandbox((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        demoSandboxRef.current = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const isDemoActive = Boolean(
+    snapshot && (transportRef.current?.isSimulator ?? false) && demoSandbox
+  );
+
+  const [realAutoProfileConfig, setRealAutoProfileConfigState] = useState<AutoProfileConfig>(() =>
     loadInitialAutoProfileConfig()
   );
+  const autoProfileConfig =
+    isDemoActive && demoSandbox ? demoSandbox.autoProfileConfig : realAutoProfileConfig;
   const autoProfileConfigRef = useRef<AutoProfileConfig>(autoProfileConfig);
   autoProfileConfigRef.current = autoProfileConfig;
+  const pendingAutoSwitchRef = useRef<AutoProfileSwitchEvent | null>(null);
+  const dispatchAutoProfileSwitchRef = useRef<(ev: AutoProfileSwitchEvent) => void>(() => {});
   const [advSubTab, setAdvSubTab] = useState<AdvSubTab>('socd');
+  const [lightingSubTab, setLightingSubTab] = useState<LightingSubTab>('edit');
   const [activeLayer, setActiveLayer] = useState<KeymapLayerId>('base');
   const [selectedKeys, setSelectedKeys] = useState<Set<number>>(new Set());
   const [hoveredFeature, setHoveredFeature] = useState<KeyboardHighlightFeature>(null);
@@ -450,9 +584,132 @@ function GaussApp() {
       }
     }
   };
+
+  const handleToggleFallbackKey = (idx: number, additive: boolean) => {
+    if (additive) {
+      const next = new Set(selectedKeys);
+      if (next.has(idx)) {
+        next.delete(idx);
+      } else {
+        if (advMaxSelect !== undefined && next.size >= advMaxSelect) {
+          const first = next.values().next().value;
+          if (first !== undefined) next.delete(first);
+        }
+        next.add(idx);
+      }
+      handleSelectKeys(next);
+    } else {
+      handleSelectKeys(new Set([idx]));
+    }
+  };
+
+  const [experimentalBoards, setExperimentalBoards] = useState<boolean>(() =>
+    getExperimentalRongyuanEnabled()
+  );
+  useEffect(() => subscribeExperimentalRongyuan(setExperimentalBoards), []);
+  const handleToggleExperimentalBoards = (next: boolean) => {
+    const prev = experimentalBoards;
+    if (prev === next) return;
+    setExperimentalRongyuanEnabled(next);
+    setExperimentalBoards(next);
+    history.push({
+      label: next ? 'Enable experimental HE boards' : 'Disable experimental HE boards',
+      scope: 'host',
+      undo: () => handleToggleExperimentalBoards(prev),
+      redo: () => handleToggleExperimentalBoards(next),
+    });
+    flashStatus(
+      next
+        ? `Experimental Akko / MonsGeek HE boards enabled (+${getExperimentalBoardCount()} USB wired)`
+        : 'Experimental HE boards disabled'
+    );
+  };
   const [liveTravel, setLiveTravel] = useState<Record<number, number>>({});
+  const liveTravelRef = useRef<Record<number, number>>({});
+  const travelSampleListenersRef = useRef<
+    Set<(ev: { keyIdx: number; travelUnits: number; ts: number }) => void>
+  >(new Set());
+  const subscribeTravelSample = useCallback(
+    (cb: (ev: { keyIdx: number; travelUnits: number; ts: number }) => void) => {
+      travelSampleListenersRef.current.add(cb);
+      return () => {
+        travelSampleListenersRef.current.delete(cb);
+      };
+    },
+    []
+  );
+  const pendingTravelRef = useRef<Record<number, number> | null>(null);
+  const pendingLastKeyRef = useRef<number | null>(null);
+  const travelRafRef = useRef<number | null>(null);
   const [lastTravelEvent, setLastTravelEvent] = useState<{ keyIdx: number; seq: number; ts: number } | null>(null);
   const travelSeqRef = useRef(0);
+
+  const clearLiveTravel = useCallback(() => {
+    if (travelRafRef.current !== null) {
+      window.cancelAnimationFrame(travelRafRef.current);
+      travelRafRef.current = null;
+    }
+    pendingTravelRef.current = null;
+    pendingLastKeyRef.current = null;
+    liveTravelRef.current = {};
+    setLiveTravel({});
+  }, []);
+
+  const handleIncomingTravel = useCallback(
+    (ev: { keyIdx: number; travelUnits: number }, trackLastKey: boolean) => {
+      const prevVal = liveTravelRef.current[ev.keyIdx];
+      if (prevVal === ev.travelUnits) return;
+      const ts = performance.now();
+      liveTravelRef.current[ev.keyIdx] = ev.travelUnits;
+      if (travelSampleListenersRef.current.size > 0) {
+        const sample = { keyIdx: ev.keyIdx, travelUnits: ev.travelUnits, ts };
+        for (const cb of travelSampleListenersRef.current) cb(sample);
+      }
+
+      if (!pendingTravelRef.current) {
+        pendingTravelRef.current = {};
+      }
+      pendingTravelRef.current[ev.keyIdx] = ev.travelUnits;
+
+      const unitsPerMm = snapshotRef.current?.info.travelMultiplier ?? 200;
+      const followThresh = Math.max(2, Math.round(0.1 * unitsPerMm));
+      if (trackLastKey && ev.travelUnits > followThresh) {
+        pendingLastKeyRef.current = ev.keyIdx;
+      }
+
+      if (travelRafRef.current === null && !document.hidden) {
+        travelRafRef.current = window.requestAnimationFrame(() => {
+          travelRafRef.current = null;
+          const batch = pendingTravelRef.current;
+          pendingTravelRef.current = null;
+          const lastIdx = pendingLastKeyRef.current;
+          pendingLastKeyRef.current = null;
+
+          if (batch) {
+            setLiveTravel((prev) => ({ ...prev, ...batch }));
+          }
+          if (lastIdx !== null) {
+            travelSeqRef.current += 1;
+            setLastTravelEvent({
+              keyIdx: lastIdx,
+              seq: travelSeqRef.current,
+              ts: performance.now(),
+            });
+          }
+        });
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (travelRafRef.current !== null) {
+        window.cancelAnimationFrame(travelRafRef.current);
+        travelRafRef.current = null;
+      }
+    };
+  }, []);
   const [osPressedCodes, setOsPressedCodes] = useState<Set<string>>(() => new Set());
   const [windowFocused, setWindowFocused] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.hasFocus() : true
@@ -467,15 +724,47 @@ function GaussApp() {
   const busy = busyTask !== null;
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [demoPickerOpen, setDemoPickerOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [logs, setLogs] = useState<PacketLogEntry[]>([]);
   const [brushColor, setBrushColor] = useState<RgbColor>({ r: 245, g: 158, b: 11 });
   const [paintBrushActive, setPaintBrushActive] = useState(false);
   const perKeyDraftRef = useRef<Record<number, RgbColor> | null>(null);
   const perKeyStrokeBeforeRef = useRef<Record<number, RgbColor> | null>(null);
-  const [perKeyUndoStack, setPerKeyUndoStack] = useState<Record<number, RgbColor>[]>([]);
-  const [perKeyRedoStack, setPerKeyRedoStack] = useState<Record<number, RgbColor>[]>([]);
+  const flushPendingKeyWritesRef = useRef<() => Promise<void>>(async () => {});
+  const macroRecordingRef = useRef(false);
+  const gamepadCapturingHotkeyRef = useRef(false);
+  const macroDraftHistoryRef = useRef<{
+    canUndo: boolean;
+    canRedo: boolean;
+    undo: () => void;
+    redo: () => void;
+  } | null>(null);
+  const screenLanguageRef = useRef<boolean | number | null>(null);
+  const history = useHistoryStack({
+    maxEntries: 50,
+    onBeforeReplay: () => flushPendingKeyWritesRef.current(),
+    ensureProfile: async (targetProfile, deviceId) => {
+      const tr = transportRef.current;
+      const snap = snapshotRef.current;
+      if (!tr?.isConnected || !snap) return { ok: false, switched: false };
+      if (deviceId !== undefined && snap.info.deviceId !== deviceId) {
+        return { ok: false, switched: false };
+      }
+      if ((snap.settings.profile & 3) === (targetProfile & 3)) {
+        return { ok: true, switched: false };
+      }
+      await switchProfileRef.current(targetProfile);
+      const after = snapshotRef.current;
+      if (!after || (after.settings.profile & 3) !== (targetProfile & 3)) {
+        return { ok: false, switched: false };
+      }
+      return { ok: true, switched: true };
+    },
+  });
   const [macroSlots, setMacroSlots] = useState<Record<number, MacroSlot>>({});
+  const macroSlotsRef = useRef<Record<number, MacroSlot>>(macroSlots);
+  macroSlotsRef.current = macroSlots;
   const hydratedDksKeysRef = useRef<Set<string>>(new Set());
   const [pendingRemapConfirm, setPendingRemapConfirm] = useState<{
     keyIdx: number;
@@ -536,14 +825,14 @@ function GaussApp() {
       return 10;
     }
   });
-  const [knobFilterEnabled, setKnobFilterEnabledState] = useState<boolean>(() => {
+  const [realKnobFilterEnabled, setRealKnobFilterEnabledState] = useState<boolean>(() => {
     try {
       return localStorage.getItem('gauss-knob-filter') === 'true';
     } catch {
       return false;
     }
   });
-  const [knobFilterWindowMs, setKnobFilterWindowMsState] = useState<number>(() => {
+  const [realKnobFilterWindowMs, setRealKnobFilterWindowMsState] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('gauss-knob-filter-ms-v2'));
       return Number.isFinite(saved) && (saved === 0 || (saved >= 80 && saved <= 5000)) ? saved : 0;
@@ -551,21 +840,38 @@ function GaussApp() {
       return 0;
     }
   });
+  const knobFilterEnabled =
+    isDemoActive && demoSandbox ? demoSandbox.knobFilter.enabled : realKnobFilterEnabled;
+  const knobFilterWindowMs =
+    isDemoActive && demoSandbox ? demoSandbox.knobFilter.windowMs : realKnobFilterWindowMs;
   const legacyKnobRestoreRef = useRef(false);
 
-  const [gamepadStore, setGamepadStoreState] = useState<GamepadStore>(loadInitialGamepadStore);
+  const [realGamepadStore, setRealGamepadStoreState] = useState<GamepadStore>(loadInitialGamepadStore);
+  const gamepadStore = isDemoActive && demoSandbox ? demoSandbox.gamepadStore : realGamepadStore;
   const gamepadStoreRef = useRef(gamepadStore);
   gamepadStoreRef.current = gamepadStore;
 
-  const [profileLibrary, setProfileLibraryState] = useState<LocalProfileLibrary>(
+  const [realProfileLibrary, setRealProfileLibraryState] = useState<LocalProfileLibrary>(
     loadLocalProfileLibraryFromCache
   );
+  const profileLibrary =
+    isDemoActive && demoSandbox ? demoSandbox.profileLibrary : realProfileLibrary;
   const profileLibraryRef = useRef(profileLibrary);
   profileLibraryRef.current = profileLibrary;
 
-  const [profileIndicator, setProfileIndicatorState] = useState<ProfileIndicatorConfig>(
+  const [realLightingGallery, setRealLightingGalleryState] = useState<LightingGalleryStore>(
+    loadLightingGalleryFromCache
+  );
+  const lightingGallery =
+    isDemoActive && demoSandbox ? demoSandbox.lightingGallery : realLightingGallery;
+  const lightingGalleryRef = useRef(lightingGallery);
+  lightingGalleryRef.current = lightingGallery;
+
+  const [realProfileIndicator, setRealProfileIndicatorState] = useState<ProfileIndicatorConfig>(
     loadProfileIndicatorConfigFromCache
   );
+  const profileIndicator =
+    isDemoActive && demoSandbox ? demoSandbox.profileIndicator : realProfileIndicator;
   const profileIndicatorRef = useRef(profileIndicator);
   profileIndicatorRef.current = profileIndicator;
   const [pickingIndicatorKey, setPickingIndicatorKey] = useState(false);
@@ -574,21 +880,43 @@ function GaussApp() {
     (updater: (prev: ProfileIndicatorConfig) => ProfileIndicatorConfig) => {
       const next = updater(profileIndicatorRef.current);
       profileIndicatorRef.current = next;
-      setProfileIndicatorState(next);
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({ ...prev, profileIndicator: next }));
+        return next;
+      }
+      setRealProfileIndicatorState(next);
       void persistProfileIndicatorConfig(next);
       return next;
     },
-    []
+    [updateDemoSandbox]
   );
 
   const commitProfileLibrary = useCallback(
     (updater: (prev: LocalProfileLibrary) => LocalProfileLibrary) => {
       const next = updater(profileLibraryRef.current);
       profileLibraryRef.current = next;
-      setProfileLibraryState(next);
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({ ...prev, profileLibrary: next }));
+        return;
+      }
+      setRealProfileLibraryState(next);
       void persistLocalProfileLibrary(next);
     },
-    []
+    [updateDemoSandbox]
+  );
+
+  const commitLightingGallery = useCallback(
+    (updater: (prev: LightingGalleryStore) => LightingGalleryStore) => {
+      const next = updater(lightingGalleryRef.current);
+      lightingGalleryRef.current = next;
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({ ...prev, lightingGallery: next }));
+        return;
+      }
+      setRealLightingGalleryState(next);
+      void persistLightingGallery(next);
+    },
+    [updateDemoSandbox]
   );
 
   const activeProfileIdx = ((snapshot?.settings.profile ?? 0) & 3) as 0 | 1 | 2 | 3;
@@ -606,7 +934,7 @@ function GaussApp() {
     (profileIdx: number, opts?: { reason?: 'connect' | 'switch'; isSimulator?: boolean }) => void
   >(() => {});
 
-  const [gamepadHotkey, setGamepadHotkeyState] = useState<GamepadHotkey | null>(() => {
+  const [realGamepadHotkey, setRealGamepadHotkeyState] = useState<GamepadHotkey | null>(() => {
     try {
       const raw = localStorage.getItem('gauss-gamepad-hotkey');
       if (raw) {
@@ -620,7 +948,9 @@ function GaussApp() {
     }
     return null;
   });
-  const [gamepadOsdEnabled, setGamepadOsdEnabledState] = useState<boolean>(() => {
+  const gamepadHotkey =
+    isDemoActive && demoSandbox ? demoSandbox.gamepadPrefs.hotkey : realGamepadHotkey;
+  const [realGamepadOsdEnabled, setRealGamepadOsdEnabledState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('gauss-gamepad-osd');
       return saved === null ? true : saved === 'true';
@@ -628,12 +958,14 @@ function GaussApp() {
       return true;
     }
   });
+  const gamepadOsdEnabled =
+    isDemoActive && demoSandbox ? demoSandbox.gamepadPrefs.osdEnabled : realGamepadOsdEnabled;
   const gamepadOsdRef = useRef(gamepadOsdEnabled);
   gamepadOsdRef.current = gamepadOsdEnabled;
   const gamepadPresetRef = useRef(gamepadPresetName);
   gamepadPresetRef.current = gamepadPresetName;
 
-  const [gamepadChimeEnabled, setGamepadChimeEnabledState] = useState<boolean>(() => {
+  const [realGamepadChimeEnabled, setRealGamepadChimeEnabledState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('gauss-gamepad-chime');
       return saved === null ? true : saved === 'true';
@@ -641,6 +973,8 @@ function GaussApp() {
       return true;
     }
   });
+  const gamepadChimeEnabled =
+    isDemoActive && demoSandbox ? demoSandbox.gamepadPrefs.chimeEnabled : realGamepadChimeEnabled;
   const gamepadChimeRef = useRef(gamepadChimeEnabled);
   gamepadChimeRef.current = gamepadChimeEnabled;
 
@@ -831,10 +1165,12 @@ function GaussApp() {
           void (async () => {
             if (!transportRef.current?.isConnected) return;
             try {
-              const [fn1, fn2] = await Promise.all([
-                transportRef.current.readKeymapLayer(0, ev.osMode, 'fn1'),
-                transportRef.current.readKeymapLayer(0, ev.osMode, 'fn2'),
-              ]);
+              const fnLayers = snapshotRef.current?.info.capabilities?.fnLayerCount ?? 2;
+              const fn1 = await transportRef.current.readKeymapLayer(0, ev.osMode, 'fn1');
+              const fn2 =
+                fnLayers >= 2
+                  ? await transportRef.current.readKeymapLayer(0, ev.osMode, 'fn2')
+                  : {};
               setSnapshot((prev) =>
                 prev ? { ...prev, keymaps: { ...prev.keymaps, fn1, fn2 } } : prev
               );
@@ -888,13 +1224,68 @@ function GaussApp() {
       transportRef.current = transport;
       setBusyTask('Reading keyboard…');
       const snap = await transport.readFullSnapshot();
+      if (transport.isSimulator) {
+        const demoLayout =
+          snap.info.layoutMode === 'matrix-fallback'
+            ? (resolveRongyuanBoardLayout(snap.info.keyLayout, snap.slots) ?? getMod007V509Layout())
+            : getMod007V509Layout();
+        const sb = createDemoSandboxState(snap, demoLayout);
+        demoSandboxRef.current = sb;
+        setDemoSandbox(sb);
+        setDemoInteractiveInput(false);
+        transport.setDemoInteractiveMode?.(false);
+      } else {
+        demoSandboxRef.current = null;
+        setDemoSandbox(null);
+        setDemoInteractiveInput(false);
+      }
       setSnapshot(snap);
-      if (profileIndicatorRef.current.enabled) {
+      if (!snap.info.capabilities?.screen) {
+        setActiveTab((prev) => (prev === 'screen' ? 'performance' : prev));
+      }
+      if (batteryUnsubRef.current) {
+        batteryUnsubRef.current();
+        batteryUnsubRef.current = null;
+      }
+      setBatteryStatus(null);
+      lowBatteryNotifiedRef.current = false;
+
+      const handleBatteryUpdate = (st: BatteryStatus) => {
+        setBatteryStatus(st);
+        if (st.online && st.level !== null) {
+          if (st.level < 15 && !lowBatteryNotifiedRef.current) {
+            lowBatteryNotifiedRef.current = true;
+            void showOsdToast(
+              'Low Battery',
+              `${snap.info.productName} · ${st.level}% remaining`,
+              false,
+              'battery',
+              `${st.level}%`
+            );
+          } else if (st.level >= 20) {
+            lowBatteryNotifiedRef.current = false;
+          }
+        }
+      };
+
+      if (transport.onBatteryChange) {
+        batteryUnsubRef.current = transport.onBatteryChange(handleBatteryUpdate);
+      }
+      if (transport.getBatteryStatus) {
+        void transport
+          .getBatteryStatus()
+          .then((st) => {
+            if (st) handleBatteryUpdate(st);
+          })
+          .catch(() => {});
+      }
+
+      if (!transport.isSimulator && profileIndicatorRef.current.enabled) {
         void applyProfileIndicatorRef.current(profileIndicatorRef.current, snap, { quiet: true });
       }
       setActiveLayer('base');
-      setPerKeyUndoStack([]);
-      setPerKeyRedoStack([]);
+      history.clearHardware();
+      screenLanguageRef.current = null;
       setMacroSlots({});
       hydratedDksKeysRef.current.clear();
       for (const cfg of Object.values(snap.keys)) {
@@ -902,16 +1293,16 @@ function GaussApp() {
           hydratedDksKeysRef.current.add(`${snap.settings.profile}:${cfg.keyIdx}`);
         }
       }
-      try {
-        await transport.setLiveTravelStream(true, (ev) => {
-          setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
-          if (ev.travelUnits > 20) {
-            travelSeqRef.current += 1;
-            setLastTravelEvent({ keyIdx: ev.keyIdx, seq: travelSeqRef.current, ts: performance.now() });
-          }
-        });
-        setStreamEnabled(true);
-      } catch {
+      const isWirelessConn =
+        snap.info.connectionType === '24g' || snap.info.connectionType === 'bt';
+      if (!isWirelessConn) {
+        try {
+          await transport.setLiveTravelStream(true, (ev) => handleIncomingTravel(ev, true));
+          setStreamEnabled(true);
+        } catch {
+          setStreamEnabled(false);
+        }
+      } else {
         setStreamEnabled(false);
       }
       flashStatus(
@@ -930,6 +1321,119 @@ function GaussApp() {
     }
   };
 
+  const connectAuto = async (target?: { targetPath?: string; webHidDevice?: HIDDevice }) => {
+    setError(null);
+    setBusyTask('Connecting…');
+    try {
+      const transport = await connectKeyboardAuto({
+        includeExperimental: experimentalBoards,
+        targetPath: target?.targetPath,
+        webHidDevice: target?.webHidDevice,
+      });
+      await connectWith(transport);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusyTask(null);
+    }
+  };
+
+  const connectRecognizedDevice = (device: RecognizedDevice) => {
+    void connectAuto({
+      targetPath: device.path,
+      webHidDevice: device.webDevice,
+    });
+  };
+
+  // Opt-in Interactive Keyboard mode for Demo Mode (OFF by default — never silently reads real keyboard)
+  useEffect(() => {
+    const tr = transportRef.current;
+    if (!isDemoActive || !tr?.isSimulator) return;
+    tr.setDemoInteractiveMode?.(demoInteractiveInput);
+    if (!demoInteractiveInput) return;
+
+    const codeToKeyIdx = new Map<string, number>();
+    for (const k of activeBoardLayout.keys) {
+      if (k.domCode) codeToKeyIdx.set(k.domCode, k.keyIdx);
+    }
+
+    const isEditableTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    };
+
+    const heldKeys = new Set<number>();
+    const releaseAll = () => {
+      for (const idx of heldKeys) {
+        transportRef.current?.setDemoKeyPressed?.(idx, false);
+      }
+      heldKeys.clear();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || isEditableTarget(e.target)) return;
+      const idx = codeToKeyIdx.get(e.code);
+      if (idx === undefined) return;
+      heldKeys.add(idx);
+      transportRef.current?.setDemoKeyPressed?.(idx, true);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const idx = codeToKeyIdx.get(e.code);
+      if (idx === undefined) return;
+      heldKeys.delete(idx);
+      transportRef.current?.setDemoKeyPressed?.(idx, false);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) releaseAll();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', releaseAll);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      releaseAll();
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', releaseAll);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isDemoActive, demoInteractiveInput, activeBoardLayout]);
+
+  const handleResetDemoSandbox = useCallback(async () => {
+    const tr = transportRef.current;
+    if (!tr?.isSimulator || busy) return;
+    setBusyTask('Resetting demo…');
+    try {
+      await tr.factoryReset();
+      const freshSnap = await tr.readFullSnapshot();
+      const freshLayout =
+        freshSnap.info.layoutMode === 'matrix-fallback'
+          ? (resolveRongyuanBoardLayout(freshSnap.info.keyLayout, freshSnap.slots) ?? getMod007V509Layout())
+          : getMod007V509Layout();
+      const sb = createDemoSandboxState(freshSnap, freshLayout);
+      demoSandboxRef.current = sb;
+      setDemoSandbox(sb);
+      setDemoInteractiveInput(false);
+      tr.setDemoInteractiveMode?.(false);
+      setSnapshot(freshSnap);
+      setActiveLayer('base');
+      history.clearAll();
+      screenLanguageRef.current = null;
+      setMacroSlots({});
+      clearLiveTravel();
+      flashStatus('Demo sandbox reset to defaults');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyTask(null);
+    }
+  }, [busy, clearLiveTravel, flashStatus]);
+
   const handleDisconnect = async () => {
     setBusyTask('Disconnecting…');
     try {
@@ -937,15 +1441,26 @@ function GaussApp() {
       if (gamepadLiveEnabledRef.current) {
         gamepadLiveEnabledRef.current = false;
         const off = { ...gamepadConfigRef.current, enabled: false };
-        void gamepadConfigure(off).catch(() => { });
+        await gamepadConfigure(off).catch(() => {});
       }
       await stopLiveTimers();
+      if (batteryUnsubRef.current) {
+        batteryUnsubRef.current();
+        batteryUnsubRef.current = null;
+      }
+      setBatteryStatus(null);
+      lowBatteryNotifiedRef.current = false;
       await transportRef.current?.disconnect();
       transportRef.current = null;
+      demoSandboxRef.current = null;
+      setDemoSandbox(null);
+      setDemoInteractiveInput(false);
       setSnapshot(null);
-      setLiveTravel({});
+      clearLiveTravel();
       setLiveAdc({});
       setMacroSlots({});
+      history.clearHardware();
+      screenLanguageRef.current = null;
       hydratedDksKeysRef.current.clear();
     } finally {
       setBusyTask(null);
@@ -961,8 +1476,8 @@ function GaussApp() {
       const snap = await transportRef.current.readFullSnapshot();
       setSnapshot(snap);
       setActiveLayer('base');
-      setPerKeyUndoStack([]);
-      setPerKeyRedoStack([]);
+      history.clearHardware();
+      screenLanguageRef.current = null;
       setMacroSlots({});
       hydratedDksKeysRef.current.clear();
       for (const cfg of Object.values(snap.keys)) {
@@ -1028,10 +1543,58 @@ function GaussApp() {
       entries.length > 1 ? `Writing ${entries.length} keys…` : 'Writing key config…'
     );
 
+    const snapAtStart = snapshotRef.current;
+    const batchProfile = snapAtStart?.settings.profile;
+    const batchDeviceId = snapAtStart?.info.deviceId;
+    const historyEntries = entries.map((e) => ({
+      keyIdx: e.keyIdx,
+      base: structuredClone(e.base),
+      next: structuredClone(e.next),
+    }));
+
+    const applyHallEntries = async (
+      list: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[]
+    ) => {
+      const tr = transportRef.current;
+      if (!tr?.isConnected) return;
+      await tr.writeKeyHallBatch(list);
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const updatedKeys = { ...prev.keys };
+        for (const item of list) {
+          updatedKeys[item.keyIdx] = structuredClone(item.next);
+        }
+        const nextSnap = { ...prev, keys: updatedKeys };
+        snapshotRef.current = nextSnap;
+        return nextSnap;
+      });
+    };
+
     const job = keyWriteQueueRef.current
       .catch(() => {})
       .then(async () => {
         await transport.writeKeyHallBatch(entries);
+        const label =
+          historyEntries.length === 1
+            ? `Update ${formatAkkoKeycode(
+                activeBoardLayout.keyByIdx.get(historyEntries[0].keyIdx)?.defaultCode ?? 0,
+                osLayout.layoutMap
+              ) || `Key ${historyEntries[0].keyIdx}`} config`
+            : `Update ${historyEntries.length} keys config`;
+        history.push({
+          label,
+          scope: 'hardware',
+          deviceId: batchDeviceId,
+          profile: batchProfile,
+          undo: async () => {
+            await applyHallEntries(
+              historyEntries.map((e) => ({ keyIdx: e.keyIdx, base: e.next, next: e.base }))
+            );
+          },
+          redo: async () => {
+            await applyHallEntries(historyEntries);
+          },
+        });
       })
       .catch((err) => {
         setError(err instanceof Error ? err.message : String(err));
@@ -1076,6 +1639,7 @@ function GaussApp() {
       break;
     }
   }, [startPendingKeyWriteBatch]);
+  flushPendingKeyWritesRef.current = flushPendingKeyWrites;
 
   const handleUpdateKeys = (
     indices: number[],
@@ -1131,22 +1695,45 @@ function GaussApp() {
   };
 
   const handleUpdateSettings = async (next: DeviceSettings) => {
-    if (!transportRef.current || !snapshot) return;
-    const osChanged = next.osMode !== snapshot.settings.osMode;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
+    const prevSettings = structuredClone(snap.settings);
+    const nextSettings = structuredClone(next);
+    const osChanged = nextSettings.osMode !== prevSettings.osMode;
     setBusyTask('Writing settings…');
     setError(null);
     try {
-      await transportRef.current.setKeyboardSettings(next);
-      let nextKeymaps = snapshot.keymaps;
+      await transportRef.current.setKeyboardSettings(nextSettings);
+      let nextKeymaps = snap.keymaps;
       if (osChanged) {
-        setBusyTask(`Reading ${next.osMode.toUpperCase()} Fn layers…`);
-        const [fn1, fn2] = await Promise.all([
-          transportRef.current.readKeymapLayer(next.profile, next.osMode, 'fn1'),
-          transportRef.current.readKeymapLayer(next.profile, next.osMode, 'fn2'),
-        ]);
-        nextKeymaps = { ...snapshot.keymaps, fn1, fn2 };
+        setBusyTask(`Reading ${nextSettings.osMode.toUpperCase()} Fn layers…`);
+        const fnLayers = snap.info.capabilities?.fnLayerCount ?? 2;
+        const fn1 = await transportRef.current.readKeymapLayer(
+          nextSettings.profile,
+          nextSettings.osMode,
+          'fn1'
+        );
+        const fn2 =
+          fnLayers >= 2
+            ? await transportRef.current.readKeymapLayer(
+                nextSettings.profile,
+                nextSettings.osMode,
+                'fn2'
+              )
+            : snap.keymaps.fn2;
+        nextKeymaps = { ...snap.keymaps, fn1, fn2 };
       }
-      setSnapshot({ ...snapshot, settings: next, keymaps: nextKeymaps });
+      const updated = { ...snap, settings: nextSettings, keymaps: nextKeymaps };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+      history.push({
+        label: 'Update keyboard settings',
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: () => handleUpdateSettings(prevSettings),
+        redo: () => handleUpdateSettings(nextSettings),
+      });
       flashStatus('Saved keyboard settings');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1155,18 +1742,99 @@ function GaussApp() {
     }
   };
 
+  const disableProfileIndicatorForModeSwitch = async (snap: KeyboardSnapshot) => {
+    if (!profileIndicatorRef.current.enabled) {
+      return { disabled: false, restoredPerKey: snap.perKeyRgb };
+    }
+    setPickingIndicatorKey(false);
+    const prevCfg = profileIndicatorRef.current;
+    const nextCfg = commitProfileIndicator((prev) => ({
+      ...prev,
+      enabled: false,
+      backgroundOrigin: undefined,
+      savedPerKeyCustom: undefined,
+    }));
+    const hasSavedPerKey =
+      Boolean(prevCfg.savedPerKeyCustom && Object.keys(prevCfg.savedPerKeyCustom).length > 0);
+    const restoredPerKey = hasSavedPerKey
+      ? structuredClone(prevCfg.savedPerKeyCustom!)
+      : snap.perKeyRgb;
+    if (transportRef.current?.isConnected && hasSavedPerKey) {
+      await transportRef.current.writePerKeyRgb(restoredPerKey, 0);
+    }
+    if (helperConnected) {
+      const boardKeys = getBoardKeysForSnapshot(snap);
+      void syncHelperProfileIndicator(
+        buildHelperIndicatorSyncPayload(
+          nextCfg,
+          restoredPerKey,
+          snap.keymaps,
+          profileLibraryRef.current,
+          boardKeys,
+          snap.info.deviceId
+        )
+      );
+    }
+    return { disabled: true, restoredPerKey };
+  };
+
   const handleUpdatePowerFlags = async (ledPowerOff: boolean, winLock: boolean) => {
-    if (!transportRef.current || !snapshot) return;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
+    const prevLedOff = snap.settings.ledPowerOff;
+    const prevWinLock = snap.settings.winLock;
+    const prevInd = structuredClone(profileIndicatorRef.current);
+    const prevPerKey = structuredClone(snap.perKeyRgb);
     if (ledPowerOff) setPaintBrushActive(false);
     setBusyTask('Writing LED power flag…');
     setError(null);
     try {
+      const turningOffFromPerKey =
+        ledPowerOff &&
+        !prevLedOff &&
+        snap.rgb.mode === 13 &&
+        profileIndicatorRef.current.enabled;
+      const { disabled: indicatorTurnedOff, restoredPerKey } = turningOffFromPerKey
+        ? await disableProfileIndicatorForModeSwitch(snap)
+        : { disabled: false, restoredPerKey: snap.perKeyRgb };
       await transportRef.current.setPowerFlags(ledPowerOff, winLock);
-      setSnapshot({
-        ...snapshot,
-        settings: { ...snapshot.settings, ledPowerOff },
+      const updated = {
+        ...snap,
+        perKeyRgb: restoredPerKey,
+        settings: { ...snap.settings, ledPowerOff, winLock },
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+      const label =
+        winLock !== prevWinLock
+          ? `${winLock ? 'Enable' : 'Disable'} Win Lock`
+          : `${ledPowerOff ? 'Turn off' : 'Turn on'} keyboard LEDs`;
+      history.push({
+        label,
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: async () => {
+          await handleUpdatePowerFlags(prevLedOff, prevWinLock);
+          if (indicatorTurnedOff && prevInd.enabled) {
+            const latest = snapshotRef.current;
+            const restoredInd = commitProfileIndicator(() => structuredClone(prevInd));
+            if (latest && transportRef.current?.isConnected) {
+              await transportRef.current.writePerKeyRgb(prevPerKey, 0);
+              const nextSnap = { ...latest, perKeyRgb: structuredClone(prevPerKey) };
+              snapshotRef.current = nextSnap;
+              setSnapshot(nextSnap);
+              await applyProfileIndicatorToHardware(restoredInd, nextSnap, { quiet: true });
+            }
+          }
+        },
+        redo: () => handleUpdatePowerFlags(ledPowerOff, winLock),
       });
-      flashStatus(`LED Power Cut ${ledPowerOff ? 'ON' : 'OFF'}`);
+      flashStatus(
+        indicatorTurnedOff
+          ? 'Lights Off — Profile Indicator LED turned off'
+          : `LED Power Cut ${ledPowerOff ? 'ON' : 'OFF'}`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1175,16 +1843,29 @@ function GaussApp() {
   };
 
   const handleUpdatePollingRate = async (code: number) => {
-    if (!transportRef.current || !snapshot) return;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
+    const prevCode = snap.settings.pollingRateCode;
+    if (prevCode === code) return;
     setBusyTask('Writing polling rate…');
     setError(null);
     try {
       await transportRef.current.setPollingRate(code);
-      setSnapshot({
-        ...snapshot,
-        settings: { ...snapshot.settings, pollingRateCode: code },
-      });
+      const updated = {
+        ...snap,
+        settings: { ...snap.settings, pollingRateCode: code },
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
       const hz = POLLING_RATES.find((p) => p.code === code)?.hz ?? 8000;
+      history.push({
+        label: `Set polling rate to ${hz} Hz`,
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: () => handleUpdatePollingRate(prevCode),
+        redo: () => handleUpdatePollingRate(code),
+      });
       flashStatus(`Polling rate set to ${hz} Hz`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1194,23 +1875,85 @@ function GaussApp() {
   };
 
   const handleOptimizeV509 = async () => {
-    if (!transportRef.current || !snapshot) return;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
+    const prevSettings = structuredClone(snap.settings);
+    const prevInd = structuredClone(profileIndicatorRef.current);
+    const prevPerKey = structuredClone(snap.perKeyRgb);
     setBusyTask('Applying competitive tune…');
     setError(null);
     try {
+      const caps = snap.info.capabilities;
+      const isUsb = (snap.info.connectionType ?? 'usb') === 'usb';
+      const canPollRate = caps?.supportsPollingRate !== false && isUsb;
+      const canFalsetouch = caps?.supportsFalsetouchGuard !== false;
+      const canRtStab = caps?.supportsRtStabilizer !== false;
       const nextSettings: DeviceSettings = {
-        ...snapshot.settings,
-        pollingRateCode: 0,
-        antiJitter: false,
-        stabilizerLevel: 0,
+        ...snap.settings,
+        ...(canPollRate ? { pollingRateCode: 0 } : {}),
+        ...(canFalsetouch ? { antiJitter: false } : {}),
+        ...(canRtStab ? { stabilizerLevel: 0 } : {}),
         ledPowerOff: true,
       };
+      const turningOffFromPerKey =
+        !snap.settings.ledPowerOff &&
+        snap.rgb.mode === 13 &&
+        profileIndicatorRef.current.enabled;
+      const { disabled: indicatorTurnedOff, restoredPerKey } = turningOffFromPerKey
+        ? await disableProfileIndicatorForModeSwitch(snap)
+        : { disabled: false, restoredPerKey: snap.perKeyRgb };
       setPaintBrushActive(false);
-      await transportRef.current.setPollingRate(0);
-      await transportRef.current.setKeyboardSettings(nextSettings);
-      await transportRef.current.setPowerFlags(true, snapshot.settings.winLock);
-      setSnapshot({ ...snapshot, settings: nextSettings });
-      flashStatus('Applied Max Competitive preset (8K · RT Stabilizer OFF · Falsetouch Guard OFF · RGB OFF)');
+      if (canPollRate) {
+        await transportRef.current.setPollingRate(0);
+      }
+      if (canFalsetouch || canRtStab) {
+        await transportRef.current.setKeyboardSettings(nextSettings);
+      }
+      await transportRef.current.setPowerFlags(true, snap.settings.winLock);
+      const updated = { ...snap, perKeyRgb: restoredPerKey, settings: nextSettings };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+      history.push({
+        label: 'Apply Max Competitive preset',
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: async () => {
+          const tr = transportRef.current;
+          const latest = snapshotRef.current;
+          if (!tr?.isConnected || !latest) return;
+          setBusyTask('Reverting competitive preset…');
+          try {
+            if (canPollRate) await tr.setPollingRate(prevSettings.pollingRateCode);
+            if (canFalsetouch || canRtStab) await tr.setKeyboardSettings(prevSettings);
+            await tr.setPowerFlags(prevSettings.ledPowerOff, prevSettings.winLock);
+            let nextPerKey = latest.perKeyRgb;
+            if (indicatorTurnedOff && prevInd.enabled) {
+              const restoredInd = commitProfileIndicator(() => structuredClone(prevInd));
+              await tr.writePerKeyRgb(prevPerKey, 0);
+              nextPerKey = structuredClone(prevPerKey);
+              const s = { ...latest, settings: structuredClone(prevSettings), perKeyRgb: nextPerKey };
+              snapshotRef.current = s;
+              setSnapshot(s);
+              await applyProfileIndicatorToHardware(restoredInd, s, { quiet: true });
+            } else {
+              const s = { ...latest, settings: structuredClone(prevSettings), perKeyRgb: nextPerKey };
+              snapshotRef.current = s;
+              setSnapshot(s);
+            }
+          } finally {
+            setBusyTask(null);
+          }
+        },
+        redo: () => handleOptimizeV509(),
+      });
+      const appliedParts = [
+        canPollRate ? '8K' : null,
+        canRtStab ? 'RT Stabilizer OFF' : null,
+        canFalsetouch ? 'Falsetouch Guard OFF' : null,
+        'RGB OFF',
+      ].filter(Boolean);
+      flashStatus(`Applied Max Competitive preset (${appliedParts.join(' · ')})`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1223,19 +1966,20 @@ function GaussApp() {
     opts?: { fromAutoSwitch?: boolean }
   ) => {
     if (!transportRef.current || !snapshot) return;
-    const p = profile & 3;
+    const maxP = Math.max(1, Math.min(4, snapshot.info.capabilities?.maxProfiles ?? 4));
+    const p = Math.max(0, Math.min(maxP - 1, profile & 3));
     const customName = autoProfileConfigRef.current.profileNames[p]?.trim();
     const label = customName ? `P${p + 1} · ${customName}` : `P${p + 1}`;
     setBusyTask(`Switching to ${label}…`);
+    busyRef.current = true;
     setError(null);
     try {
       await flushPendingKeyWrites();
       await transportRef.current.setProfile(p);
       const refreshed = await transportRef.current.readFullSnapshot();
+      snapshotRef.current = refreshed;
       setSnapshot(refreshed);
       setActiveLayer('base');
-      setPerKeyUndoStack([]);
-      setPerKeyRedoStack([]);
       setMacroSlots({});
       hydratedDksKeysRef.current.clear();
       for (const cfg of Object.values(refreshed.keys)) {
@@ -1254,9 +1998,23 @@ function GaussApp() {
       }
       flashStatus(`Switched to ${label}`);
     } catch (err) {
+      if (opts?.fromAutoSwitch && snapshotRef.current) {
+        void syncAutoProfileActiveProfile(snapshotRef.current.settings.profile, false);
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyTask(null);
+      busyRef.current =
+        keyWriteInFlightRef.current > 0 || pendingKeyWritesRef.current.size > 0;
+      if (pendingAutoSwitchRef.current) {
+        setTimeout(() => {
+          const pending = pendingAutoSwitchRef.current;
+          if (pending) {
+            pendingAutoSwitchRef.current = null;
+            dispatchAutoProfileSwitchRef.current(pending);
+          }
+        }, 0);
+      }
     }
   };
 
@@ -1281,33 +2039,339 @@ function GaussApp() {
     }
   };
 
+  const handleUpdateSideRgb = async (sideRgb: RgbSettings) => {
+    const t = transportRef.current;
+    const snap = snapshotRef.current;
+    if (!t?.setSideRgb || !snap) return;
+    const prevSide = snap.sideRgb ? { ...snap.sideRgb } : undefined;
+    const nextSide = { ...sideRgb };
+    setBusyTask('Updating side LED strip…');
+    setError(null);
+    try {
+      await t.setSideRgb(nextSide);
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev, sideRgb: nextSide };
+        snapshotRef.current = updated;
+        return updated;
+      });
+      if (prevSide) {
+        history.push({
+          label: 'Update side LED lighting',
+          scope: 'hardware',
+          deviceId: snap.info.deviceId,
+          profile: snap.settings.profile,
+          mergeKey: prevSide.mode === nextSide.mode ? 'sideRgb:adjust' : undefined,
+          undo: () => handleUpdateSideRgb(prevSide),
+          redo: () => handleUpdateSideRgb(nextSide),
+        });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const handleSyncScreenClock = async () => {
+    const t = transportRef.current;
+    if (!t?.syncScreenClock) return;
+    setBusyTask('Syncing keyboard clock…');
+    setError(null);
+    try {
+      await t.syncScreenClock();
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const handleSetScreenLanguage = async (isChinese: boolean) => {
+    const t = transportRef.current;
+    const snap = snapshotRef.current;
+    if (!t?.setScreenLanguage) return;
+    const prevLang = screenLanguageRef.current;
+    setBusyTask('Updating screen language…');
+    setError(null);
+    try {
+      await t.setScreenLanguage(isChinese);
+      screenLanguageRef.current = isChinese;
+      if (typeof prevLang === 'boolean' && prevLang !== isChinese && snap) {
+        history.push({
+          label: `Set screen language (${isChinese ? 'Chinese' : 'English'})`,
+          scope: 'hardware',
+          deviceId: snap.info.deviceId,
+          profile: snap.settings.profile,
+          undo: () => handleSetScreenLanguage(prevLang),
+          redo: () => handleSetScreenLanguage(isChinese),
+        });
+      }
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const handleSetScreenLanguageIndex = async (langIndex: number) => {
+    const t = transportRef.current;
+    const snap = snapshotRef.current;
+    if (!t?.setScreenLanguageIndex) return;
+    const prevLang = screenLanguageRef.current;
+    setBusyTask('Updating screen language…');
+    setError(null);
+    try {
+      await t.setScreenLanguageIndex(langIndex);
+      screenLanguageRef.current = langIndex;
+      if (typeof prevLang === 'number' && prevLang !== langIndex && snap) {
+        history.push({
+          label: 'Change screen language',
+          scope: 'hardware',
+          deviceId: snap.info.deviceId,
+          profile: snap.settings.profile,
+          undo: () => handleSetScreenLanguageIndex(prevLang),
+          redo: () => handleSetScreenLanguageIndex(langIndex),
+        });
+      }
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const handleUploadScreenImage = async (
+    width: number,
+    height: number,
+    rgb565BeColMajor: Uint8Array,
+    layerIndex: number,
+    onProgress: (pct: number) => void
+  ) => {
+    const t = transportRef.current;
+    if (!t?.uploadScreenRgb565) return;
+    setBusyTask('Uploading image to keyboard screen…');
+    setError(null);
+    try {
+      await t.uploadScreenRgb565(width, height, rgb565BeColMajor, layerIndex, onProgress);
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const restoreLightingState = async (state: {
+    rgb: RgbSettings;
+    ledPowerOff: boolean;
+    perKeyRgb: Record<number, RgbColor>;
+    indicator: ProfileIndicatorConfig;
+  }) => {
+    const tr = transportRef.current;
+    const snap = snapshotRef.current;
+    if (!tr?.isConnected || !snap) return;
+    setBusyTask('Restoring lighting…');
+    setError(null);
+    try {
+      const nextInd = commitProfileIndicator(() => structuredClone(state.indicator));
+      const nextPerKey = structuredClone(state.perKeyRgb);
+      if (state.ledPowerOff !== snap.settings.ledPowerOff) {
+        await tr.setPowerFlags(state.ledPowerOff, snap.settings.winLock);
+      }
+      if (!state.ledPowerOff) {
+        await tr.setRgb(state.rgb);
+      }
+      await tr.writePerKeyRgb(nextPerKey, 0);
+      const updated: KeyboardSnapshot = {
+        ...snap,
+        rgb: { ...state.rgb },
+        perKeyRgb: nextPerKey,
+        settings: { ...snap.settings, ledPowerOff: state.ledPowerOff },
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+      if (helperConnected) {
+        const boardKeys = getBoardKeysForSnapshot(updated);
+        void syncHelperProfileIndicator(
+          buildHelperIndicatorSyncPayload(
+            nextInd,
+            nextPerKey,
+            updated.keymaps,
+            profileLibraryRef.current,
+            boardKeys,
+            updated.info.deviceId
+          )
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
   const handleUpdateRgb = async (rgb: RgbSettings) => {
-    if (!transportRef.current || !snapshot) return;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
+    const beforeState = {
+      rgb: { ...snap.rgb },
+      ledPowerOff: snap.settings.ledPowerOff,
+      perKeyRgb: structuredClone(snap.perKeyRgb),
+      indicator: structuredClone(profileIndicatorRef.current),
+    };
+    const modeName = RGB_EFFECTS.find((fx) => fx.id === rgb.mode)?.name ?? 'RGB';
+    const label =
+      rgb.mode !== snap.rgb.mode ? `Set lighting mode to ${modeName}` : `Adjust ${modeName} lighting`;
+    const mergeKey = rgb.mode === snap.rgb.mode ? 'rgb:adjust' : undefined;
+
     if (rgb.mode !== 13) setPaintBrushActive(false);
-    // If the user switches to Per-Key Custom while the indicator was running on a Static/Off backdrop,
-    // restore their saved Per-Key Custom layout immediately with the indicator overlaid on top.
+    // While Profile Indicator LED is running on a Static Color or Off backdrop (hardware mode 13):
+    // - Changing color updates the Static Color backdrop live without disabling the indicator
+    // - Changing brightness updates hardware + saved origin brightness without leaving Static/Off
+    // - Explicitly requesting mode 13 with no color/brightness change restores Per-Key Custom
+    const activeOrigin = profileIndicatorRef.current.backgroundOrigin;
     if (
       rgb.mode === 13 &&
       profileIndicatorRef.current.enabled &&
-      (profileIndicatorRef.current.backgroundOrigin?.kind === 'staticColor' ||
-        profileIndicatorRef.current.backgroundOrigin?.kind === 'off')
+      (activeOrigin?.kind === 'staticColor' || activeOrigin?.kind === 'off')
     ) {
-      await handleRestoreSavedPerKeyCustom();
+      const staticColorChanged =
+        activeOrigin.kind === 'staticColor' &&
+        (rgb.colorPreset !== activeOrigin.rgb.colorPreset ||
+          rgb.r !== activeOrigin.rgb.r ||
+          rgb.g !== activeOrigin.rgb.g ||
+          rgb.b !== activeOrigin.rgb.b);
+      const brightnessChanged = rgb.brightness !== snap.rgb.brightness;
+
+      if (staticColorChanged && activeOrigin.kind === 'staticColor') {
+        const nextOriginRgb: RgbSettings = {
+          ...activeOrigin.rgb,
+          colorPreset: rgb.colorPreset,
+          r: rgb.r,
+          g: rgb.g,
+          b: rgb.b,
+          brightness: rgb.brightness,
+        };
+        const nextCfg = commitProfileIndicator((prev) => ({
+          ...prev,
+          backgroundOrigin: { kind: 'staticColor', rgb: nextOriginRgb },
+        }));
+        await applyProfileIndicatorToHardware(nextCfg, snap);
+        const afterSnap = snapshotRef.current;
+        if (afterSnap) {
+          const afterState = {
+            rgb: { ...afterSnap.rgb },
+            ledPowerOff: afterSnap.settings.ledPowerOff,
+            perKeyRgb: structuredClone(afterSnap.perKeyRgb),
+            indicator: structuredClone(profileIndicatorRef.current),
+          };
+          history.push({
+            label: 'Change Static Color backdrop',
+            scope: 'hardware',
+            deviceId: snap.info.deviceId,
+            profile: snap.settings.profile,
+            mergeKey: 'rgb:staticBackdrop',
+            undo: () => restoreLightingState(beforeState),
+            redo: () => restoreLightingState(afterState),
+          });
+        }
+        return;
+      }
+
+      if (brightnessChanged) {
+        setBusyTask('Writing lighting…');
+        setError(null);
+        try {
+          await transportRef.current.setRgb(rgb);
+          commitProfileIndicator((prev) => {
+            if (prev.backgroundOrigin?.kind === 'staticColor') {
+              return {
+                ...prev,
+                backgroundOrigin: {
+                  kind: 'staticColor',
+                  rgb: { ...prev.backgroundOrigin.rgb, brightness: rgb.brightness },
+                },
+              };
+            }
+            if (prev.backgroundOrigin?.kind === 'off') {
+              return {
+                ...prev,
+                backgroundOrigin: {
+                  ...prev.backgroundOrigin,
+                  rgb: { ...prev.backgroundOrigin.rgb, brightness: rgb.brightness },
+                },
+              };
+            }
+            return prev;
+          });
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const updated = { ...prev, rgb };
+            snapshotRef.current = updated;
+            return updated;
+          });
+          const afterSnap = snapshotRef.current;
+          if (afterSnap) {
+            const afterState = {
+              rgb: { ...afterSnap.rgb },
+              ledPowerOff: afterSnap.settings.ledPowerOff,
+              perKeyRgb: structuredClone(afterSnap.perKeyRgb),
+              indicator: structuredClone(profileIndicatorRef.current),
+            };
+            history.push({
+              label: 'Adjust RGB brightness',
+              scope: 'hardware',
+              deviceId: snap.info.deviceId,
+              profile: snap.settings.profile,
+              mergeKey: 'rgb:brightness',
+              undo: () => restoreLightingState(beforeState),
+              redo: () => restoreLightingState(afterState),
+            });
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusyTask(null);
+        }
+        return;
+      }
+
       return;
     }
     setBusyTask('Writing lighting…');
     setError(null);
     try {
-      const wakeLedPower = snapshot.settings.ledPowerOff && rgb.mode !== 0;
+      const switchingAwayFromPerKey =
+        !snap.settings.ledPowerOff &&
+        snap.rgb.mode === 13 &&
+        rgb.mode !== 13 &&
+        profileIndicatorRef.current.enabled;
+      const { disabled: indicatorTurnedOff, restoredPerKey } = switchingAwayFromPerKey
+        ? await disableProfileIndicatorForModeSwitch(snap)
+        : { disabled: false, restoredPerKey: snap.perKeyRgb };
+      const wakeLedPower = snap.settings.ledPowerOff && rgb.mode !== 0;
       if (wakeLedPower) {
-        await transportRef.current.setPowerFlags(false, snapshot.settings.winLock);
+        await transportRef.current.setPowerFlags(false, snap.settings.winLock);
       }
       await transportRef.current.setRgb(rgb);
-      setSnapshot({
-        ...snapshot,
+      const updated: KeyboardSnapshot = {
+        ...snap,
         rgb,
-        settings: wakeLedPower ? { ...snapshot.settings, ledPowerOff: false } : snapshot.settings,
+        perKeyRgb: restoredPerKey,
+        settings: wakeLedPower ? { ...snap.settings, ledPowerOff: false } : snap.settings,
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+      const afterState = {
+        rgb: { ...updated.rgb },
+        ledPowerOff: updated.settings.ledPowerOff,
+        perKeyRgb: structuredClone(updated.perKeyRgb),
+        indicator: structuredClone(profileIndicatorRef.current),
+      };
+      history.push({
+        label,
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        mergeKey,
+        undo: () => restoreLightingState(beforeState),
+        redo: () => restoreLightingState(afterState),
       });
+      if (indicatorTurnedOff) {
+        flashStatus(`Switched to ${modeName} — Profile Indicator LED turned off`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1318,20 +2382,34 @@ function GaussApp() {
   const handleApplyPerKeyColors = async (
     nextColors: Record<number, RgbColor>,
     switchToPerKeyMode = true,
-    opts?: { recordHistory?: boolean; prevSnapshot?: Record<number, RgbColor> }
+    opts?: { recordHistory?: boolean; prevSnapshot?: Record<number, RgbColor>; label?: string }
   ) => {
-    if (!transportRef.current || !snapshot) return;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
     const shouldRecord = opts?.recordHistory !== false;
-    if (shouldRecord) {
-      const before = structuredClone(opts?.prevSnapshot ?? snapshot.perKeyRgb);
-      setPerKeyUndoStack((prev) => [...prev.slice(-29), before]);
-      setPerKeyRedoStack([]);
-    }
+    const beforeState = {
+      rgb: { ...snap.rgb },
+      ledPowerOff: snap.settings.ledPowerOff,
+      perKeyRgb: structuredClone(
+        opts?.prevSnapshot ??
+          (profileIndicatorRef.current.enabled
+            ? resolveBasePerKeyMap(
+                profileIndicatorRef.current,
+                snap.perKeyRgb,
+                getBoardKeysForSnapshot(snap),
+                snap.info.capabilities?.rgbCommonColor
+              )
+            : snap.perKeyRgb)
+      ),
+      indicator: structuredClone(profileIndicatorRef.current),
+    };
+    const nextBaseColors = structuredClone(nextColors);
     setBusyTask('Writing per-key RGB…');
     setError(null);
     try {
       let nextColorsToWrite = nextColors;
       if (profileIndicatorRef.current.enabled) {
+        const boardKeys = getBoardKeysForSnapshot(snap);
         const updatedInd = commitProfileIndicator((prev) => ({
           ...prev,
           savedPerKeyCustom: structuredClone(nextColors),
@@ -1340,37 +2418,87 @@ function GaussApp() {
         const composed = composePerKeyWithIndicator(
           nextColors,
           updatedInd,
-          snapshot.settings.profile,
-          snapshot.keymaps,
-          profileLibraryRef.current
+          snap.settings.profile,
+          snap.keymaps,
+          profileLibraryRef.current,
+          boardKeys,
+          snap.info.deviceId
         );
         nextColorsToWrite = composed.colors;
+      } else if (profileIndicatorRef.current.savedPerKeyCustom) {
+        commitProfileIndicator((prev) => ({
+          ...prev,
+          savedPerKeyCustom: undefined,
+        }));
       }
       await transportRef.current.writePerKeyRgb(nextColorsToWrite, 0);
-      let nextRgb = snapshot.rgb;
-      const wakeLedPower = switchToPerKeyMode && snapshot.settings.ledPowerOff;
+      let nextRgb = snap.rgb;
+      const wakeLedPower = switchToPerKeyMode && snap.settings.ledPowerOff;
       if (wakeLedPower) {
-        await transportRef.current.setPowerFlags(false, snapshot.settings.winLock);
+        await transportRef.current.setPowerFlags(false, snap.settings.winLock);
       }
-      if (switchToPerKeyMode && snapshot.rgb.mode !== 13) {
+      if (switchToPerKeyMode && snap.rgb.mode !== 13) {
         nextRgb = {
-          ...snapshot.rgb,
+          ...snap.rgb,
           mode: 13,
           direction: 0,
-          brightness: snapshot.rgb.brightness === 0 ? 3 : snapshot.rgb.brightness,
+          brightness: snap.rgb.brightness === 0 ? 3 : snap.rgb.brightness,
         };
         await transportRef.current.setRgb(nextRgb);
       }
-      setSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              rgb: nextRgb,
-              perKeyRgb: nextColorsToWrite,
-              settings: wakeLedPower ? { ...prev.settings, ledPowerOff: false } : prev.settings,
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          rgb: nextRgb,
+          perKeyRgb: nextColorsToWrite,
+          settings: wakeLedPower ? { ...prev.settings, ledPowerOff: false } : prev.settings,
+        };
+        snapshotRef.current = updated;
+        return updated;
+      });
+      if (shouldRecord) {
+        const afterSnap = snapshotRef.current;
+        const afterState = {
+          rgb: { ...(afterSnap?.rgb ?? nextRgb) },
+          ledPowerOff: afterSnap?.settings.ledPowerOff ?? false,
+          perKeyRgb: structuredClone(nextColorsToWrite),
+          indicator: structuredClone(profileIndicatorRef.current),
+        };
+        history.push({
+          label: opts?.label ?? 'Edit per-key RGB',
+          scope: 'hardware',
+          deviceId: snap.info.deviceId,
+          profile: snap.settings.profile,
+          undo: async () => {
+            if (beforeState.indicator.enabled) {
+              await handleApplyPerKeyColors(beforeState.perKeyRgb, true, { recordHistory: false });
+              if (
+                beforeState.rgb.mode !== 13 ||
+                beforeState.ledPowerOff
+              ) {
+                await restoreLightingState({
+                  ...beforeState,
+                  perKeyRgb: beforeState.indicator.savedPerKeyCustom
+                    ? structuredClone(beforeState.indicator.savedPerKeyCustom)
+                    : beforeState.perKeyRgb,
+                });
+              }
+            } else {
+              await restoreLightingState(beforeState);
             }
-          : prev
-      );
+          },
+          redo: async () => {
+            if (afterState.indicator.enabled) {
+              await handleApplyPerKeyColors(nextBaseColors, switchToPerKeyMode, {
+                recordHistory: false,
+              });
+            } else {
+              await restoreLightingState(afterState);
+            }
+          },
+        });
+      }
       flashStatus('Saved per-key RGB to keyboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1379,32 +2507,59 @@ function GaussApp() {
     }
   };
 
-  const handleUndoPerKey = async () => {
-    if (!snapshot || perKeyUndoStack.length === 0 || busy) return;
-    const prevColors = perKeyUndoStack[perKeyUndoStack.length - 1];
-    const currentColors = structuredClone(snapshot.perKeyRgb);
-    setPerKeyUndoStack((stack) => stack.slice(0, -1));
-    setPerKeyRedoStack((stack) => [...stack.slice(-29), currentColors]);
-    await handleApplyPerKeyColors(prevColors, true, { recordHistory: false });
-  };
+  const handleUndo = useCallback(async () => {
+    if (busyRef.current || history.isReplayingRef.current) return;
+    try {
+      const res = await history.undo();
+      if (res) {
+        const prefix =
+          res.switchedProfile && res.entry.profile !== undefined
+            ? `Switched to P${res.entry.profile + 1} & undid`
+            : 'Undid';
+        flashStatus(`${prefix}: ${res.entry.label}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [history, flashStatus]);
 
-  const handleRedoPerKey = async () => {
-    if (!snapshot || perKeyRedoStack.length === 0 || busy) return;
-    const nextColors = perKeyRedoStack[perKeyRedoStack.length - 1];
-    const currentColors = structuredClone(snapshot.perKeyRgb);
-    setPerKeyRedoStack((stack) => stack.slice(0, -1));
-    setPerKeyUndoStack((stack) => [...stack.slice(-29), currentColors]);
-    await handleApplyPerKeyColors(nextColors, true, { recordHistory: false });
-  };
+  const handleRedo = useCallback(async () => {
+    if (busyRef.current || history.isReplayingRef.current) return;
+    try {
+      const res = await history.redo();
+      if (res) {
+        const prefix =
+          res.switchedProfile && res.entry.profile !== undefined
+            ? `Switched to P${res.entry.profile + 1} & redid`
+            : 'Redid';
+        flashStatus(`${prefix}: ${res.entry.label}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [history, flashStatus]);
 
-  const handlePaintKeyLive = (keyIdx: number) => {
+  const handlePaintKeyLive = (keyIdx: number, clear?: boolean) => {
+    const paintColor = clear ? { r: 0, g: 0, b: 0 } : { ...brushColor };
     setSnapshot((prev) => {
       if (!prev) return prev;
       if (!perKeyStrokeBeforeRef.current) {
-        perKeyStrokeBeforeRef.current = structuredClone(prev.perKeyRgb);
+        const cleanBase = profileIndicatorRef.current.enabled
+          ? resolveBasePerKeyMap(
+              profileIndicatorRef.current,
+              prev.perKeyRgb,
+              getBoardKeysForSnapshot(prev),
+              prev.info.capabilities?.rgbCommonColor
+            )
+          : structuredClone(prev.perKeyRgb);
+        perKeyStrokeBeforeRef.current = structuredClone(cleanBase);
+        perKeyDraftRef.current = structuredClone(cleanBase);
       }
-      const nextPerKey = { ...prev.perKeyRgb, [keyIdx]: { ...brushColor } };
-      perKeyDraftRef.current = nextPerKey;
+      perKeyDraftRef.current = {
+        ...(perKeyDraftRef.current ?? prev.perKeyRgb),
+        [keyIdx]: paintColor,
+      };
+      const nextPerKey = { ...prev.perKeyRgb, [keyIdx]: paintColor };
       const nextRgb = prev.rgb.mode === 13 ? prev.rgb : { ...prev.rgb, mode: 13 };
       return { ...prev, rgb: nextRgb, perKeyRgb: nextPerKey };
     });
@@ -1426,7 +2581,7 @@ function GaussApp() {
   const applyProfileIndicatorToHardware = async (
     cfg: ProfileIndicatorConfig,
     targetSnap?: KeyboardSnapshot,
-    opts?: { forceSwitchToPerKey?: boolean; quiet?: boolean }
+    opts?: { forceSwitchToPerKey?: boolean; quiet?: boolean; captureFreshBase?: boolean }
   ) => {
     const snap = targetSnap ?? snapshotRef.current;
     if (!transportRef.current?.isConnected || !snap || !cfg.enabled) return;
@@ -1439,43 +2594,62 @@ function GaussApp() {
       return;
     }
 
+    const boardKeys = getBoardKeysForSnapshot(snap);
     let nextCfg = cfg;
     let baseMap: Record<number, RgbColor>;
 
+    const resolveBackupPerKey = () =>
+      !opts?.captureFreshBase &&
+      cfg.savedPerKeyCustom &&
+      Object.keys(cfg.savedPerKeyCustom).length > 0
+        ? cfg.savedPerKeyCustom
+        : structuredClone(snap.perKeyRgb);
+
     if (isPerKey) {
       const origin = cfg.backgroundOrigin;
-      if (origin?.kind === 'staticColor' || origin?.kind === 'off') {
-        baseMap = resolveBasePerKeyMap(cfg, snap.perKeyRgb);
+      if (!opts?.captureFreshBase && (origin?.kind === 'staticColor' || origin?.kind === 'off')) {
+        baseMap = resolveBasePerKeyMap(
+          cfg,
+          snap.perKeyRgb,
+          boardKeys,
+          snap.info.capabilities?.rgbCommonColor
+        );
       } else {
-        const saved =
-          cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-            ? cfg.savedPerKeyCustom
-            : structuredClone(snap.perKeyRgb);
-        if (!cfg.savedPerKeyCustom || cfg.backgroundOrigin?.kind !== 'perKeyCustom') {
+        const saved = resolveBackupPerKey();
+        if (
+          opts?.captureFreshBase ||
+          !cfg.savedPerKeyCustom ||
+          cfg.backgroundOrigin?.kind !== 'perKeyCustom'
+        ) {
           nextCfg = commitProfileIndicator((prev) => ({
             ...prev,
             savedPerKeyCustom: saved,
             backgroundOrigin: { kind: 'perKeyCustom' },
           }));
         }
-        baseMap = saved;
+        baseMap = resolveBasePerKeyMap(
+          nextCfg,
+          snap.perKeyRgb,
+          boardKeys,
+          snap.info.capabilities?.rgbCommonColor
+        );
       }
     } else if (isStatic) {
-      const saved =
-        cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-          ? cfg.savedPerKeyCustom
-          : structuredClone(snap.perKeyRgb);
+      setPaintBrushActive(false);
+      const saved = resolveBackupPerKey();
       nextCfg = commitProfileIndicator((prev) => ({
         ...prev,
         savedPerKeyCustom: saved,
         backgroundOrigin: { kind: 'staticColor', rgb: { ...snap.rgb } },
       }));
-      baseMap = buildUniformPerKeyMap(resolveStaticRgbColor(snap.rgb));
+      baseMap = buildStaticPerKeyMap(
+        snap.rgb,
+        boardKeys,
+        snap.info.capabilities?.rgbCommonColor
+      );
     } else if (isOff) {
-      const saved =
-        cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-          ? cfg.savedPerKeyCustom
-          : structuredClone(snap.perKeyRgb);
+      setPaintBrushActive(false);
+      const saved = resolveBackupPerKey();
       nextCfg = commitProfileIndicator((prev) => ({
         ...prev,
         savedPerKeyCustom: saved,
@@ -1485,18 +2659,20 @@ function GaussApp() {
           rgb: { ...snap.rgb },
         },
       }));
-      baseMap = buildUniformPerKeyMap({ r: 0, g: 0, b: 0 });
+      baseMap = buildUniformPerKeyMap({ r: 0, g: 0, b: 0 }, boardKeys);
     } else {
-      const saved =
-        cfg.savedPerKeyCustom && Object.keys(cfg.savedPerKeyCustom).length > 0
-          ? cfg.savedPerKeyCustom
-          : structuredClone(snap.perKeyRgb);
+      const saved = resolveBackupPerKey();
       nextCfg = commitProfileIndicator((prev) => ({
         ...prev,
         savedPerKeyCustom: saved,
         backgroundOrigin: { kind: 'perKeyCustom' },
       }));
-      baseMap = saved;
+      baseMap = resolveBasePerKeyMap(
+        nextCfg,
+        snap.perKeyRgb,
+        boardKeys,
+        snap.info.capabilities?.rgbCommonColor
+      );
     }
 
     const composed = composePerKeyWithIndicator(
@@ -1504,7 +2680,9 @@ function GaussApp() {
       nextCfg,
       snap.settings.profile,
       snap.keymaps,
-      profileLibraryRef.current
+      profileLibraryRef.current,
+      boardKeys,
+      snap.info.deviceId
     );
 
     if (!opts?.quiet) setBusyTask('Updating profile indicator LED…');
@@ -1536,7 +2714,14 @@ function GaussApp() {
       );
       if (helperConnected) {
         void syncHelperProfileIndicator(
-          buildHelperIndicatorSyncPayload(nextCfg, baseMap, snap.keymaps, profileLibraryRef.current)
+          buildHelperIndicatorSyncPayload(
+            nextCfg,
+            baseMap,
+            snap.keymaps,
+            profileLibraryRef.current,
+            boardKeys,
+            snap.info.deviceId
+          )
         );
       }
     } catch (err) {
@@ -1553,26 +2738,30 @@ function GaussApp() {
 
   const handleToggleProfileIndicator = async (enabled: boolean) => {
     const snap = snapshotRef.current;
+    const beforeState = snap
+      ? {
+          rgb: { ...snap.rgb },
+          ledPowerOff: snap.settings.ledPowerOff,
+          perKeyRgb: structuredClone(snap.perKeyRgb),
+          indicator: structuredClone(profileIndicatorRef.current),
+        }
+      : null;
     if (!enabled) {
       setPickingIndicatorKey(false);
       const prevCfg = profileIndicatorRef.current;
-      const nextCfg = commitProfileIndicator((prev) => ({
-        ...prev,
-        enabled: false,
-        backgroundOrigin: undefined,
-      }));
       if (transportRef.current?.isConnected && snap) {
         setBusyTask('Restoring lighting…');
         try {
-          const restoredPerKey =
+          const hasSavedPerKey = Boolean(
             prevCfg.savedPerKeyCustom && Object.keys(prevCfg.savedPerKeyCustom).length > 0
-              ? structuredClone(prevCfg.savedPerKeyCustom)
-              : snap.perKeyRgb;
-          if (prevCfg.savedPerKeyCustom && Object.keys(prevCfg.savedPerKeyCustom).length > 0) {
-            await transportRef.current.writePerKeyRgb(restoredPerKey, 0);
-          }
+          );
+          const restoredPerKey = hasSavedPerKey
+            ? structuredClone(prevCfg.savedPerKeyCustom!)
+            : snap.perKeyRgb;
           let nextRgb = snap.rgb;
           let nextLedOff = snap.settings.ledPowerOff;
+          // Switch hardware back to Static Color / Off BEFORE restoring CMD 0x0C so the
+          // keyboard never briefly flashes the backed-up Per-Key Custom layout on LEDs.
           if (prevCfg.backgroundOrigin?.kind === 'staticColor') {
             nextRgb = { ...prevCfg.backgroundOrigin.rgb };
             await transportRef.current.setRgb(nextRgb);
@@ -1585,23 +2774,49 @@ function GaussApp() {
               await transportRef.current.setRgb(nextRgb);
             }
           }
-          setSnapshot((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  rgb: nextRgb,
-                  perKeyRgb: restoredPerKey,
-                  settings: { ...prev.settings, ledPowerOff: nextLedOff },
-                }
-              : prev
-          );
+          if (hasSavedPerKey) {
+            await transportRef.current.writePerKeyRgb(restoredPerKey, 0);
+          }
+          const nextCfg = commitProfileIndicator((prev) => ({
+            ...prev,
+            enabled: false,
+            backgroundOrigin: undefined,
+            savedPerKeyCustom: undefined,
+          }));
+          const updated: KeyboardSnapshot = {
+            ...snap,
+            rgb: nextRgb,
+            perKeyRgb: restoredPerKey,
+            settings: { ...snap.settings, ledPowerOff: nextLedOff },
+          };
+          snapshotRef.current = updated;
+          setSnapshot(updated);
+          if (beforeState) {
+            const afterState = {
+              rgb: { ...updated.rgb },
+              ledPowerOff: updated.settings.ledPowerOff,
+              perKeyRgb: structuredClone(updated.perKeyRgb),
+              indicator: structuredClone(nextCfg),
+            };
+            history.push({
+              label: 'Disable Profile Indicator LED',
+              scope: 'hardware',
+              deviceId: snap.info.deviceId,
+              profile: snap.settings.profile,
+              undo: () => restoreLightingState(beforeState),
+              redo: () => restoreLightingState(afterState),
+            });
+          }
           if (helperConnected) {
+            const boardKeys = getBoardKeysForSnapshot(snap);
             void syncHelperProfileIndicator(
               buildHelperIndicatorSyncPayload(
                 nextCfg,
                 restoredPerKey,
                 snap.keymaps,
-                profileLibraryRef.current
+                profileLibraryRef.current,
+                boardKeys,
+                snap.info.deviceId
               )
             );
           }
@@ -1611,13 +2826,62 @@ function GaussApp() {
         } finally {
           setBusyTask(null);
         }
+      } else {
+        const prevOnly = structuredClone(prevCfg);
+        const nextCfg = commitProfileIndicator((prev) => ({
+          ...prev,
+          enabled: false,
+          backgroundOrigin: undefined,
+          savedPerKeyCustom: undefined,
+        }));
+        const nextOnly = structuredClone(nextCfg);
+        history.push({
+          label: 'Disable Profile Indicator LED',
+          scope: 'host',
+          undo: () => {
+            commitProfileIndicator(() => structuredClone(prevOnly));
+          },
+          redo: () => {
+            commitProfileIndicator(() => structuredClone(nextOnly));
+          },
+        });
       }
       return;
     }
 
+    const prevOnly = structuredClone(profileIndicatorRef.current);
     const nextCfg = commitProfileIndicator((prev) => ({ ...prev, enabled: true }));
     if (snap && transportRef.current?.isConnected) {
-      await applyProfileIndicatorToHardware(nextCfg, snap);
+      await applyProfileIndicatorToHardware(nextCfg, snap, { captureFreshBase: true });
+      const afterSnap = snapshotRef.current;
+      if (beforeState && afterSnap) {
+        const afterState = {
+          rgb: { ...afterSnap.rgb },
+          ledPowerOff: afterSnap.settings.ledPowerOff,
+          perKeyRgb: structuredClone(afterSnap.perKeyRgb),
+          indicator: structuredClone(profileIndicatorRef.current),
+        };
+        history.push({
+          label: 'Enable Profile Indicator LED',
+          scope: 'hardware',
+          deviceId: snap.info.deviceId,
+          profile: snap.settings.profile,
+          undo: () => restoreLightingState(beforeState),
+          redo: () => restoreLightingState(afterState),
+        });
+      }
+    } else {
+      const nextOnly = structuredClone(nextCfg);
+      history.push({
+        label: 'Enable Profile Indicator LED',
+        scope: 'host',
+        undo: () => {
+          commitProfileIndicator(() => structuredClone(prevOnly));
+        },
+        redo: () => {
+          commitProfileIndicator(() => structuredClone(nextOnly));
+        },
+      });
     }
   };
 
@@ -1629,36 +2893,131 @@ function GaussApp() {
       >
     >
   ) => {
-    const nextCfg = commitProfileIndicator((prev) => ({
-      ...prev,
-      ...patch,
-    }));
     const snap = snapshotRef.current;
+    const beforeInd = structuredClone(profileIndicatorRef.current);
+    const beforeState = snap
+      ? {
+          rgb: { ...snap.rgb },
+          ledPowerOff: snap.settings.ledPowerOff,
+          perKeyRgb: structuredClone(snap.perKeyRgb),
+          indicator: beforeInd,
+        }
+      : null;
+    const nextCfg = commitProfileIndicator((prev) => {
+      const merged = { ...prev, ...patch };
+      if (merged.targetMode === 'singleKey' && merged.colorSource === 'static') {
+        merged.colorSource = 'savedProfiles';
+      }
+      return merged;
+    });
     if (nextCfg.enabled && snap && transportRef.current?.isConnected) {
       await applyProfileIndicatorToHardware(nextCfg, snap);
+      const afterSnap = snapshotRef.current;
+      if (beforeState && afterSnap) {
+        const afterState = {
+          rgb: { ...afterSnap.rgb },
+          ledPowerOff: afterSnap.settings.ledPowerOff,
+          perKeyRgb: structuredClone(afterSnap.perKeyRgb),
+          indicator: structuredClone(profileIndicatorRef.current),
+        };
+        history.push({
+          label: 'Update Profile Indicator LED',
+          scope: 'hardware',
+          deviceId: snap.info.deviceId,
+          profile: snap.settings.profile,
+          mergeKey:
+            patch.staticColor || patch.perProfileColors ? 'profileIndicator:color' : undefined,
+          undo: () => restoreLightingState(beforeState),
+          redo: () => restoreLightingState(afterState),
+        });
+      }
+    } else {
+      const afterInd = structuredClone(nextCfg);
+      history.push({
+        label: 'Update Profile Indicator LED',
+        scope: 'host',
+        mergeKey:
+          patch.staticColor || patch.perProfileColors ? 'profileIndicator:color' : undefined,
+        undo: () => {
+          commitProfileIndicator(() => structuredClone(beforeInd));
+        },
+        redo: () => {
+          commitProfileIndicator(() => structuredClone(afterInd));
+        },
+      });
     }
   };
 
   const handleSwitchIndicatorToPerKeyCustom = async () => {
     const snap = snapshotRef.current;
     if (!snap || !transportRef.current?.isConnected) return;
+    const beforeState = {
+      rgb: { ...snap.rgb },
+      ledPowerOff: snap.settings.ledPowerOff,
+      perKeyRgb: structuredClone(snap.perKeyRgb),
+      indicator: structuredClone(profileIndicatorRef.current),
+    };
+    const wasEnabled = profileIndicatorRef.current.enabled;
     const nextCfg = commitProfileIndicator((prev) => ({
       ...prev,
       enabled: true,
       backgroundOrigin: { kind: 'perKeyCustom' },
     }));
-    await applyProfileIndicatorToHardware(nextCfg, snap, { forceSwitchToPerKey: true });
+    await applyProfileIndicatorToHardware(nextCfg, snap, {
+      forceSwitchToPerKey: true,
+      captureFreshBase: !wasEnabled,
+    });
+    const afterSnap = snapshotRef.current;
+    if (afterSnap) {
+      const afterState = {
+        rgb: { ...afterSnap.rgb },
+        ledPowerOff: afterSnap.settings.ledPowerOff,
+        perKeyRgb: structuredClone(afterSnap.perKeyRgb),
+        indicator: structuredClone(profileIndicatorRef.current),
+      };
+      history.push({
+        label: 'Switch to Per-Key Custom with Indicator',
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: () => restoreLightingState(beforeState),
+        redo: () => restoreLightingState(afterState),
+      });
+    }
     flashStatus('Switched to Per-Key Custom with Profile Indicator LED');
   };
 
   const handleRestoreSavedPerKeyCustom = async () => {
     const snap = snapshotRef.current;
     if (!snap || !transportRef.current?.isConnected) return;
+    const beforeState = {
+      rgb: { ...snap.rgb },
+      ledPowerOff: snap.settings.ledPowerOff,
+      perKeyRgb: structuredClone(snap.perKeyRgb),
+      indicator: structuredClone(profileIndicatorRef.current),
+    };
     const nextCfg = commitProfileIndicator((prev) => ({
       ...prev,
       backgroundOrigin: { kind: 'perKeyCustom' },
     }));
     await applyProfileIndicatorToHardware(nextCfg, snap, { forceSwitchToPerKey: true });
+    const afterSnap = snapshotRef.current;
+    if (afterSnap) {
+      const afterState = {
+        rgb: { ...afterSnap.rgb },
+        ledPowerOff: afterSnap.settings.ledPowerOff,
+        perKeyRgb: structuredClone(afterSnap.perKeyRgb),
+        indicator: structuredClone(profileIndicatorRef.current),
+      };
+      history.push({
+        label: 'Restore saved Per-Key Custom layout',
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: () => restoreLightingState(beforeState),
+        redo: () => restoreLightingState(afterState),
+      });
+    }
     flashStatus('Restored saved Per-Key Custom layout');
   };
 
@@ -1822,55 +3181,114 @@ function GaussApp() {
     return () => window.clearInterval(id);
   }, [Boolean(snapshot), flashStatus]);
 
-  // Keyboard shortcuts for Per-Key Painter Undo (Ctrl+Z) & Redo (Ctrl+Y / Ctrl+Shift+Z)
+  // Global keyboard shortcuts for Undo (Ctrl+Z / Cmd+Z) & Redo (Ctrl+Y / Ctrl+Shift+Z / Cmd+Shift+Z)
   useEffect(() => {
-    if (activeTab !== 'lighting' || snapshot?.rgb.mode !== 13) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.repeat) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (
+        macroRecordingRef.current ||
+        gamepadCapturingHotkeyRef.current ||
+        calibratingRef.current ||
+        pendingRemapConfirm !== null
+      ) {
+        return;
+      }
       const k = e.key.toLowerCase();
-      if (k === 'z' && !e.shiftKey) {
+      const isUndo = k === 'z' && !e.shiftKey;
+      const isRedo = k === 'y' || (k === 'z' && e.shiftKey);
+      if (!isUndo && !isRedo) return;
+
+      // On the Macros tab, prioritize local unsaved draft undo/redo when available
+      if (activeTab === 'macros' && macroDraftHistoryRef.current) {
+        if (isUndo && macroDraftHistoryRef.current.canUndo) {
+          e.preventDefault();
+          macroDraftHistoryRef.current.undo();
+          return;
+        }
+        if (isRedo && macroDraftHistoryRef.current.canRedo) {
+          e.preventDefault();
+          macroDraftHistoryRef.current.redo();
+          return;
+        }
+      }
+
+      if (isUndo && history.canUndo) {
         e.preventDefault();
-        void handleUndoPerKey();
-      } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+        void handleUndo();
+      } else if (isRedo && history.canRedo) {
         e.preventDefault();
-        void handleRedoPerKey();
+        void handleRedo();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [activeTab, pendingRemapConfirm, history.canUndo, history.canRedo, handleUndo, handleRedo]);
 
   const executeRemapKey = async (keyIdx: number, code: number, layer: KeymapLayerId) => {
-    if (!transportRef.current || !snapshot) return;
+    const snap = snapshotRef.current;
+    if (!transportRef.current || !snap) return;
     const layerLabel =
       layer === 'base' ? 'Base' : layer === 'fn1' ? 'Fn Layer 1' : 'Fn Layer 2';
+    const currentMap = snap.keymaps[layer] ?? {};
+    const defaultCode =
+      layer === 'base'
+        ? activeBoardLayout.keyByIdx.get(keyIdx)?.defaultCode ??
+          activeBoardLayout.knob?.actions.find((a) => a.keyIdx === keyIdx)?.defaultCode ??
+          snap.slots?.find((s) => s.keyIdx === keyIdx)?.defaultCode ??
+          0
+        : 0;
+    const prevCode = (currentMap[keyIdx] ?? defaultCode) >>> 0;
+    const nextCode = code >>> 0;
     setBusyTask(`Writing ${layerLabel}…`);
     setError(null);
     try {
-      const currentMap = snapshot.keymaps[layer] ?? {};
       await transportRef.current.writeKeymapEntry(
-        snapshot.settings.profile,
-        snapshot.settings.osMode,
+        snap.settings.profile,
+        snap.settings.osMode,
         layer,
         keyIdx,
-        code,
+        nextCode,
         currentMap
       );
       setSnapshot((prev) => {
         if (!prev) return prev;
-        return {
+        const updated = {
           ...prev,
           keymaps: {
             ...prev.keymaps,
-            [layer]: { ...(prev.keymaps[layer] ?? {}), [keyIdx]: code },
+            [layer]: { ...(prev.keymaps[layer] ?? {}), [keyIdx]: nextCode },
           },
           actionSlots:
             layer === 'base'
-              ? { ...prev.actionSlots, 0: { ...prev.actionSlots[0], [keyIdx]: code } }
+              ? { ...prev.actionSlots, 0: { ...prev.actionSlots[0], [keyIdx]: nextCode } }
               : prev.actionSlots,
         };
+        snapshotRef.current = updated;
+        return updated;
+      });
+      const keyLabel =
+        formatAkkoKeycode(
+          activeBoardLayout.keyByIdx.get(keyIdx)?.defaultCode ?? 0,
+          osLayout.layoutMap
+        ) || `Key ${keyIdx}`;
+      history.push({
+        label: `Remap ${keyLabel} (${layerLabel})`,
+        scope: 'hardware',
+        deviceId: snap.info.deviceId,
+        profile: snap.settings.profile,
+        undo: () => executeRemapKey(keyIdx, prevCode, layer),
+        redo: () => executeRemapKey(keyIdx, nextCode, layer),
       });
       flashStatus(`Updated ${layerLabel} keymap`);
     } catch (err) {
@@ -1885,7 +3303,10 @@ function GaussApp() {
     const currentMap = snapshot.keymaps[activeLayer] ?? {};
     const defaultCode =
       activeLayer === 'base'
-        ? KEY_BY_IDX.get(keyIdx)?.defaultCode ?? KNOB_BY_IDX.get(keyIdx)?.defaultCode ?? 0
+        ? activeBoardLayout.keyByIdx.get(keyIdx)?.defaultCode ??
+          activeBoardLayout.knob?.actions.find((a) => a.keyIdx === keyIdx)?.defaultCode ??
+          snapshot.slots?.find((s) => s.keyIdx === keyIdx)?.defaultCode ??
+          0
         : 0;
     const currentCode = currentMap[keyIdx] ?? defaultCode;
 
@@ -1931,20 +3352,33 @@ function GaussApp() {
     repeatCount: number,
     events: MacroEvent[]
   ) => {
+    const snap = snapshotRef.current;
     if (!transportRef.current?.isConnected) return;
+    const prevSlot = macroSlotsRef.current[slot]
+      ? structuredClone(macroSlotsRef.current[slot])
+      : { slot, name: `Macro ${slot + 1}`, repeatCount: 1, events: [] as MacroEvent[] };
+    const nextEvents = structuredClone(events);
     setBusyTask(`Saving Macro M${slot + 1}…`);
     setError(null);
     try {
-      await transportRef.current.writeMacroSlot(slot, repeatCount, events);
+      await transportRef.current.writeMacroSlot(slot, repeatCount, nextEvents);
       setMacroSlots((prev) => ({
         ...prev,
         [slot]: {
           slot,
           name: prev[slot]?.name || `Macro ${slot + 1}`,
           repeatCount,
-          events,
+          events: nextEvents,
         },
       }));
+      history.push({
+        label: `Save Macro M${slot + 1}`,
+        scope: 'hardware',
+        deviceId: snap?.info.deviceId,
+        profile: snap?.settings.profile,
+        undo: () => handleSaveMacroSlot(slot, prevSlot.repeatCount, prevSlot.events),
+        redo: () => handleSaveMacroSlot(slot, repeatCount, nextEvents),
+      });
       flashStatus(`Saved Macro M${slot + 1} to keyboard`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1964,7 +3398,10 @@ function GaussApp() {
   const handleUnbindMacroKey = async (keyIdx: number) => {
     const defaultCode =
       activeLayer === 'base'
-        ? KEY_BY_IDX.get(keyIdx)?.defaultCode ?? KNOB_BY_IDX.get(keyIdx)?.defaultCode ?? 0
+        ? activeBoardLayout.keyByIdx.get(keyIdx)?.defaultCode ??
+          activeBoardLayout.knob?.actions.find((a) => a.keyIdx === keyIdx)?.defaultCode ??
+          snapshot?.slots?.find((s) => s.keyIdx === keyIdx)?.defaultCode ??
+          0
         : 0;
     await handleRemapKey(keyIdx, defaultCode);
   };
@@ -1981,11 +3418,51 @@ function GaussApp() {
       slot === 0
         ? indices.filter((idx) => {
             const cur =
-              currentSnap.keymaps.base?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
+              currentSnap.keymaps.base?.[idx] ?? activeBoardLayout.keyByIdx.get(idx)?.defaultCode ?? 0;
             return !isHardlockedKeycode(cur);
           })
         : indices;
     if (allowedIndices.length === 0) return;
+    const prevCodes = allowedIndices.map((idx) => ({
+      idx,
+      code:
+        currentSnap.actionSlots[slot]?.[idx] ??
+        (slot === 0
+          ? currentSnap.keymaps.base?.[idx] ?? activeBoardLayout.keyByIdx.get(idx)?.defaultCode ?? 0
+          : 0),
+    }));
+    const applySlotPairs = async (pairs: { idx: number; code: number }[]) => {
+      const tr = transportRef.current;
+      const latestSnap = snapshotRef.current;
+      if (!tr || !latestSnap || pairs.length === 0) return;
+      setBusyTask('Saving key binding…');
+      setError(null);
+      try {
+        await flushPendingKeyWrites();
+        const p = snapshotRef.current?.settings.profile ?? latestSnap.settings.profile;
+        for (const pair of pairs) {
+          await tr.writeActionSlotKey(p, slot, pair.idx, pair.code);
+        }
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextSlotMap = { ...prev.actionSlots[slot] };
+          const nextBase = slot === 0 ? { ...prev.keymaps.base } : prev.keymaps.base;
+          for (const pair of pairs) {
+            nextSlotMap[pair.idx] = pair.code;
+            if (slot === 0) nextBase[pair.idx] = pair.code;
+          }
+          const updated = {
+            ...prev,
+            keymaps: slot === 0 ? { ...prev.keymaps, base: nextBase } : prev.keymaps,
+            actionSlots: { ...prev.actionSlots, [slot]: nextSlotMap },
+          };
+          snapshotRef.current = updated;
+          return updated;
+        });
+      } finally {
+        setBusyTask(null);
+      }
+    };
     setBusyTask('Saving key binding…');
     setError(null);
     try {
@@ -2009,6 +3486,14 @@ function GaussApp() {
         };
         snapshotRef.current = updated;
         return updated;
+      });
+      history.push({
+        label: `Update action slot ${slot + 1} binding`,
+        scope: 'hardware',
+        deviceId: currentSnap.info.deviceId,
+        profile,
+        undo: () => applySlotPairs(prevCodes),
+        redo: () => applySlotPairs(allowedIndices.map((idx) => ({ idx, code }))),
       });
       flashStatus('Saved key binding');
     } catch (err) {
@@ -2061,16 +3546,47 @@ function GaussApp() {
     const currentSnap = snapshotRef.current;
     if (!transport || !currentSnap || indices.length === 0) return;
 
-    const toRestore: { idx: number; code: number }[] = [];
+    const toRestore: { idx: number; code: number; prevCode: number }[] = [];
     for (const idx of indices) {
-      const def = KEY_BY_IDX.get(idx);
+      const def = activeBoardLayout.keyByIdx.get(idx);
       if (!def) continue;
       const cur = currentSnap.keymaps.base?.[idx] ?? def.defaultCode;
       if (isHardlockedKeycode(cur)) continue;
       if (cur === def.defaultCode) continue;
-      toRestore.push({ idx, code: def.defaultCode });
+      toRestore.push({ idx, code: def.defaultCode, prevCode: cur });
     }
     if (toRestore.length === 0) return;
+
+    const applyBasePairs = async (pairs: { idx: number; code: number }[]) => {
+      const tr = transportRef.current;
+      const latestSnap = snapshotRef.current;
+      if (!tr || !latestSnap) return;
+      setBusyTask('Writing key binding…');
+      setError(null);
+      try {
+        for (const { idx, code } of pairs) {
+          await tr.writeActionSlotKey(latestSnap.settings.profile, 0, idx, code);
+        }
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextBase = { ...prev.keymaps.base };
+          const nextSlot0 = { ...prev.actionSlots[0] };
+          for (const { idx, code } of pairs) {
+            nextBase[idx] = code;
+            nextSlot0[idx] = code;
+          }
+          const updated = {
+            ...prev,
+            keymaps: { ...prev.keymaps, base: nextBase },
+            actionSlots: { ...prev.actionSlots, 0: nextSlot0 },
+          };
+          snapshotRef.current = updated;
+          return updated;
+        });
+      } finally {
+        setBusyTask(null);
+      }
+    };
 
     setBusyTask('Restoring default key binding…');
     setError(null);
@@ -2094,6 +3610,17 @@ function GaussApp() {
         snapshotRef.current = updated;
         return updated;
       });
+      history.push({
+        label:
+          toRestore.length === 1
+            ? 'Restore default key binding'
+            : `Restore ${toRestore.length} default key bindings`,
+        scope: 'hardware',
+        deviceId: currentSnap.info.deviceId,
+        profile: currentSnap.settings.profile,
+        undo: () => applyBasePairs(toRestore.map((r) => ({ idx: r.idx, code: r.prevCode }))),
+        redo: () => applyBasePairs(toRestore.map((r) => ({ idx: r.idx, code: r.code }))),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2107,16 +3634,12 @@ function GaussApp() {
     try {
       // Keep CMD 0x1B active if Gamepad Mode is still running in the background
       const keepHwStream = next || gamepadConfigRef.current.enabled;
-      await transportRef.current.setLiveTravelStream(keepHwStream, (ev) => {
-        setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
-        if (next && ev.travelUnits > 20) {
-          travelSeqRef.current += 1;
-          setLastTravelEvent({ keyIdx: ev.keyIdx, seq: travelSeqRef.current, ts: performance.now() });
-        }
-      });
+      await transportRef.current.setLiveTravelStream(keepHwStream, (ev) =>
+        handleIncomingTravel(ev, next)
+      );
       setStreamEnabled(next);
       if (!next && !gamepadConfigRef.current.enabled) {
-        setLiveTravel({});
+        clearLiveTravel();
         setLastTravelEvent(null);
       }
     } catch (err) {
@@ -2180,7 +3703,15 @@ function GaussApp() {
       targetSlot: 0 | 1 | 2 | 3;
       syncNickname?: string;
       syncGamepad: boolean;
-      includeFnLayers: boolean;
+      includePerformance?: boolean;
+      performanceScope?: PerformanceApplyScope;
+      includeRgb?: boolean;
+      rgbScope?: RgbApplyScope;
+      includeKeymaps?: boolean;
+      keymapScope?: KeymapApplyScope;
+      includeSettings?: boolean;
+      settingsScope?: SettingsApplyScope;
+      fnLayerMapping?: FnLayerMapping;
       libraryProfileId?: string;
       label: string;
     }
@@ -2189,7 +3720,21 @@ function GaussApp() {
     const currentSnap = snapshotRef.current;
     if (!transport || !currentSnap) return;
 
-    const targetSlot = (opts.targetSlot & 3) as 0 | 1 | 2 | 3;
+    const includePerformance = opts.includePerformance ?? true;
+    const performanceScope: PerformanceApplyScope = opts.performanceScope ?? 'all';
+    const includeRgb = opts.includeRgb ?? true;
+    const rgbScope: RgbApplyScope = opts.rgbScope ?? 'all';
+    const includeKeymaps = opts.includeKeymaps ?? true;
+    const keymapScope: KeymapApplyScope = opts.keymapScope ?? 'all';
+    const includeSettings = opts.includeSettings ?? true;
+    const settingsScope: SettingsApplyScope = opts.settingsScope ?? 'all';
+    const fnLayerMapping: FnLayerMapping = opts.fnLayerMapping ?? {
+      fn1Target: 'none',
+      fn2Target: 'none',
+    };
+
+    const maxProfiles = Math.max(1, Math.min(4, currentSnap.info.capabilities?.maxProfiles ?? 4));
+    const targetSlot = Math.max(0, Math.min(maxProfiles - 1, opts.targetSlot & 3)) as 0 | 1 | 2 | 3;
     setError(null);
     setBusyTask(`Preparing P${targetSlot + 1}…`);
 
@@ -2206,23 +3751,81 @@ function GaussApp() {
         setSnapshot(baseline);
       }
 
+      const beforeProfileSnap = cloneSnapshot(baseline);
+      const beforeGamepadStore = structuredClone(gamepadStoreRef.current);
+      const beforeAutoProfile = structuredClone(autoProfileConfigRef.current);
+      const beforeProfileLibrary = structuredClone(profileLibraryRef.current);
+      const beforeIndicator = structuredClone(profileIndicatorRef.current);
+
+      const compat = analyzeProfileCompatibility(sourceSnap, baseline, {
+        includePerformance,
+        performanceScope,
+        includeRgb,
+        rgbScope,
+        includeKeymaps,
+        keymapScope,
+        includeSettings,
+        settingsScope,
+        fnLayerMapping,
+      });
+      const targetCaps = baseline.info.capabilities;
+      const fnLayerCount = Math.max(1, Math.min(2, targetCaps?.fnLayerCount ?? 2));
+
+      const applyBehaviorSettings = includeSettings && settingsScope !== 'performance';
+      const applyPerfSettings = includeSettings && settingsScope !== 'behavior';
+      const applyMainRgb = includeRgb && rgbScope !== 'per-key';
+      const applyPerKeyRgb = includeRgb && rgbScope !== 'main-side';
+
       const nextSettings: DeviceSettings = {
-        ...sourceSnap.settings,
+        ...baseline.settings,
         profile: targetSlot,
+        ...(applyBehaviorSettings
+          ? {
+              osMode: sourceSnap.settings.osMode,
+              wasdArrowSwap: sourceSnap.settings.wasdArrowSwap,
+              winLock: sourceSnap.settings.winLock,
+              activeFnLayer: fnLayerCount < 2 ? 0 : sourceSnap.settings.activeFnLayer,
+            }
+          : {}),
+        ...(applyPerfSettings
+          ? {
+              pollingRateCode:
+                targetCaps?.supportsPollingRate === false
+                  ? baseline.settings.pollingRateCode
+                  : sourceSnap.settings.pollingRateCode,
+              antiJitter:
+                targetCaps?.supportsFalsetouchGuard === false
+                  ? baseline.settings.antiJitter
+                  : sourceSnap.settings.antiJitter,
+              stabilizerLevel:
+                targetCaps?.supportsRtStabilizer === false
+                  ? baseline.settings.stabilizerLevel
+                  : sourceSnap.settings.stabilizerLevel,
+            }
+          : {}),
+        ...(applyMainRgb ? { ledPowerOff: sourceSnap.settings.ledPowerOff } : {}),
       };
 
-      setBusyTask(`Flashing "${opts.label}" → P${targetSlot + 1} (Settings & RGB)…`);
-      const settingsChanged =
-        nextSettings.osMode !== baseline.settings.osMode ||
-        nextSettings.activeFnLayer !== baseline.settings.activeFnLayer ||
-        nextSettings.antiJitter !== baseline.settings.antiJitter ||
-        nextSettings.stabilizerLevel !== baseline.settings.stabilizerLevel ||
-        nextSettings.wasdArrowSwap !== baseline.settings.wasdArrowSwap;
-      if (settingsChanged) {
-        await transport.setKeyboardSettings(nextSettings);
+      if (includeSettings || includeRgb) {
+        setBusyTask(`Flashing "${opts.label}" → P${targetSlot + 1} (Settings & RGB)…`);
       }
-      if (nextSettings.pollingRateCode !== baseline.settings.pollingRateCode) {
-        await transport.setPollingRate(nextSettings.pollingRateCode);
+      if (includeSettings) {
+        const settingsChanged =
+          nextSettings.osMode !== baseline.settings.osMode ||
+          nextSettings.activeFnLayer !== baseline.settings.activeFnLayer ||
+          nextSettings.antiJitter !== baseline.settings.antiJitter ||
+          nextSettings.stabilizerLevel !== baseline.settings.stabilizerLevel ||
+          nextSettings.wasdArrowSwap !== baseline.settings.wasdArrowSwap;
+        if (settingsChanged) {
+          await transport.setKeyboardSettings(nextSettings);
+        }
+        if (
+          applyPerfSettings &&
+          targetCaps?.supportsPollingRate !== false &&
+          nextSettings.pollingRateCode !== baseline.settings.pollingRateCode
+        ) {
+          await transport.setPollingRate(nextSettings.pollingRateCode);
+        }
       }
       if (
         nextSettings.ledPowerOff !== baseline.settings.ledPowerOff ||
@@ -2231,28 +3834,58 @@ function GaussApp() {
         await transport.setPowerFlags(nextSettings.ledPowerOff, nextSettings.winLock);
       }
 
-      const nextRgb: RgbSettings = sourceSnap.rgb
-        ? { ...sourceSnap.rgb, direction: sourceSnap.rgb.direction ?? 0 }
-        : baseline.rgb;
-      const rgbChanged =
-        nextRgb.mode !== baseline.rgb.mode ||
-        nextRgb.brightness !== baseline.rgb.brightness ||
-        nextRgb.speed !== baseline.rgb.speed ||
-        nextRgb.colorPreset !== baseline.rgb.colorPreset ||
-        nextRgb.direction !== baseline.rgb.direction ||
-        nextRgb.r !== baseline.rgb.r ||
-        nextRgb.g !== baseline.rgb.g ||
-        nextRgb.b !== baseline.rgb.b;
-      if (rgbChanged) {
-        await transport.setRgb(nextRgb);
+      let nextRgb: RgbSettings = baseline.rgb;
+      let nextSideRgb = baseline.sideRgb;
+      let nextPerKeyRgb = baseline.perKeyRgb;
+
+      if (applyMainRgb) {
+        nextRgb = sourceSnap.rgb
+          ? { ...sourceSnap.rgb, direction: sourceSnap.rgb.direction ?? 0 }
+          : baseline.rgb;
+        const rgbChanged =
+          nextRgb.mode !== baseline.rgb.mode ||
+          nextRgb.brightness !== baseline.rgb.brightness ||
+          nextRgb.speed !== baseline.rgb.speed ||
+          nextRgb.colorPreset !== baseline.rgb.colorPreset ||
+          nextRgb.direction !== baseline.rgb.direction ||
+          nextRgb.r !== baseline.rgb.r ||
+          nextRgb.g !== baseline.rgb.g ||
+          nextRgb.b !== baseline.rgb.b;
+        if (rgbChanged) {
+          await transport.setRgb(nextRgb);
+        }
+
+        if (targetCaps?.supportsSideLed && transport.setSideRgb && sourceSnap.sideRgb) {
+          const candSide: RgbSettings = {
+            ...sourceSnap.sideRgb,
+            direction: sourceSnap.sideRgb.direction ?? 0,
+          };
+          const curSide = baseline.sideRgb;
+          const sideChanged =
+            !curSide ||
+            candSide.mode !== curSide.mode ||
+            candSide.brightness !== curSide.brightness ||
+            candSide.speed !== curSide.speed ||
+            candSide.colorPreset !== curSide.colorPreset ||
+            candSide.direction !== curSide.direction ||
+            candSide.r !== curSide.r ||
+            candSide.g !== curSide.g ||
+            candSide.b !== curSide.b;
+          if (sideChanged) {
+            await transport.setSideRgb(candSide);
+          }
+          nextSideRgb = candSide;
+        }
       }
 
-      let nextPerKeyRgb = baseline.perKeyRgb;
-      if (sourceSnap.perKeyRgb && Object.keys(sourceSnap.perKeyRgb).length > 0) {
+      if (applyPerKeyRgb && sourceSnap.perKeyRgb && Object.keys(sourceSnap.perKeyRgb).length > 0) {
         let perKeyDiffers = false;
-        for (const k of UK_ISO_KEYS) {
-          const a = sourceSnap.perKeyRgb[k.keyIdx];
-          const b = baseline.perKeyRgb[k.keyIdx];
+        const perKeyPairs: Array<[number, number]> = compat.isSameBoard
+          ? getBoardKeysForSnapshot(baseline).map((k) => [k.keyIdx, k.keyIdx])
+          : Array.from(compat.targetToSourceKeyIdx.entries());
+        for (const [targetIdx, srcIdx] of perKeyPairs) {
+          const a = sourceSnap.perKeyRgb[srcIdx];
+          const b = baseline.perKeyRgb[targetIdx];
           if (!a) continue;
           if (!b || a.r !== b.r || a.g !== b.g || a.b !== b.b) {
             perKeyDiffers = true;
@@ -2261,34 +3894,67 @@ function GaussApp() {
         }
         if (perKeyDiffers) {
           const mergedPerKey: Record<number, RgbColor> = { ...baseline.perKeyRgb };
-          for (const k of UK_ISO_KEYS) {
-            if (sourceSnap.perKeyRgb[k.keyIdx]) {
-              mergedPerKey[k.keyIdx] = { ...sourceSnap.perKeyRgb[k.keyIdx] };
+          for (const [targetIdx, srcIdx] of perKeyPairs) {
+            if (sourceSnap.perKeyRgb[srcIdx]) {
+              mergedPerKey[targetIdx] = { ...sourceSnap.perKeyRgb[srcIdx] };
             }
           }
-          await transport.writePerKeyRgb(mergedPerKey, nextRgb.mode === 13 ? nextRgb.direction : 0);
-          nextPerKeyRgb = mergedPerKey;
+          let colorsToWrite = mergedPerKey;
+          if (profileIndicatorRef.current.enabled) {
+            const updatedInd = commitProfileIndicator((prev) => ({
+              ...prev,
+              savedPerKeyCustom: structuredClone(mergedPerKey),
+              ...(nextRgb.mode === 13 ? { backgroundOrigin: { kind: 'perKeyCustom' as const } } : {}),
+            }));
+            if (nextRgb.mode === 13) {
+              const composed = composePerKeyWithIndicator(
+                mergedPerKey,
+                updatedInd,
+                targetSlot,
+                baseline.keymaps,
+                profileLibraryRef.current,
+                getBoardKeysForSnapshot(baseline),
+                baseline.info.deviceId
+              );
+              colorsToWrite = composed.colors;
+            }
+          } else if (profileIndicatorRef.current.savedPerKeyCustom) {
+            commitProfileIndicator((prev) => ({
+              ...prev,
+              savedPerKeyCustom: undefined,
+            }));
+          }
+          await transport.writePerKeyRgb(colorsToWrite, nextRgb.mode === 13 ? nextRgb.direction : 0);
+          nextPerKeyRgb = colorsToWrite;
         }
       }
 
-      // Diff-based batched & verified Hall-effect key config write
-      setBusyTask(`Flashing "${opts.label}" → P${targetSlot + 1} (Hall Config)…`);
+      // Diff-based batched & verified Hall-effect key config write (rescaled & capability-safe)
       const normalizedKeys: Record<number, KeyHallConfig> = { ...baseline.keys };
-      const hallEntries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[] = [];
-      for (const rawCfg of Object.values(sourceSnap.keys)) {
-        const cfg = normalizeKeyHallConfig(rawCfg);
-        const base = baseline.keys[cfg.keyIdx];
-        normalizedKeys[cfg.keyIdx] = cfg;
-        if (base) {
-          hallEntries.push({ keyIdx: cfg.keyIdx, base, next: cfg });
+      if (includePerformance) {
+        setBusyTask(`Flashing "${opts.label}" → P${targetSlot + 1} (Hall Config)…`);
+        const hallEntries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[] = [];
+        for (const [targetIdx, srcIdx] of compat.targetToSourceKeyIdx.entries()) {
+          const rawCfg = sourceSnap.keys[srcIdx];
+          const base = baseline.keys[targetIdx];
+          if (!rawCfg || !base) continue;
+          const cfg = adaptKeyHallConfigForTarget(
+            rawCfg,
+            targetIdx,
+            base,
+            compat,
+            baseline,
+            performanceScope
+          );
+          normalizedKeys[targetIdx] = cfg;
+          hallEntries.push({ keyIdx: targetIdx, base, next: cfg });
         }
-      }
-      if (hallEntries.length > 0) {
-        await transport.writeKeyHallBatch(hallEntries);
+        if (hallEntries.length > 0) {
+          await transport.writeKeyHallBatch(hallEntries);
+        }
       }
 
       // Diff-based keymap & action slots (Base + DKS/MT slots 1..3)
-      setBusyTask(`Flashing "${opts.label}" → P${targetSlot + 1} (Keymaps)…`);
       const nextBase = { ...(baseline.keymaps.base ?? {}) };
       const nextSlots: Record<0 | 1 | 2 | 3, Record<number, number>> = {
         0: { ...(baseline.actionSlots[0] ?? baseline.keymaps.base ?? {}) },
@@ -2297,78 +3963,114 @@ function GaussApp() {
         3: { ...(baseline.actionSlots[3] ?? {}) },
       };
 
-      const sourceBase = sourceSnap.keymaps?.base ?? sourceSnap.actionSlots?.[0];
-      if (sourceBase) {
-        for (const [kStr, rawCode] of Object.entries(sourceBase)) {
-          const keyIdx = Number(kStr);
-          if (!Number.isFinite(keyIdx)) continue;
-          const code = Number(rawCode) >>> 0;
-          const cur = (baseline.keymaps.base?.[keyIdx] ?? 0) >>> 0;
-          if (code === cur) continue;
-          if (isHardlockedKeycode(cur) || isHardlockedKeycode(code)) continue;
-          await transport.writeActionSlotKey(targetSlot, 0, keyIdx, code);
-          nextBase[keyIdx] = code;
-          nextSlots[0][keyIdx] = code;
+      const includeAdvancedSlots = includePerformance && performanceScope !== 'actuation-rt';
+
+      if (includeKeymaps || includeAdvancedSlots) {
+        setBusyTask(`Flashing "${opts.label}" → P${targetSlot + 1} (Keymaps)…`);
+      }
+
+      if (includeKeymaps) {
+        const sourceBase = sourceSnap.keymaps?.base ?? sourceSnap.actionSlots?.[0];
+        if (sourceBase) {
+          for (const [targetIdx, srcIdx] of compat.targetToSourceKeyIdx.entries()) {
+            const rawCode = sourceBase[srcIdx];
+            if (rawCode === undefined) continue;
+            const code = Number(rawCode) >>> 0;
+            if (keymapScope === 'remaps-only') {
+              const srcDefault = compat.sourceDefaultCodes.get(srcIdx);
+              if (srcDefault !== undefined && code === (srcDefault >>> 0)) {
+                continue;
+              }
+            }
+            const cur = (baseline.keymaps.base?.[targetIdx] ?? 0) >>> 0;
+            if (code === cur) continue;
+            if (isHardlockedKeycode(cur) || isHardlockedKeycode(code)) continue;
+            await transport.writeActionSlotKey(targetSlot, 0, targetIdx, code);
+            nextBase[targetIdx] = code;
+            nextSlots[0][targetIdx] = code;
+          }
         }
       }
 
-      for (const slotIdx of [1, 2, 3] as const) {
-        const srcSlot = sourceSnap.actionSlots?.[slotIdx];
-        if (!srcSlot) continue;
-        for (const [kStr, rawCode] of Object.entries(srcSlot)) {
-          const keyIdx = Number(kStr);
-          if (!Number.isFinite(keyIdx)) continue;
-          const code = Number(rawCode) >>> 0;
-          const cur = (baseline.actionSlots[slotIdx]?.[keyIdx] ?? 0) >>> 0;
-          if (code === cur) continue;
-          await transport.writeActionSlotKey(targetSlot, slotIdx, keyIdx, code);
-          nextSlots[slotIdx][keyIdx] = code;
+      if (includeAdvancedSlots) {
+        for (const slotIdx of [1, 2, 3] as const) {
+          const srcSlot = sourceSnap.actionSlots?.[slotIdx];
+          if (!srcSlot) continue;
+          for (const [targetIdx, srcIdx] of compat.targetToSourceKeyIdx.entries()) {
+            const rawCode = srcSlot[srcIdx];
+            if (rawCode === undefined) continue;
+            const code = Number(rawCode) >>> 0;
+            const cur = (baseline.actionSlots[slotIdx]?.[targetIdx] ?? 0) >>> 0;
+            if (code === cur) continue;
+            await transport.writeActionSlotKey(targetSlot, slotIdx, targetIdx, code);
+            nextSlots[slotIdx][targetIdx] = code;
+          }
         }
       }
 
-      // Optional global Fn1 / Fn2 layers (opt-in because V509 shares Fn1/Fn2 across P1-P4)
+      // Optional global Fn1 / Fn2 layers with explicit Source -> Target routing
       let nextFn1 = baseline.keymaps.fn1;
       let nextFn2 = baseline.keymaps.fn2;
-      if (opts.includeFnLayers) {
+      if (fnLayerMapping.fn1Target !== 'none' || fnLayerMapping.fn2Target !== 'none') {
+        const isV509FullLayerWrite = baseline.info.protocolType === 'akko-v509';
         const writeFnLayerIfChanged = async (
-          layer: 'fn1' | 'fn2',
+          targetLayer: 'fn1' | 'fn2',
           srcLayer: Record<number, number> | undefined,
           curLayer: Record<number, number>
         ): Promise<Record<number, number>> => {
           if (!srcLayer || Object.keys(srcLayer).length === 0) return curLayer;
-          let changedKey: number | null = null;
+          const changedKeys: number[] = [];
           const merged: Record<number, number> = { ...curLayer };
-          for (const [kStr, rawCode] of Object.entries(srcLayer)) {
-            const keyIdx = Number(kStr);
-            if (!Number.isFinite(keyIdx)) continue;
+          for (const [targetIdx, srcIdx] of compat.targetToSourceKeyIdx.entries()) {
+            const rawCode = srcLayer[srcIdx];
+            if (rawCode === undefined) continue;
             const code = Number(rawCode) >>> 0;
-            const cur = (curLayer[keyIdx] ?? 0) >>> 0;
+            const cur = (curLayer[targetIdx] ?? 0) >>> 0;
             if (code !== cur) {
-              merged[keyIdx] = code;
-              if (changedKey === null) changedKey = keyIdx;
+              merged[targetIdx] = code;
+              changedKeys.push(targetIdx);
             }
           }
-          if (changedKey !== null) {
+          if (changedKeys.length === 0) return curLayer;
+          if (isV509FullLayerWrite) {
             await transport.writeKeymapEntry(
               targetSlot,
               nextSettings.osMode,
-              layer,
-              changedKey,
-              merged[changedKey],
+              targetLayer,
+              changedKeys[0],
+              merged[changedKeys[0]],
               merged
             );
-            return merged;
+          } else {
+            for (const targetIdx of changedKeys) {
+              await transport.writeKeymapEntry(
+                targetSlot,
+                nextSettings.osMode,
+                targetLayer,
+                targetIdx,
+                merged[targetIdx],
+                merged
+              );
+            }
           }
-          return curLayer;
+          return merged;
         };
-        nextFn1 = await writeFnLayerIfChanged('fn1', sourceSnap.keymaps?.fn1, baseline.keymaps.fn1);
-        nextFn2 = await writeFnLayerIfChanged('fn2', sourceSnap.keymaps?.fn2, baseline.keymaps.fn2);
+
+        if (fnLayerMapping.fn1Target !== 'none') {
+          const srcFn = sourceSnap.keymaps?.[fnLayerMapping.fn1Target];
+          nextFn1 = await writeFnLayerIfChanged('fn1', srcFn, baseline.keymaps.fn1);
+        }
+        if (fnLayerCount >= 2 && fnLayerMapping.fn2Target !== 'none') {
+          const srcFn = sourceSnap.keymaps?.[fnLayerMapping.fn2Target];
+          nextFn2 = await writeFnLayerIfChanged('fn2', srcFn, baseline.keymaps.fn2);
+        }
       }
 
       const updatedSnap: KeyboardSnapshot = {
         ...baseline,
         settings: nextSettings,
         rgb: nextRgb,
+        ...(nextSideRgb ? { sideRgb: nextSideRgb } : {}),
         perKeyRgb: nextPerKeyRgb,
         keys: normalizedKeys,
         keymaps: { base: nextBase, fn1: nextFn1, fn2: nextFn2 },
@@ -2407,23 +4109,67 @@ function GaussApp() {
           config: normalizeGamepadSettings(sourceGamepadProfile.config, def.config),
         };
         const nextStore: GamepadStore = { ...curStore, profiles: nextProfiles };
-        gamepadStoreRef.current = nextStore;
-        setGamepadStoreState(nextStore);
-        saveGamepadStore(nextStore);
-        void syncHelperPrefs({ gamepadStore: nextStore });
+        commitGamepadStore(nextStore);
       }
       applyGamepadForProfileRef.current(targetSlot, { reason: 'switch' });
 
-      // Record informational slot binding if flashed from Local Profile Library
+      // Record informational per-device slot binding if flashed from Local Profile Library
       if (opts.libraryProfileId) {
-        commitProfileLibrary((prev) => {
-          const nextBindings = [...prev.slotBindings] as LocalProfileLibrary['slotBindings'];
-          nextBindings[targetSlot] = opts.libraryProfileId!;
-          return { ...prev, slotBindings: nextBindings };
-        });
+        commitProfileLibrary((prev) =>
+          setSlotBindingForDevice(prev, baseline.info.deviceId, targetSlot, opts.libraryProfileId!)
+        );
       }
 
-      flashStatus(`Flashed "${opts.label}" to P${targetSlot + 1}`);
+      const afterProfileSnap = cloneSnapshot(updatedSnap);
+      const afterGamepadStore = structuredClone(gamepadStoreRef.current);
+      const afterAutoProfile = structuredClone(autoProfileConfigRef.current);
+      const afterProfileLibrary = structuredClone(profileLibraryRef.current);
+      const afterIndicator = structuredClone(profileIndicatorRef.current);
+      const replayScopeOpts = {
+        targetSlot,
+        syncGamepad: false,
+        includePerformance,
+        performanceScope,
+        includeRgb,
+        rgbScope,
+        includeKeymaps,
+        keymapScope,
+        includeSettings,
+        settingsScope,
+        fnLayerMapping: {
+          fn1Target: (fnLayerMapping.fn1Target !== 'none' ? 'fn1' : 'none') as 'none' | 'fn1',
+          fn2Target: (fnLayerMapping.fn2Target !== 'none' ? 'fn2' : 'none') as 'none' | 'fn2',
+        },
+        label: opts.label,
+      };
+      history.push({
+        label: `Apply profile "${opts.label}" to P${targetSlot + 1}`,
+        scope: 'hardware',
+        deviceId: baseline.info.deviceId,
+        profile: targetSlot,
+        undo: async () => {
+          commitProfileIndicator(() => structuredClone(beforeIndicator));
+          await applyProfileToOnboardSlot(beforeProfileSnap, undefined, replayScopeOpts);
+          commitGamepadStore(structuredClone(beforeGamepadStore));
+          applyGamepadForProfileRef.current(targetSlot, { reason: 'switch' });
+          handleChangeAutoProfileConfig(structuredClone(beforeAutoProfile));
+          commitProfileLibrary(() => structuredClone(beforeProfileLibrary));
+        },
+        redo: async () => {
+          commitProfileIndicator(() => structuredClone(afterIndicator));
+          await applyProfileToOnboardSlot(afterProfileSnap, undefined, replayScopeOpts);
+          commitGamepadStore(structuredClone(afterGamepadStore));
+          applyGamepadForProfileRef.current(targetSlot, { reason: 'switch' });
+          handleChangeAutoProfileConfig(structuredClone(afterAutoProfile));
+          commitProfileLibrary(() => structuredClone(afterProfileLibrary));
+        },
+      });
+
+      flashStatus(
+        compat.isSameBoard
+          ? `Flashed "${opts.label}" to P${targetSlot + 1}`
+          : `Cross-loaded "${opts.label}" → P${targetSlot + 1} (${compat.matchedCount} keys mapped)`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2447,12 +4193,30 @@ function GaussApp() {
       await applyProfileToOnboardSlot(parsed, parsed.gamepadProfile, {
         targetSlot,
         syncGamepad: Boolean(parsed.gamepadProfile),
-        includeFnLayers: false,
         label,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const commitProfileLibraryWithHistory = (
+    label: string,
+    updater: (prev: LocalProfileLibrary) => LocalProfileLibrary
+  ) => {
+    const before = structuredClone(profileLibraryRef.current);
+    commitProfileLibrary(updater);
+    const after = structuredClone(profileLibraryRef.current);
+    history.push({
+      label,
+      scope: 'host',
+      undo: () => {
+        commitProfileLibrary(() => structuredClone(before));
+      },
+      redo: () => {
+        commitProfileLibrary(() => structuredClone(after));
+      },
+    });
   };
 
   const handleSaveCurrentToLibrary = (meta: SaveProfileMetaInput) => {
@@ -2463,9 +4227,11 @@ function GaussApp() {
     const gpSlot = meta.includeGamepad
       ? (JSON.parse(JSON.stringify(gamepadStoreRef.current.profiles[p])) as GamepadProfileSlot)
       : undefined;
+    const cleanAuthor = sanitizeProfileAuthor(meta.author);
     const newProfile: LocalProfile = {
       id: makeProfileId(),
       name: sanitizeProfileName(meta.name, `Profile P${p + 1}`),
+      ...(cleanAuthor ? { author: cleanAuthor } : {}),
       notes: meta.notes.trim().slice(0, 240),
       tags: sanitizeProfileTags(meta.tags),
       color: meta.color,
@@ -2476,15 +4242,17 @@ function GaussApp() {
       snapshot: cloneSnapshot(snap),
       gamepadProfile: gpSlot,
     };
-    commitProfileLibrary((prev) => {
-      const nextBindings = [...prev.slotBindings] as LocalProfileLibrary['slotBindings'];
-      nextBindings[p] = newProfile.id;
-      return {
-        ...prev,
-        profiles: [newProfile, ...prev.profiles],
-        slotBindings: nextBindings,
-      };
-    });
+    commitProfileLibraryWithHistory(`Save profile "${newProfile.name}"`, (prev) =>
+      setSlotBindingForDevice(
+        {
+          ...prev,
+          profiles: [newProfile, ...prev.profiles],
+        },
+        snap.info.deviceId,
+        p,
+        newProfile.id
+      )
+    );
     flashStatus(`Saved "${newProfile.name}" to Local Profile Library`);
   };
 
@@ -2497,7 +4265,7 @@ function GaussApp() {
     const gpSlot = existing.gamepadProfile
       ? (JSON.parse(JSON.stringify(gamepadStoreRef.current.profiles[p])) as GamepadProfileSlot)
       : undefined;
-    commitProfileLibrary((prev) => ({
+    commitProfileLibraryWithHistory(`Overwrite profile "${existing.name}"`, (prev) => ({
       ...prev,
       profiles: prev.profiles.map((pr) =>
         pr.id === id
@@ -2515,15 +4283,17 @@ function GaussApp() {
 
   const handleUpdateLibraryProfileMeta = (
     id: string,
-    patch: Pick<LocalProfile, 'name' | 'notes' | 'tags' | 'color' | 'customColor'>
+    patch: Pick<LocalProfile, 'name' | 'author' | 'notes' | 'tags' | 'color' | 'customColor'>
   ) => {
-    commitProfileLibrary((prev) => ({
+    const cleanAuthor = sanitizeProfileAuthor(patch.author ?? '');
+    commitProfileLibraryWithHistory(`Edit profile "${patch.name}"`, (prev) => ({
       ...prev,
       profiles: prev.profiles.map((pr) =>
         pr.id === id
           ? {
               ...pr,
               name: sanitizeProfileName(patch.name, pr.name),
+              author: cleanAuthor || undefined,
               notes: patch.notes.trim().slice(0, 240),
               tags: sanitizeProfileTags(patch.tags),
               color: patch.color,
@@ -2551,7 +4321,7 @@ function GaussApp() {
         ? (JSON.parse(JSON.stringify(src.gamepadProfile)) as GamepadProfileSlot)
         : undefined,
     };
-    commitProfileLibrary((prev) => ({
+    commitProfileLibraryWithHistory(`Duplicate profile "${src.name}"`, (prev) => ({
       ...prev,
       profiles: [copy, ...prev.profiles],
     }));
@@ -2560,11 +4330,14 @@ function GaussApp() {
 
   const handleDeleteLibraryProfile = (id: string) => {
     const target = profileLibraryRef.current.profiles.find((pr) => pr.id === id);
-    commitProfileLibrary((prev) => ({
-      ...prev,
-      profiles: prev.profiles.filter((pr) => pr.id !== id),
-      slotBindings: prev.slotBindings.map((b) => (b === id ? null : b)) as LocalProfileLibrary['slotBindings'],
-    }));
+    commitProfileLibraryWithHistory(
+      target ? `Delete profile "${target.name}"` : 'Delete profile',
+      (prev) => ({
+        ...prev,
+        profiles: prev.profiles.filter((pr) => pr.id !== id),
+        ...removeProfileFromSlotBindings(prev, id),
+      })
+    );
     if (target) flashStatus(`Deleted "${target.name}" from library`);
   };
 
@@ -2595,18 +4368,18 @@ function GaussApp() {
     }
   };
 
-  const handleImportLibraryProfileFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const imported = parseImportedLocalProfile(text, file.name);
-      commitProfileLibrary((prev) => ({
-        ...prev,
-        profiles: [imported, ...prev.profiles],
-      }));
-      flashStatus(`Imported "${imported.name}" into Local Profile Library`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  const handleImportLibraryProfile = (profile: LocalProfile): LocalProfile => {
+    const item: LocalProfile = {
+      ...profile,
+      id: makeProfileId(),
+      updatedAt: Date.now(),
+    };
+    commitProfileLibraryWithHistory(`Import profile "${item.name}"`, (prev) => ({
+      ...prev,
+      profiles: [item, ...prev.profiles],
+    }));
+    flashStatus(`Imported "${item.name}" into Local Profile Library`);
+    return item;
   };
 
   const handleApplyLibraryProfile = async (profile: LocalProfile, opts: ApplyProfileOptions) => {
@@ -2614,7 +4387,15 @@ function GaussApp() {
       targetSlot: opts.targetSlot,
       syncNickname: opts.syncNickname ? profile.name : undefined,
       syncGamepad: opts.syncGamepad,
-      includeFnLayers: opts.includeFnLayers,
+      includePerformance: opts.includePerformance,
+      performanceScope: opts.performanceScope,
+      includeRgb: opts.includeRgb,
+      rgbScope: opts.rgbScope,
+      includeKeymaps: opts.includeKeymaps,
+      keymapScope: opts.keymapScope,
+      includeSettings: opts.includeSettings,
+      settingsScope: opts.settingsScope,
+      fnLayerMapping: opts.fnLayerMapping,
       libraryProfileId: profile.id,
       label: profile.name,
     });
@@ -2676,13 +4457,48 @@ function GaussApp() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.1.1';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.0';
   const buildId = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
   const [updateStatus, setUpdateStatus] = useState<AllUpdatesStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [binaryUpdateProgress, setBinaryUpdateProgress] = useState<AppUpdateSnapshot | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateModalMode, setUpdateModalMode] = useState<UpdateModalMode>('prompt');
+  const promptedUpdateKeyRef = useRef<string | null>(null);
   const lastAutoCheckRef = useRef<number>(0);
   const prevHelperVersionRef = useRef<string | null>(null);
+
+  const SKIPPED_UPDATE_STORAGE_KEY = 'gauss-skipped-update-version';
+  const getUpdateVersionKey = (status: AllUpdatesStatus | null): string | null => {
+    if (status?.binary?.hasUpdate) {
+      return `binary:${status.binary.target}:${status.binary.latestVersion}`;
+    }
+    if (status?.web?.hasUpdate) {
+      return `web:${status.web.latestVersion}:${status.web.latestBuildId}`;
+    }
+    return null;
+  };
+  const hasAvailableUpdate = Boolean(
+    updateStatus?.web?.hasUpdate || updateStatus?.binary?.hasUpdate
+  );
+
+  const handleOpenChangelog = useCallback(() => {
+    setUpdateModalMode('changelog');
+    setUpdateModalOpen(true);
+  }, []);
+
+  const handleSkipUpdateVersion = useCallback(() => {
+    const versionKey = getUpdateVersionKey(updateStatus);
+    if (versionKey) {
+      try {
+        localStorage.setItem(SKIPPED_UPDATE_STORAGE_KEY, versionKey);
+      } catch {
+        // ignore storage errors
+      }
+      promptedUpdateKeyRef.current = versionKey;
+    }
+    setUpdateModalOpen(false);
+  }, [updateStatus]);
 
   const isBinaryUpdating =
     binaryUpdateProgress?.phase === 'checking' ||
@@ -2835,6 +4651,25 @@ function GaussApp() {
     void handleCheckUpdates(false);
   }, [isDesktop, helperConnected, handleCheckUpdates]);
 
+  // Show launch update popup once per session when a new version is found (unless user skipped this version)
+  useEffect(() => {
+    if (instanceConflict) return;
+    const versionKey = getUpdateVersionKey(updateStatus);
+    if (!versionKey) return;
+    if (promptedUpdateKeyRef.current === versionKey) return;
+    try {
+      if (localStorage.getItem(SKIPPED_UPDATE_STORAGE_KEY) === versionKey) {
+        promptedUpdateKeyRef.current = versionKey;
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    promptedUpdateKeyRef.current = versionKey;
+    setUpdateModalMode('prompt');
+    setUpdateModalOpen(true);
+  }, [updateStatus, instanceConflict]);
+
   // In Web App mode, quietly check for freshly deployed web builds when returning to the tab (>5 min)
   useEffect(() => {
     if (isDesktop) return;
@@ -2850,6 +4685,40 @@ function GaussApp() {
   const webHidSupported = typeof navigator !== 'undefined' && 'hid' in navigator;
   const hidSupported = hasNative || webHidSupported;
   const autoConnectAttemptedRef = useRef(false);
+  const [recognizedDevices, setRecognizedDevices] = useState<RecognizedDevice[]>([]);
+  const [scanningDevices, setScanningDevices] = useState(false);
+
+  const scanRecognizedDevices = useCallback(async () => {
+    if (instanceConflict || snapshot) return;
+    setScanningDevices(true);
+    try {
+      const devices = await listRecognizedDevices({
+        includeExperimental: experimentalBoards,
+      });
+      setRecognizedDevices(devices);
+    } finally {
+      setScanningDevices(false);
+    }
+  }, [instanceConflict, snapshot, experimentalBoards]);
+
+  useEffect(() => {
+    if (instanceConflict || snapshot) return;
+    void scanRecognizedDevices();
+  }, [instanceConflict, snapshot, hasNative, experimentalBoards, scanRecognizedDevices]);
+
+  useEffect(() => {
+    if (instanceConflict || snapshot || hasNative) return;
+    if (typeof navigator === 'undefined' || !('hid' in navigator)) return;
+    const onHidChange = () => {
+      void scanRecognizedDevices();
+    };
+    navigator.hid.addEventListener('connect', onHidChange);
+    navigator.hid.addEventListener('disconnect', onHidChange);
+    return () => {
+      navigator.hid.removeEventListener('connect', onHidChange);
+      navigator.hid.removeEventListener('disconnect', onHidChange);
+    };
+  }, [instanceConflict, snapshot, hasNative, scanRecognizedDevices]);
   const switchProfileRef = useRef(handleSwitchProfile);
   switchProfileRef.current = handleSwitchProfile;
 
@@ -2859,24 +4728,46 @@ function GaussApp() {
     void setMinimizeToTray(minimizeToTray);
   }, [isDesktop, minimizeToTray]);
 
+  // Load device-scoped GamepadStore whenever the connected board changes (real hardware only)
+  const lastGamepadDeviceIdRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (transportRef.current?.isSimulator) return;
+    const devId = snapshot?.info.deviceId;
+    if (devId === undefined || devId === lastGamepadDeviceIdRef.current) return;
+    lastGamepadDeviceIdRef.current = devId;
+    const nextStore = loadInitialGamepadStore(
+      devId,
+      snapshot?.keymaps.base,
+      activeBoardLayout,
+      snapshot?.slots
+    );
+    gamepadStoreRef.current = nextStore;
+    setRealGamepadStoreState(nextStore);
+  }, [snapshot?.info.deviceId, activeBoardLayout]);
+
   // Sync rotary knob 2:1 click filter with native main-thread WH_KEYBOARD_LL hook (Desktop or Gauss Helper)
-  const knobCcwCode = snapshot?.keymaps.base?.[90] ?? 0x00ea0003; // default Vol -
-  const knobCwCode = snapshot?.keymaps.base?.[91] ?? 0x00e90003;  // default Vol +
+  const knobCcwAction = activeBoardLayout.knob?.actions.find((a) => a.id === 'ccw');
+  const knobCwAction = activeBoardLayout.knob?.actions.find((a) => a.id === 'cw');
+  const knobCcwIdx = knobCcwAction?.keyIdx ?? 90;
+  const knobCwIdx = knobCwAction?.keyIdx ?? 91;
+  const knobCcwCode = snapshot?.keymaps.base?.[knobCcwIdx] ?? knobCcwAction?.defaultCode ?? 0x00ea0003; // default Vol -
+  const knobCwCode = snapshot?.keymaps.base?.[knobCwIdx] ?? knobCwAction?.defaultCode ?? 0x00e90003;  // default Vol +
 
   useEffect(() => {
-    if (!hasNative) return;
+    if (!hasNative || isDemoActive) return;
     const ccw = akkoCodeToWinVk(knobCcwCode);
     const cw = akkoCodeToWinVk(knobCwCode);
     const vks = [ccw.vk, cw.vk].filter((v): v is number => v !== null);
     const effectiveVks = vks.length > 0 ? vks : [0xae, 0xaf];
-    void setKnobFilter(knobFilterEnabled, effectiveVks, knobFilterWindowMs).catch((err) =>
+    void setKnobFilter(hasKnob ? realKnobFilterEnabled : false, effectiveVks, realKnobFilterWindowMs).catch((err) =>
       setError(err instanceof Error ? err.message : String(err))
     );
-  }, [hasNative, knobFilterEnabled, knobFilterWindowMs, knobCcwCode, knobCwCode]);
+  }, [hasNative, isDemoActive, hasKnob, realKnobFilterEnabled, realKnobFilterWindowMs, knobCcwCode, knobCwCode]);
 
-  // One-time cleanup: if a previous test build left F23/F24 on the knob, automatically restore Vol-/Vol+
+  // One-time cleanup: if a previous test build left F23/F24 on the MOD007 knob, automatically restore Vol-/Vol+
   useEffect(() => {
     if (!hasNative || !snapshot || legacyKnobRestoreRef.current) return;
+    if (snapshot.info.protocolType !== 'akko-v509') return;
     const tr = transportRef.current;
     if (!tr?.isConnected || tr.isSimulator) return;
     const ccw = snapshot.keymaps.base?.[90];
@@ -2929,7 +4820,7 @@ function GaussApp() {
     if (!hasNative) return;
     let unlisten: (() => void) | null = null;
     void listenTrayKnobFilterToggle((enabled) => {
-      setKnobFilterEnabledState(enabled);
+      setRealKnobFilterEnabledState(enabled);
       try {
         localStorage.setItem('gauss-knob-filter', String(enabled));
       } catch {
@@ -2946,14 +4837,46 @@ function GaussApp() {
 
   const handleChangeKnobFilter = (enabled: boolean, windowMs: number) => {
     const prevEnabled = knobFilterEnabled;
-    setKnobFilterEnabledState(enabled);
-    setKnobFilterWindowMsState(windowMs);
+    const prevWindowMs = knobFilterWindowMs;
+    if (enabled === prevEnabled && windowMs === prevWindowMs) return;
+    const label =
+      enabled !== prevEnabled
+        ? `${enabled ? 'Enable' : 'Disable'} Knob 2:1 filter`
+        : 'Adjust Knob 2:1 filter window';
+    const mergeKey = enabled === prevEnabled ? 'knobFilter:window' : undefined;
+    if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+      updateDemoSandbox((prev) => ({ ...prev, knobFilter: { enabled, windowMs } }));
+      history.push({
+        label,
+        scope: 'host',
+        mergeKey,
+        undo: () => handleChangeKnobFilter(prevEnabled, prevWindowMs),
+        redo: () => handleChangeKnobFilter(enabled, windowMs),
+      });
+      if (enabled !== prevEnabled) {
+        flashStatus(
+          enabled
+            ? 'Knob 2:1 click filter enabled (Demo)'
+            : 'Knob 2:1 click filter disabled (Demo)'
+        );
+      }
+      return;
+    }
+    setRealKnobFilterEnabledState(enabled);
+    setRealKnobFilterWindowMsState(windowMs);
     try {
       localStorage.setItem('gauss-knob-filter', String(enabled));
       localStorage.setItem('gauss-knob-filter-ms-v2', String(windowMs));
     } catch {
       // ignore
     }
+    history.push({
+      label,
+      scope: 'host',
+      mergeKey,
+      undo: () => handleChangeKnobFilter(prevEnabled, prevWindowMs),
+      redo: () => handleChangeKnobFilter(enabled, windowMs),
+    });
     if (enabled !== prevEnabled) {
       flashStatus(enabled ? 'Knob 2:1 click filter enabled' : 'Knob 2:1 click filter disabled');
     }
@@ -2964,7 +4887,7 @@ function GaussApp() {
     if (!hasNative) return;
     let unlisten: (() => void) | null = null;
     void listenTrayProfileSwitch((profileIdx) => {
-      if (transportRef.current?.isConnected && !busyRef.current) {
+      if (transportRef.current?.isConnected && !transportRef.current.isSimulator && !busyRef.current) {
         void switchProfileRef.current(profileIdx);
       }
     }).then((fn) => {
@@ -2977,15 +4900,28 @@ function GaussApp() {
 
   const handleChangeAutoProfileConfig = useCallback(
     (next: AutoProfileConfig) => {
+      const before = structuredClone(autoProfileConfigRef.current);
       const normalized = normalizeAutoProfileConfig(next);
+      const after = structuredClone(normalized);
       autoProfileConfigRef.current = normalized;
-      setAutoProfileConfigState(normalized);
-      saveAutoProfileConfig(normalized);
-      if (hasNative) {
-        void setAutoProfileConfig(normalized);
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({ ...prev, autoProfileConfig: normalized }));
+      } else {
+        setRealAutoProfileConfigState(normalized);
+        saveAutoProfileConfig(normalized);
+        if (hasNative) {
+          void setAutoProfileConfig(normalized);
+        }
       }
+      history.push({
+        label: 'Update Auto-Profile settings',
+        scope: 'host',
+        mergeKey: 'autoProfile:config',
+        undo: () => handleChangeAutoProfileConfig(structuredClone(before)),
+        redo: () => handleChangeAutoProfileConfig(structuredClone(after)),
+      });
     },
-    [hasNative]
+    [hasNative, updateDemoSandbox, history]
   );
 
   // Sync Automatic Profile Switching config with Desktop / Gauss Helper on native availability
@@ -2996,20 +4932,22 @@ function GaussApp() {
       if (!isTauriDesktop()) {
         const helperCfg = await getHelperAutoProfileConfig();
         if (cancelled) return;
-        const localCfg = autoProfileConfigRef.current;
+        const localCfg = loadInitialAutoProfileConfig();
         const localEmpty =
           !localCfg.enabled &&
           localCfg.rules.length === 0 &&
           localCfg.profileNames.every((n) => !n.trim());
         if (helperCfg && localEmpty && (helperCfg.enabled || helperCfg.rules.length > 0)) {
           const hydrated = normalizeAutoProfileConfig(helperCfg);
-          autoProfileConfigRef.current = hydrated;
-          setAutoProfileConfigState(hydrated);
+          if (!transportRef.current?.isSimulator) {
+            autoProfileConfigRef.current = hydrated;
+          }
+          setRealAutoProfileConfigState(hydrated);
           saveAutoProfileConfig(hydrated);
           return;
         }
       }
-      await setAutoProfileConfig(autoProfileConfigRef.current);
+      await setAutoProfileConfig(loadInitialAutoProfileConfig());
     })();
     return () => {
       cancelled = true;
@@ -3022,13 +4960,24 @@ function GaussApp() {
     let cancelled = false;
     void loadLocalProfileLibrary().then((loaded) => {
       if (cancelled) return;
-      profileLibraryRef.current = loaded;
-      setProfileLibraryState(loaded);
+      if (!transportRef.current?.isSimulator) {
+        profileLibraryRef.current = loaded;
+      }
+      setRealProfileLibraryState(loaded);
     });
     void loadProfileIndicatorConfig().then((loaded) => {
       if (cancelled) return;
-      profileIndicatorRef.current = loaded;
-      setProfileIndicatorState(loaded);
+      if (!transportRef.current?.isSimulator) {
+        profileIndicatorRef.current = loaded;
+      }
+      setRealProfileIndicatorState(loaded);
+    });
+    void loadLightingGallery().then((loaded) => {
+      if (cancelled) return;
+      if (!transportRef.current?.isSimulator) {
+        lightingGalleryRef.current = loaded;
+      }
+      setRealLightingGalleryState(loaded);
     });
     return () => {
       cancelled = true;
@@ -3037,18 +4986,35 @@ function GaussApp() {
 
   // Keep Helper's autonomous background indicator payload synced whenever config, library, or keymaps change
   useEffect(() => {
-    if (!helperConnected || !snapshot) return;
-    const baseMap = resolveBasePerKeyMap(profileIndicator, snapshot.perKeyRgb);
-    void syncHelperProfileIndicator(
-      buildHelperIndicatorSyncPayload(profileIndicator, baseMap, snapshot.keymaps, profileLibrary)
+    if (!helperConnected || !snapshot || transportRef.current?.isSimulator) return;
+    const boardKeys = getBoardKeysForSnapshot(snapshot);
+    const baseMap = resolveBasePerKeyMap(
+      profileIndicator,
+      snapshot.perKeyRgb,
+      boardKeys,
+      snapshot.info.capabilities?.rgbCommonColor
     );
-  }, [helperConnected, profileIndicator, profileLibrary, snapshot?.keymaps, snapshot?.settings.profile]);
+    void syncHelperProfileIndicator(
+      buildHelperIndicatorSyncPayload(
+        profileIndicator,
+        baseMap,
+        snapshot.keymaps,
+        profileLibrary,
+        boardKeys,
+        snapshot.info.deviceId
+      )
+    );
+  }, [helperConnected, profileIndicator, profileLibrary, snapshot?.keymaps, snapshot?.settings.profile, snapshot?.info.deviceId, getBoardKeysForSnapshot]);
 
   // Live-update indicator LED if Saved Profile colors or slot bindings change while enabled
+  const prevProfileLibraryForIndicatorRef = useRef(profileLibrary);
   useEffect(() => {
+    if (prevProfileLibraryForIndicatorRef.current === profileLibrary) return;
+    prevProfileLibraryForIndicatorRef.current = profileLibrary;
+    const cfg = profileIndicatorRef.current;
     if (
-      !profileIndicator.enabled ||
-      profileIndicator.colorSource !== 'savedProfiles' ||
+      !cfg.enabled ||
+      cfg.colorSource !== 'savedProfiles' ||
       !transportRef.current?.isConnected ||
       !snapshotRef.current ||
       snapshotRef.current.settings.ledPowerOff ||
@@ -3056,10 +5022,10 @@ function GaussApp() {
     ) {
       return;
     }
-    void applyProfileIndicatorRef.current(profileIndicatorRef.current, snapshotRef.current, {
+    void applyProfileIndicatorRef.current(cfg, snapshotRef.current, {
       quiet: true,
     });
-  }, [profileLibrary, profileIndicator.enabled, profileIndicator.colorSource]);
+  }, [profileLibrary]);
 
   // Exit key-picking mode when navigating away from Lighting tab or pressing Escape
   useEffect(() => {
@@ -3081,33 +5047,38 @@ function GaussApp() {
   }, [pickingIndicatorKey]);
 
   // Listen for Automatic Profile Switch events triggered by foreground game detection
+  dispatchAutoProfileSwitchRef.current = (ev: AutoProfileSwitchEvent) => {
+    if (!transportRef.current?.isConnected || transportRef.current.isSimulator) {
+      return;
+    }
+    if (busyRef.current) {
+      pendingAutoSwitchRef.current = ev;
+      return;
+    }
+    const maxP = Math.max(1, Math.min(4, snapshotRef.current?.info.capabilities?.maxProfiles ?? 4));
+    const target = Math.max(0, Math.min(maxP - 1, ev.profile & 3));
+    if (snapshotRef.current?.settings.profile === target) {
+      return;
+    }
+    void switchProfileRef.current(target, { fromAutoSwitch: true }).then(() => {
+      const cfg = autoProfileConfigRef.current;
+      if (!cfg.osdEnabled) return;
+      const customName = cfg.profileNames[target]?.trim();
+      const title = customName ? `P${target + 1} · ${customName}` : `Profile P${target + 1}`;
+      const sub = ev.ruleName
+        ? `Auto · ${ev.ruleName}`
+        : ev.isFallback
+          ? 'Auto · Restored profile'
+          : `Auto · ${ev.exeName}`;
+      void showOsdToast(title, sub, true, 'profile', `P${target + 1}`);
+    });
+  };
+
   useEffect(() => {
     if (!hasNative) return;
     let unlisten: (() => void) | null = null;
     void listenAutoProfileSwitch((ev) => {
-      if (
-        !transportRef.current?.isConnected ||
-        transportRef.current.isSimulator ||
-        busyRef.current
-      ) {
-        return;
-      }
-      const target = ev.profile & 3;
-      if (snapshotRef.current?.settings.profile === target) {
-        return;
-      }
-      void switchProfileRef.current(target, { fromAutoSwitch: true }).then(() => {
-        const cfg = autoProfileConfigRef.current;
-        if (!cfg.osdEnabled) return;
-        const customName = cfg.profileNames[target]?.trim();
-        const title = customName ? `P${target + 1} · ${customName}` : `Profile P${target + 1}`;
-        const sub = ev.ruleName
-          ? `Auto · ${ev.ruleName}`
-          : ev.isFallback
-            ? 'Auto · Restored profile'
-            : `Auto · ${ev.exeName}`;
-        void showOsdToast(title, sub, true);
-      });
+      dispatchAutoProfileSwitchRef.current(ev);
     }).then((fn) => {
       unlisten = fn;
     });
@@ -3119,8 +5090,12 @@ function GaussApp() {
   const commitGamepadStore = useCallback(
     (nextStore: GamepadStore, presetNameForHelper?: string) => {
       gamepadStoreRef.current = nextStore;
-      setGamepadStoreState(nextStore);
-      saveGamepadStore(nextStore);
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({ ...prev, gamepadStore: nextStore }));
+        return;
+      }
+      setRealGamepadStoreState(nextStore);
+      saveGamepadStore(nextStore, snapshotRef.current?.info.deviceId);
       if (hasNative) {
         const resolved = resolveGamepadForProfile(nextStore, activeProfileRef.current);
         void syncHelperPrefs({
@@ -3130,7 +5105,7 @@ function GaussApp() {
         });
       }
     },
-    [hasNative]
+    [hasNative, updateDemoSandbox]
   );
 
   const applyGamepadForProfile = useCallback(
@@ -3146,21 +5121,25 @@ function GaussApp() {
         gamepadStoreRef.current,
         p
       );
+      const connType = snapshotRef.current?.info.connectionType;
+      const isWireless = connType === '24g' || connType === 'bt';
       const wasLive = gamepadLiveEnabledRef.current;
-      const wantLive = targetCfg.enabled;
+      const wantLive = isWireless ? false : targetCfg.enabled;
 
       void (async () => {
         try {
-          await gamepadConfigure(targetCfg);
+          await gamepadConfigure({
+            ...targetCfg,
+            enabled: wantLive,
+            unitsPerMm: snapshotRef.current?.info.travelMultiplier ?? 200,
+          });
           gamepadLiveEnabledRef.current = wantLive;
           const tr = transportRef.current;
 
           if (wantLive !== wasLive) {
             if (wantLive) {
               if (tr?.isConnected && !streamEnabledRef.current) {
-                await tr.setLiveTravelStream(true, (ev) => {
-                  setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
-                });
+                await tr.setLiveTravelStream(true, (ev) => handleIncomingTravel(ev, false));
               }
               if (gamepadOsdRef.current) {
                 void showOsdToast('Gamepad Mode', `P${p + 1} · ${presetName} · Xbox 360`, true);
@@ -3213,6 +5192,11 @@ function GaussApp() {
 
   const handleChangeGamepadConfig = useCallback(
     (next: GamepadConfig, presetLabel?: string) => {
+      const connType = snapshotRef.current?.info.connectionType;
+      if (next.enabled && (connType === '24g' || connType === 'bt')) {
+        setError('Analog Gamepad Mode requires a USB wired connection for live travel telemetry.');
+        return;
+      }
       const p = activeProfileRef.current;
       const curStore = gamepadStoreRef.current;
       const prevEnabled = curStore.profiles[p].enabled;
@@ -3237,17 +5221,43 @@ function GaussApp() {
         };
       }
 
+      const beforeStore = structuredClone(curStore);
       const nextStore: GamepadStore = {
         ...curStore,
         shared: nextShared,
         profiles: nextProfiles,
       };
+      const afterStore = structuredClone(nextStore);
       const effectivePreset =
         nextStore.scope === 'shared'
           ? nextStore.shared.presetName
           : nextStore.profiles[p].presetName;
 
       commitGamepadStore(nextStore, effectivePreset);
+      const replayGamepadStore = (targetStore: GamepadStore) => {
+        const cloned = structuredClone(targetStore);
+        const curP = activeProfileRef.current;
+        const resolved = resolveGamepadForProfile(cloned, curP);
+        commitGamepadStore(cloned, resolved.presetName);
+        if (hasNative && !transportRef.current?.isSimulator) {
+          void gamepadConfigure({
+            ...resolved.config,
+            unitsPerMm: snapshotRef.current?.info.travelMultiplier ?? 200,
+          }).catch(() => {});
+          gamepadLiveEnabledRef.current = resolved.config.enabled;
+        }
+      };
+      history.push({
+        label: toggled
+          ? `${next.enabled ? 'Enable' : 'Disable'} Gamepad Mode (P${p + 1})`
+          : presetLabel
+            ? `Apply Gamepad preset "${presetLabel}"`
+            : 'Update Gamepad config',
+        scope: 'host',
+        mergeKey: toggled || presetLabel ? undefined : 'gamepad:config',
+        undo: () => replayGamepadStore(beforeStore),
+        redo: () => replayGamepadStore(afterStore),
+      });
 
       if (!hasNative || transportRef.current?.isSimulator) {
         return;
@@ -3255,15 +5265,16 @@ function GaussApp() {
 
       void (async () => {
         try {
-          await gamepadConfigure(next);
+          await gamepadConfigure({
+            ...next,
+            unitsPerMm: snapshotRef.current?.info.travelMultiplier ?? 200,
+          });
           gamepadLiveEnabledRef.current = next.enabled;
           if (toggled) {
             const tr = transportRef.current;
             if (next.enabled) {
               if (tr?.isConnected && !streamEnabledRef.current) {
-                await tr.setLiveTravelStream(true, (ev) => {
-                  setLiveTravel((prev) => ({ ...prev, [ev.keyIdx]: ev.travelUnits }));
-                });
+                await tr.setLiveTravelStream(true, (ev) => handleIncomingTravel(ev, false));
               }
               if (gamepadOsdRef.current) {
                 void showOsdToast(
@@ -3314,15 +5325,41 @@ function GaussApp() {
           config: cloneGamepadSettings(curStore.profiles[p].config),
         };
       }
+      const beforeStore = structuredClone(curStore);
       const nextStore: GamepadStore = {
         ...curStore,
         scope: nextScope,
         shared: nextShared,
       };
+      const afterStore = structuredClone(nextStore);
       commitGamepadStore(nextStore);
+      const replayScopeStore = (targetStore: GamepadStore) => {
+        const cloned = structuredClone(targetStore);
+        const curP = activeProfileRef.current;
+        const resolved = resolveGamepadForProfile(cloned, curP);
+        commitGamepadStore(cloned, resolved.presetName);
+        if (hasNative && !transportRef.current?.isSimulator) {
+          void gamepadConfigure({
+            ...resolved.config,
+            unitsPerMm: snapshotRef.current?.info.travelMultiplier ?? 200,
+          }).catch(() => {});
+        }
+      };
+      history.push({
+        label:
+          nextScope === 'shared'
+            ? 'Share Gamepad settings across profiles'
+            : 'Use per-profile Gamepad settings',
+        scope: 'host',
+        undo: () => replayScopeStore(beforeStore),
+        redo: () => replayScopeStore(afterStore),
+      });
       if (hasNative && !transportRef.current?.isSimulator) {
         const resolved = resolveGamepadForProfile(nextStore, p);
-        void gamepadConfigure(resolved.config).catch(() => {});
+        void gamepadConfigure({
+          ...resolved.config,
+          unitsPerMm: snapshotRef.current?.info.travelMultiplier ?? 200,
+        }).catch(() => {});
       }
       flashStatus(
         nextScope === 'shared'
@@ -3355,8 +5392,27 @@ function GaussApp() {
         };
       }
 
+      const beforeStore = structuredClone(curStore);
       const nextStore: GamepadStore = { ...curStore, profiles: nextProfiles };
+      const afterStore = structuredClone(nextStore);
       commitGamepadStore(nextStore);
+      const replayEnabledStore = (targetStore: GamepadStore) => {
+        const cloned = structuredClone(targetStore);
+        const curP = activeProfileRef.current;
+        commitGamepadStore(cloned);
+        applyGamepadForProfile(curP, { reason: 'toggle' });
+      };
+      history.push({
+        label:
+          target === 'all'
+            ? 'Enable Gamepad for all profiles'
+            : target === 'none'
+              ? 'Disable Gamepad for all profiles'
+              : `Toggle Gamepad for P${target + 1}`,
+        scope: 'host',
+        undo: () => replayEnabledStore(beforeStore),
+        redo: () => replayEnabledStore(afterStore),
+      });
 
       const nextActiveEnabled = nextProfiles[activeP].enabled;
       if (nextActiveEnabled !== prevActiveEnabled) {
@@ -3398,7 +5454,19 @@ function GaussApp() {
         };
       }
 
-      commitGamepadStore({ ...curStore, profiles: nextProfiles });
+      const beforeStore = structuredClone(curStore);
+      const nextStore: GamepadStore = { ...curStore, profiles: nextProfiles };
+      const afterStore = structuredClone(nextStore);
+      commitGamepadStore(nextStore);
+      history.push({
+        label:
+          target === 'all'
+            ? `Copy P${srcP + 1} Gamepad settings to all profiles`
+            : `Copy P${srcP + 1} Gamepad settings to P${target + 1}`,
+        scope: 'host',
+        undo: () => commitGamepadStore(structuredClone(beforeStore)),
+        redo: () => commitGamepadStore(structuredClone(afterStore)),
+      });
       flashStatus(
         target === 'all'
           ? `Copied P${srcP + 1} gamepad settings to all profiles`
@@ -3410,33 +5478,44 @@ function GaussApp() {
 
   // Sync global Gamepad toggle hotkey & saved Gamepad config to native hook / Gauss Helper
   useEffect(() => {
-    if (!hasNative) return;
+    if (!hasNative || isDemoActive) return;
     void gamepadSetHotkey(
-      gamepadHotkey?.vk ?? 0,
-      gamepadHotkey?.mods ?? 0,
-      gamepadHotkey?.label ?? ''
+      realGamepadHotkey?.vk ?? 0,
+      realGamepadHotkey?.mods ?? 0,
+      realGamepadHotkey?.label ?? ''
     );
-  }, [hasNative, gamepadHotkey]);
+  }, [hasNative, isDemoActive, realGamepadHotkey]);
 
-  // When Gauss Helper connects from the Web App, push persisted per-profile gamepad store so standalone hotkey, tray & Fn+F9..F12 work identically
+  // When Desktop or Gauss Helper is active, push persisted per-profile gamepad store & board capabilities so autonomous tray/hotkey/Fn+F9..F12 work identically
   useEffect(() => {
-    if (!helperConnected) return;
-    const resolved = resolveGamepadForProfile(gamepadStoreRef.current, activeProfileRef.current);
+    if (!hasNative || isDemoActive) return;
+    const resolved = resolveGamepadForProfile(realGamepadStore, activeProfileRef.current);
+    const unitsPerMm = snapshotRef.current?.info.travelMultiplier ?? 200;
+    const maxProfiles = Math.max(
+      1,
+      Math.min(4, snapshotRef.current?.info.capabilities?.maxProfiles ?? 4)
+    );
     void syncHelperPrefs({
-      osdEnabled: gamepadOsdEnabled,
-      chimeEnabled: gamepadChimeEnabled,
+      osdEnabled: realGamepadOsdEnabled,
+      chimeEnabled: realGamepadChimeEnabled,
       presetName: resolved.presetName,
       profile: activeProfileRef.current,
-      gamepadStore: gamepadStoreRef.current,
+      gamepadStore: realGamepadStore,
+      hasKnob,
+      maxProfiles,
+      unitsPerMm,
     });
-    const isConnectedReal = Boolean(
-      transportRef.current?.isConnected && !transportRef.current.isSimulator
-    );
-    void gamepadConfigure({
-      ...resolved.config,
-      enabled: isConnectedReal ? resolved.config.enabled : false,
-    }).catch(() => { });
-  }, [helperConnected]);
+    if (helperConnected) {
+      const isConnectedReal = Boolean(
+        transportRef.current?.isConnected && !transportRef.current.isSimulator
+      );
+      void gamepadConfigure({
+        ...resolved.config,
+        enabled: isConnectedReal ? resolved.config.enabled : false,
+        unitsPerMm,
+      }).catch(() => { });
+    }
+  }, [hasNative, isDemoActive, helperConnected, hasKnob, realGamepadStore, realGamepadOsdEnabled, realGamepadChimeEnabled, snapshot?.info.travelMultiplier, snapshot?.info.capabilities?.maxProfiles]);
 
   // Listen for global Gamepad toggle hotkey presses (Desktop Tauri mode; Helper handles autonomously via tray-gamepad-toggle)
   useEffect(() => {
@@ -3461,22 +5540,24 @@ function GaussApp() {
     if (!isDesktop) return;
     let unlisten: (() => void) | null = null;
     void listenDesktopWindowResumed((snap) => {
-      setKnobFilterEnabledState(snap.knobFilterEnabled);
+      setRealKnobFilterEnabledState(snap.knobFilterEnabled);
       try {
-        localStorage.setItem('gauss-knob-filter-enabled', String(snap.knobFilterEnabled));
+        localStorage.setItem('gauss-knob-filter', String(snap.knobFilterEnabled));
       } catch {
         // ignore
       }
-      const p = (snap.profile & 3) as 0 | 1 | 2 | 3;
-      const cur = gamepadStoreRef.current;
-      if (cur.profiles[p].enabled !== snap.gamepadEnabled) {
-        gamepadLiveEnabledRef.current = snap.gamepadEnabled;
-        const nextProfiles = [...cur.profiles] as GamepadStore['profiles'];
-        nextProfiles[p] = { ...nextProfiles[p], enabled: snap.gamepadEnabled };
-        const nextStore: GamepadStore = { ...cur, profiles: nextProfiles };
-        gamepadStoreRef.current = nextStore;
-        setGamepadStoreState(nextStore);
-        saveGamepadStore(nextStore);
+      if (!transportRef.current?.isSimulator) {
+        const p = (snap.profile & 3) as 0 | 1 | 2 | 3;
+        const cur = gamepadStoreRef.current;
+        if (cur.profiles[p].enabled !== snap.gamepadEnabled) {
+          gamepadLiveEnabledRef.current = snap.gamepadEnabled;
+          const nextProfiles = [...cur.profiles] as GamepadStore['profiles'];
+          nextProfiles[p] = { ...nextProfiles[p], enabled: snap.gamepadEnabled };
+          const nextStore: GamepadStore = { ...cur, profiles: nextProfiles };
+          gamepadStoreRef.current = nextStore;
+          setRealGamepadStoreState(nextStore);
+          saveGamepadStore(nextStore, snapshotRef.current?.info.deviceId);
+        }
       }
       if (
         transportRef.current?.isConnected &&
@@ -3495,7 +5576,31 @@ function GaussApp() {
 
   const handleChangeGamepadHotkey = useCallback(
     (next: GamepadHotkey | null) => {
-      setGamepadHotkeyState(next);
+      const prevHotkey =
+        transportRef.current?.isSimulator && demoSandboxRef.current
+          ? demoSandboxRef.current.gamepadPrefs.hotkey
+          : realGamepadHotkey;
+      const before = prevHotkey ? { ...prevHotkey } : null;
+      const after = next ? { ...next } : null;
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({
+          ...prev,
+          gamepadPrefs: { ...prev.gamepadPrefs, hotkey: next },
+        }));
+        history.push({
+          label: next ? `Set Gamepad hotkey (${next.label})` : 'Clear Gamepad hotkey',
+          scope: 'host',
+          undo: () => handleChangeGamepadHotkey(before),
+          redo: () => handleChangeGamepadHotkey(after),
+        });
+        flashStatus(
+          next
+            ? `Gamepad toggle hotkey set to ${next.label} (Demo)`
+            : 'Cleared gamepad toggle hotkey (Demo)'
+        );
+        return;
+      }
+      setRealGamepadHotkeyState(next);
       try {
         if (next) {
           localStorage.setItem('gauss-gamepad-hotkey', JSON.stringify(next));
@@ -3505,36 +5610,93 @@ function GaussApp() {
       } catch {
         // ignore
       }
+      history.push({
+        label: next ? `Set Gamepad hotkey (${next.label})` : 'Clear Gamepad hotkey',
+        scope: 'host',
+        undo: () => handleChangeGamepadHotkey(before),
+        redo: () => handleChangeGamepadHotkey(after),
+      });
       flashStatus(next ? `Gamepad toggle hotkey set to ${next.label}` : 'Cleared gamepad toggle hotkey');
     },
-    [flashStatus]
+    [flashStatus, updateDemoSandbox, realGamepadHotkey, history]
   );
 
-  const handleChangeGamepadOsd = useCallback((next: boolean) => {
-    setGamepadOsdEnabledState(next);
-    try {
-      localStorage.setItem('gauss-gamepad-osd', String(next));
-    } catch {
-      // ignore
-    }
-    void syncHelperPrefs({ osdEnabled: next });
-    if (next) {
-      void showOsdToast('Gamepad Mode', `${gamepadPresetRef.current} · Popup preview`, true);
-    }
-  }, []);
+  const handleChangeGamepadOsd = useCallback(
+    (next: boolean) => {
+      const prevVal =
+        transportRef.current?.isSimulator && demoSandboxRef.current
+          ? demoSandboxRef.current.gamepadPrefs.osdEnabled
+          : realGamepadOsdEnabled;
+      if (prevVal === next) return;
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({
+          ...prev,
+          gamepadPrefs: { ...prev.gamepadPrefs, osdEnabled: next },
+        }));
+        history.push({
+          label: `${next ? 'Enable' : 'Disable'} Gamepad OSD popup`,
+          scope: 'host',
+          undo: () => handleChangeGamepadOsd(prevVal),
+          redo: () => handleChangeGamepadOsd(next),
+        });
+        return;
+      }
+      setRealGamepadOsdEnabledState(next);
+      try {
+        localStorage.setItem('gauss-gamepad-osd', String(next));
+      } catch {
+        // ignore
+      }
+      void syncHelperPrefs({ osdEnabled: next });
+      history.push({
+        label: `${next ? 'Enable' : 'Disable'} Gamepad OSD popup`,
+        scope: 'host',
+        undo: () => handleChangeGamepadOsd(prevVal),
+        redo: () => handleChangeGamepadOsd(next),
+      });
+      if (next && !history.isReplayingRef.current) {
+        void showOsdToast('Gamepad Mode', `${gamepadPresetRef.current} · Popup preview`, true);
+      }
+    },
+    [updateDemoSandbox, realGamepadOsdEnabled, history]
+  );
 
   const handleChangeGamepadChime = useCallback(
     (next: boolean) => {
-      setGamepadChimeEnabledState(next);
+      const prevVal =
+        transportRef.current?.isSimulator && demoSandboxRef.current
+          ? demoSandboxRef.current.gamepadPrefs.chimeEnabled
+          : realGamepadChimeEnabled;
+      if (prevVal === next) return;
+      if (transportRef.current?.isSimulator && demoSandboxRef.current) {
+        updateDemoSandbox((prev) => ({
+          ...prev,
+          gamepadPrefs: { ...prev.gamepadPrefs, chimeEnabled: next },
+        }));
+        history.push({
+          label: `${next ? 'Enable' : 'Disable'} Gamepad chime`,
+          scope: 'host',
+          undo: () => handleChangeGamepadChime(prevVal),
+          redo: () => handleChangeGamepadChime(next),
+        });
+        return;
+      }
+      setRealGamepadChimeEnabledState(next);
       try {
         localStorage.setItem('gauss-gamepad-chime', String(next));
       } catch {
         // ignore
       }
       void syncHelperPrefs({ chimeEnabled: next });
-      if (next) void gamepadPlayChime(true);
+      history.push({
+        label: `${next ? 'Enable' : 'Disable'} Gamepad chime`,
+        scope: 'host',
+        undo: () => handleChangeGamepadChime(prevVal),
+        redo: () => handleChangeGamepadChime(next),
+      });
+      if (next && !history.isReplayingRef.current) void gamepadPlayChime(true);
     },
-    []
+    [updateDemoSandbox, realGamepadChimeEnabled, history]
   );
 
   // Listen for Gamepad Mode toggle events from the system tray or Gauss Helper autonomous hotkey
@@ -3542,6 +5704,7 @@ function GaussApp() {
     if (!hasNative) return;
     let unlisten: (() => void) | null = null;
     void listenTrayGamepadToggle((wantEnabled, alreadyApplied) => {
+      if (transportRef.current?.isSimulator) return;
       if (alreadyApplied) {
         gamepadLiveEnabledRef.current = wantEnabled;
         const p = activeProfileRef.current;
@@ -3551,8 +5714,8 @@ function GaussApp() {
           nextProfiles[p] = { ...nextProfiles[p], enabled: wantEnabled };
           const nextStore: GamepadStore = { ...cur, profiles: nextProfiles };
           gamepadStoreRef.current = nextStore;
-          setGamepadStoreState(nextStore);
-          saveGamepadStore(nextStore);
+          setRealGamepadStoreState(nextStore);
+          saveGamepadStore(nextStore, snapshotRef.current?.info.deviceId);
         }
         flashStatus(
           wantEnabled
@@ -3598,19 +5761,29 @@ function GaussApp() {
         knobActionsLabel,
         gamepadEnabled: false,
         gamepadPresetLabel: gamepadPresetName,
+        hasKnob,
+        maxProfiles: 4,
         updateAvailableVersion: desktopUpdateVer,
         profileNames: autoProfileConfig.profileNames,
       });
       return;
     }
-    const poll = POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode)?.short ?? '8K';
+    const supportsPoll = snapshot.info.capabilities?.supportsPollingRate !== false;
+    const connType = snapshot.info.connectionType ?? 'usb';
+    const maxP = Math.max(1, Math.min(4, snapshot.info.capabilities?.maxProfiles ?? 4));
+    const poll = !supportsPoll
+      ? ''
+      : connType === 'bt'
+        ? 'BT'
+        : POLLING_RATES.find((p) => p.code === snapshot.settings.pollingRateCode)?.short ?? '8K';
     const isSim = transportRef.current?.isSimulator ?? false;
     const modeTag = isSim ? 'Demo' : snapshot.info.firmwareVersion;
+    const pollPart = poll ? ` · ${poll}` : '';
     if (isDesktop) {
       void updateTrayTooltip(
         desktopUpdateVer
-          ? `Gauss — Update v${desktopUpdateVer} available · P${snapshot.settings.profile + 1} · ${poll} (${modeTag})`
-          : `Gauss — P${snapshot.settings.profile + 1} · ${poll} (${modeTag})`
+          ? `Gauss — Update v${desktopUpdateVer} available · P${snapshot.settings.profile + 1}${pollPart} (${modeTag})`
+          : `Gauss — P${snapshot.settings.profile + 1}${pollPart} (${modeTag})`
       );
     }
     void syncTrayState({
@@ -3623,16 +5796,22 @@ function GaussApp() {
       knobActionsLabel,
       gamepadEnabled: gamepadConfig.enabled,
       gamepadPresetLabel: gamepadPresetName,
+      hasKnob,
+      maxProfiles: maxP,
       updateAvailableVersion: desktopUpdateVer,
       profileNames: autoProfileConfig.profileNames,
     });
   }, [
     hasNative,
     isDesktop,
+    hasKnob,
     autoProfileConfig.profileNames,
     snapshot?.settings.profile,
     snapshot?.settings.pollingRateCode,
     snapshot?.info.firmwareVersion,
+    snapshot?.info.connectionType,
+    snapshot?.info.capabilities?.supportsPollingRate,
+    snapshot?.info.capabilities?.maxProfiles,
     knobFilterEnabled,
     knobActionsLabel,
     gamepadConfig.enabled,
@@ -3642,6 +5821,8 @@ function GaussApp() {
   ]);
 
   const handleToggleMinimizeToTray = (next: boolean) => {
+    const prev = minimizeToTray;
+    if (prev === next) return;
     setMinimizeToTrayState(next);
     try {
       localStorage.setItem('gauss-minimize-to-tray', String(next));
@@ -3649,72 +5830,142 @@ function GaussApp() {
       // ignore
     }
     void setMinimizeToTray(next);
+    history.push({
+      label: `${next ? 'Enable' : 'Disable'} Minimize to Tray`,
+      scope: 'host',
+      undo: () => handleToggleMinimizeToTray(prev),
+      redo: () => handleToggleMinimizeToTray(next),
+    });
     flashStatus(next ? 'Close button minimizes to system tray' : 'Close button exits Gauss');
   };
 
   const handleToggleAutoConnect = (next: boolean) => {
+    const prev = autoConnect;
+    if (prev === next) return;
     setAutoConnectState(next);
     try {
       localStorage.setItem('gauss-auto-connect', String(next));
     } catch {
       // ignore
     }
+    history.push({
+      label: `${next ? 'Enable' : 'Disable'} Auto-connect`,
+      scope: 'host',
+      undo: () => handleToggleAutoConnect(prev),
+      redo: () => handleToggleAutoConnect(next),
+    });
     flashStatus(next ? 'Auto-connect on launch enabled' : 'Auto-connect on launch disabled');
   };
 
   const handleToggleReduceMotion = (next: boolean) => {
+    const prev = reduceMotion;
+    if (prev === next) return;
     setReduceMotionState(next);
     try {
       localStorage.setItem('gauss-reduce-motion', String(next));
     } catch {
       // ignore
     }
+    history.push({
+      label: `${next ? 'Enable' : 'Disable'} Reduced Motion`,
+      scope: 'host',
+      undo: () => handleToggleReduceMotion(prev),
+      redo: () => handleToggleReduceMotion(next),
+    });
     flashStatus(next ? 'Reduced motion enabled' : 'Animations enabled');
   };
 
   const handleToggleAppKeyGuard = (next: boolean) => {
+    const prev = appKeyGuard;
+    if (prev === next) return;
     setAppKeyGuardState(next);
     try {
       localStorage.setItem('gauss-app-key-guard', String(next));
     } catch {
       // ignore
     }
+    history.push({
+      label: `${next ? 'Enable' : 'Disable'} App Key Guard`,
+      scope: 'host',
+      undo: () => handleToggleAppKeyGuard(prev),
+      redo: () => handleToggleAppKeyGuard(next),
+    });
     flashStatus(next ? 'App Key Guard enabled (Tab & Space)' : 'App Key Guard disabled');
   };
 
+  const handleSetOsLayoutOverride = (next: typeof osLayout.override) => {
+    const prev = osLayout.override;
+    if (prev === next) return;
+    osLayout.setOverride(next);
+    history.push({
+      label: `Set OS keyboard layout (${next.toUpperCase()})`,
+      scope: 'host',
+      undo: () => handleSetOsLayoutOverride(prev),
+      redo: () => handleSetOsLayoutOverride(next),
+    });
+  };
+
+  const activeUnitsPerMm = snapshot?.info.travelMultiplier ?? 200;
+
+  useEffect(() => {
+    const valid = getTravelStepOptions(activeUnitsPerMm);
+    if (!valid.includes(travelStepUnits)) {
+      setTravelStepUnitsState(valid[1] ?? valid[0] ?? 1);
+    }
+  }, [activeUnitsPerMm, travelStepUnits]);
+
   const handleChangeTravelStepUnits = (next: number) => {
-    if (!(TRAVEL_STEP_OPTIONS as readonly number[]).includes(next)) return;
+    const valid = getTravelStepOptions(activeUnitsPerMm);
+    if (!valid.includes(next)) return;
+    const prev = travelStepUnits;
+    if (prev === next) return;
     setTravelStepUnitsState(next);
     try {
       localStorage.setItem('gauss-travel-step-units', String(next));
     } catch {
       // ignore
     }
+    history.push({
+      label: 'Change travel step precision',
+      scope: 'host',
+      undo: () => handleChangeTravelStepUnits(prev),
+      redo: () => handleChangeTravelStepUnits(next),
+    });
   };
 
   const handleChangeTravelShiftMultiplier = (next: number) => {
     if (!(TRAVEL_SHIFT_MULTIPLIERS as readonly number[]).includes(next)) return;
+    const prev = travelShiftMultiplier;
+    if (prev === next) return;
     setTravelShiftMultiplierState(next);
     try {
       localStorage.setItem('gauss-travel-shift-mult', String(next));
     } catch {
       // ignore
     }
+    history.push({
+      label: `Change Shift step multiplier (${next}×)`,
+      scope: 'host',
+      undo: () => handleChangeTravelShiftMultiplier(prev),
+      redo: () => handleChangeTravelShiftMultiplier(next),
+    });
   };
 
-  // On Desktop (Tauri) or Web + Gauss Helper, automatically connect if enabled and the Akko keyboard is plugged in
+  // On Desktop (Tauri) or Web + Gauss Helper, automatically connect if enabled and a supported keyboard is plugged in
   useEffect(() => {
     if (instanceConflict || !hasNative || !autoConnect || autoConnectAttemptedRef.current || snapshot) {
       return;
     }
     autoConnectAttemptedRef.current = true;
     void (async () => {
-      const detected = await probeDesktopKeyboard();
+      const detected = await probeDesktopKeyboard({
+        filters: getActiveHidFilters(experimentalBoards),
+      });
       if (detected && !transportRef.current?.isConnected) {
-        void connectWith(new AkkoV509Transport());
+        void connectAuto();
       }
     })();
-  }, [instanceConflict, hasNative, autoConnect, snapshot]);
+  }, [instanceConflict, hasNative, autoConnect, snapshot, experimentalBoards]);
 
   const isBindingTab = activeTab === 'keymap' || activeTab === 'macros';
   const visualLayer: KeymapLayerId = isBindingTab ? activeLayer : 'base';
@@ -3743,14 +5994,15 @@ function GaussApp() {
       gamepadConfig.enabled && gamepadConfig.suppressKeys
         ? new Set(gamepadConfig.bindings.map((b) => b.keyIdx))
         : null;
-    for (const k of UK_ISO_KEYS) {
+    for (const k of activeBoardLayout.keys) {
       if (suppressed?.has(k.keyIdx)) continue;
       const codes = resolveKeyDomCodes(
         k.keyIdx,
         snapshot.keymaps.base,
         snapshot.settings,
         snapshot.keys[k.keyIdx]?.mode,
-        snapshot.actionSlots
+        snapshot.actionSlots,
+        activeBoardLayout
       );
       if (codes.length > 0) {
         out[k.keyIdx] = codes.some((c) => osPressedCodes.has(c));
@@ -3759,6 +6011,7 @@ function GaussApp() {
     return out;
   }, [
     snapshot,
+    activeBoardLayout,
     windowFocused,
     osPressedCodes,
     gamepadConfig.enabled,
@@ -3783,7 +6036,7 @@ function GaussApp() {
       id: 'advanced',
       label: 'Advanced Keys',
       icon: Layers,
-      tooltip: 'SOCD Snap Key, Dynamic Keystroke (DKS), Mod-Tap & Toggle',
+      tooltip: 'SOCD, Dynamic Keystroke (DKS), Mod-Tap & Toggle',
     },
     {
       id: 'keymap',
@@ -3810,6 +6063,16 @@ function GaussApp() {
       icon: Lightbulb,
       tooltip: 'Onboard RGB effects, brightness, speed & per-key painter',
     },
+    ...(snapshot?.info.capabilities?.screen
+      ? [
+          {
+            id: 'screen' as const,
+            label: 'Screen',
+            icon: Monitor,
+            tooltip: 'Onboard TFT screen clock sync, language & RGB565 image upload',
+          },
+        ]
+      : []),
     {
       id: 'diagnostics',
       label: 'Live Telemetry',
@@ -3848,38 +6111,86 @@ function GaussApp() {
       <div className="flex h-screen flex-col overflow-hidden">
         <DesktopTitlebar />
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div
-            inert={instanceConflict || undefined}
-            className={`mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8 transition ${
-              instanceConflict ? 'pointer-events-none select-none opacity-35 grayscale' : ''
-            }`}
-          >
-          <div className="animate-panel-in w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-8 text-center shadow-2xl">
-            <div className="animate-hero-glow mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-500/40 bg-gradient-to-br from-amber-500/20 to-amber-700/5">
-              <GaussMark className="h-9 w-9 text-amber-400" />
-            </div>
-            <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
-              <span className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 font-mono text-[11px] text-zinc-400">
-                8000 Hz Hall Effect · {osLayout.detectedName}
-              </span>
-              {!isDesktop && helperConnected && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-3 py-1 font-mono text-[11px] font-semibold text-teal-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
-                  Gauss Helper Connected
-                </span>
-              )}
-            </div>
-            <h1 className="mb-2 text-3xl font-bold tracking-tight text-zinc-100">Gauss</h1>
-            <p className="mx-auto mb-7 max-w-lg text-sm text-zinc-400">
-              {isDesktop
-                ? 'Open native desktop'
-                : helperConnected
-                  ? 'Fast native HID via Gauss Helper —'
-                  : 'Open WebHID'}{' '}
-              Hall-effect configurator for the{' '}
-              <strong className="text-zinc-200">Akko MOD007S V3 HE / YOTD V2</strong>. Close the official Akko Cloud
-              Driver before connecting so {hasNative ? 'Gauss' : 'Chrome/Edge'} can access the keyboard.
-            </p>
+          {demoPickerOpen ? (
+            <BoardPickerPage
+              busy={busy}
+              onBack={() => setDemoPickerOpen(false)}
+              recognizedDevices={recognizedDevices}
+              onSelectRecognizedDevice={(dev) => {
+                setDemoPickerOpen(false);
+                const full = recognizedDevices.find((d) => d.id === dev.id);
+                if (full) {
+                  connectRecognizedDevice(full);
+                } else {
+                  void connectAuto();
+                }
+              }}
+              onPairNewDevice={() => {
+                setDemoPickerOpen(false);
+                void connectAuto();
+              }}
+              onSelectMod007={() => {
+                setDemoPickerOpen(false);
+                void connectWith(new MockAkkoTransport());
+              }}
+              onSelectRongyuanBoard={(devId) => {
+                setDemoPickerOpen(false);
+                void (async () => {
+                  const profile = await resolveRongyuanProfileByDevId(devId, true);
+                  if (!profile) {
+                    setError(`Could not load demo profile for dev_id ${devId}.`);
+                    return;
+                  }
+                  await connectWith(createMockRongyuanTransport(profile));
+                })();
+              }}
+            />
+          ) : (
+            <div
+              inert={instanceConflict || undefined}
+              className={`mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8 transition ${
+                instanceConflict ? 'pointer-events-none select-none opacity-35 grayscale' : ''
+              }`}
+            >
+          <div className="animate-panel-in w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-7 text-center shadow-2xl">
+            {recognizedDevices.length > 0 ? (
+              <div className="mb-5 flex flex-wrap items-center justify-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/10">
+                  <GaussMark className="h-4 w-4 text-amber-400" />
+                </div>
+                <h1 className="text-xl font-bold tracking-tight text-zinc-100">Gauss</h1>
+                {!isDesktop && helperConnected && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-teal-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                    Gauss Helper
+                  </span>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="animate-hero-glow mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-500/40 bg-gradient-to-br from-amber-500/20 to-amber-700/5">
+                  <GaussMark className="h-8 w-8 text-amber-400" />
+                </div>
+                <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-0.5 font-mono text-[11px] text-zinc-400">
+                    {osLayout.detectedName}
+                  </span>
+                  {!isDesktop && helperConnected && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-teal-500/12 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-teal-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
+                      Gauss Helper Connected
+                    </span>
+                  )}
+                </div>
+                <h1 className="mb-1.5 text-3xl font-bold tracking-tight text-zinc-100">Gauss</h1>
+                <p className="mx-auto mb-1.5 max-w-md text-sm text-zinc-400">
+                  Unofficial open-source Hall-effect keyboard configurator. Connect via USB or wireless (with official vendor software closed), or explore in Demo Mode.
+                </p>
+                <p className="mx-auto mb-6 max-w-md text-[11px] text-zinc-500">
+                  Independent AGPL-3.0 project — not affiliated with Akko, MonsGeek, or Veekos.
+                </p>
+              </>
+            )}
 
             {error && (
               <div className="mx-auto mb-5 max-w-lg rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-left text-xs text-red-200">
@@ -3894,36 +6205,181 @@ function GaussApp() {
               </div>
             )}
 
+            {/* Recognized / Plugged-in Devices */}
+            {hidSupported && (recognizedDevices.length > 0 || scanningDevices) && (
+              <div className="mx-auto mb-6 max-w-2xl text-left">
+                <div className="mb-2.5 flex items-center justify-between px-1">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        recognizedDevices.length > 0 ? 'bg-emerald-400' : 'bg-zinc-600'
+                      }`}
+                    />
+                    <span className="text-xs font-semibold tracking-wide text-zinc-300">
+                      {scanningDevices && recognizedDevices.length === 0
+                        ? 'Scanning for keyboards…'
+                        : recognizedDevices.length === 1
+                          ? 'Detected Keyboard'
+                          : `Detected Keyboards (${recognizedDevices.length})`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={scanningDevices || busy}
+                    onClick={() => void scanRecognizedDevices()}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-200 active:scale-[0.97] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${scanningDevices ? 'animate-spin' : ''}`} />
+                    Rescan
+                  </button>
+                </div>
+
+                {recognizedDevices.length > 0 && (
+                  <div
+                    className={`grid gap-3 ${
+                      recognizedDevices.length === 1
+                        ? 'mx-auto max-w-sm grid-cols-1'
+                        : recognizedDevices.length === 2
+                          ? 'grid-cols-1 sm:grid-cols-2'
+                          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                    }`}
+                  >
+                    {recognizedDevices.map((dev) => (
+                        <button
+                          key={dev.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => connectRecognizedDevice(dev)}
+                          className="group flex flex-col overflow-hidden rounded-2xl border border-zinc-800/90 bg-[#0e121a] text-left transition hover:border-amber-400/60 hover:bg-zinc-900/90 active:scale-[0.985] disabled:opacity-45"
+                        >
+                          {/* Image Stage */}
+                          <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/70 bg-gradient-to-b from-zinc-900/95 via-[#0d1118] to-[#090c12]">
+                            <div className="flex h-full w-full items-center justify-center p-5">
+                              <KeyboardSilhouette
+                                formFactor={dev.formFactor}
+                                physicalLayout={dev.physicalLayout}
+                                hasKnob={dev.hasKnob}
+                                hasScreen={dev.hasScreen}
+                                className="h-full max-h-24 w-full max-w-[85%] transition-transform duration-200 group-hover:scale-[1.03]"
+                              />
+                            </div>
+
+                            <span
+                              className={`absolute right-2.5 top-2.5 rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-semibold backdrop-blur-sm ${
+                                dev.tier === 'proven'
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                  : dev.tier === 'staged'
+                                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                                    : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                              }`}
+                            >
+                              {dev.tier === 'proven'
+                                ? 'Proven'
+                                : dev.tier === 'staged'
+                                  ? 'Staged'
+                                  : 'Experimental'}
+                            </span>
+                          </div>
+
+                          {/* Card Details */}
+                          <div className="flex flex-1 flex-col justify-between p-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-sm font-bold text-zinc-100 group-hover:text-amber-200">
+                                {dev.displayName}
+                              </span>
+                              <span className="shrink-0 rounded border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-zinc-400">
+                                {dev.formFactor} · {dev.physicalLayout.toUpperCase()}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-400">
+                              <span className="capitalize">
+                                {dev.company} · {dev.transportLabel}
+                              </span>
+                              <span className="font-medium text-amber-400/90 opacity-0 transition-opacity group-hover:opacity-100">
+                                Connect →
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap justify-center gap-3">
-              <Tooltip
-                content={
-                  hidSupported
-                    ? 'Open HID device picker and connect to your Akko MOD007S V3 HE / YOTD V2'
-                    : 'WebHID is not supported in this browser (use Chrome, Edge, or Opera)'
-                }
-              >
-                <button
-                  disabled={busy || !hidSupported}
-                  onClick={() => connectWith(new AkkoV509Transport())}
-                  className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-6 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-40"
+              {(recognizedDevices.length === 0 || !hasNative) && (
+                <Tooltip
+                  content={
+                    hidSupported
+                      ? recognizedDevices.length > 0
+                        ? 'Pair another USB wired keyboard via WebHID'
+                        : 'Connect via USB wired HID (strictly matched by firmware dev_id)'
+                      : 'WebHID is not supported in this browser (use Chrome, Edge, or Opera)'
+                  }
                 >
-                  {busy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <PlugZap className="h-4 w-4" />
-                  )}
-                  {busy ? busyTask : 'Connect Keyboard'}
-                </button>
-              </Tooltip>
-              <Tooltip content="Explore all features offline with a simulated virtual keyboard">
+                  <button
+                    disabled={busy || !hidSupported}
+                    onClick={() => void connectAuto()}
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition active:scale-[0.98] disabled:opacity-40 ${
+                      recognizedDevices.length === 0
+                        ? 'bg-amber-500 px-6 font-bold text-zinc-950 shadow-lg shadow-amber-500/20 hover:bg-amber-400'
+                        : 'border border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-amber-400 hover:text-amber-200'
+                    }`}
+                  >
+                    {busy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <PlugZap className="h-4 w-4" />
+                    )}
+                    {busy
+                      ? busyTask
+                      : recognizedDevices.length > 0
+                        ? 'Pair USB Device…'
+                        : 'Connect Keyboard'}
+                  </button>
+                </Tooltip>
+              )}
+              <Tooltip content="Explore all features offline with a simulated MOD007S V3 HE keyboard">
                 <button
                   disabled={busy}
                   onClick={() => connectWith(new MockAkkoTransport())}
-                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-6 py-3 text-sm font-semibold text-zinc-100 transition hover:border-sky-400 hover:text-sky-300"
+                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-5 py-3 text-sm font-semibold text-zinc-100 transition hover:border-sky-400 hover:text-sky-300 active:scale-[0.98]"
                 >
-                  <Play className="h-4 w-4" /> Launch Demo Mode
+                  <Play className="h-4 w-4" /> Demo: MOD007
                 </button>
               </Tooltip>
+              <Tooltip content="Choose any supported or experimental Akko / MonsGeek keyboard to test offline in Demo Mode">
+                <button
+                  disabled={busy}
+                  onClick={() => setDemoPickerOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-5 py-3 text-sm font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/20 active:scale-[0.98]"
+                >
+                  <Play className="h-4 w-4 text-amber-400" /> Choose Demo Board…
+                </button>
+              </Tooltip>
+            </div>
+
+            {/* Pre-connect Experimental Rongyuan HE Boards Toggle */}
+            <div className="mx-auto mt-5 flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/75 px-4 py-3 text-left transition-colors hover:border-amber-500/35">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-zinc-200">
+                  <span>Experimental HE Boards</span>
+                  <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
+                    +{getExperimentalBoardCount()} Akko / MonsGeek · Wired &amp; Wireless
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">
+                  Enable untested Akko &amp; MonsGeek <span className="font-mono text-zinc-300">ry5088</span> &amp; <span className="font-mono text-zinc-300">yc3121</span> Hall-Effect boards matched strictly by firmware <span className="font-mono text-zinc-300">dev_id</span> (config-only, no flashing).
+                </div>
+              </div>
+              <StudioSwitch
+                checked={experimentalBoards}
+                accent="amber"
+                showText
+                label="Experimental HE Boards"
+                onChange={() => handleToggleExperimentalBoards(!experimentalBoards)}
+              />
             </div>
 
             {updateStatus?.web?.hasUpdate && (
@@ -4146,6 +6602,18 @@ function GaussApp() {
             )}
           </div>
           </div>
+          )}
+          <UpdateModal
+            open={updateModalOpen}
+            mode={updateModalMode}
+            isDesktop={isDesktop}
+            appVersion={appVersion}
+            updateStatus={updateStatus}
+            binaryUpdateProgress={binaryUpdateProgress}
+            onInstallDesktopUpdate={handleInstallDesktopUpdate}
+            onClose={() => setUpdateModalOpen(false)}
+            onSkipVersion={handleSkipUpdateVersion}
+          />
           {instanceConflict && (
             <InstanceConflictOverlay
               isDesktop={isDesktop}
@@ -4158,6 +6626,209 @@ function GaussApp() {
     );
   }
 
+  const commitLightingGalleryWithHistory = (
+    label: string,
+    updater: (prev: LightingGalleryStore) => LightingGalleryStore
+  ) => {
+    const before = structuredClone(lightingGalleryRef.current);
+    commitLightingGallery(updater);
+    const after = structuredClone(lightingGalleryRef.current);
+    history.push({
+      label,
+      scope: 'host',
+      undo: () => {
+        commitLightingGallery(() => structuredClone(before));
+      },
+      redo: () => {
+        commitLightingGallery(() => structuredClone(after));
+      },
+    });
+  };
+
+  const handleSaveCurrentLightingLayout = (
+    meta: SaveLightingLayoutMeta,
+    overwriteId?: string
+  ) => {
+    const snap = snapshotRef.current;
+    if (!snap) return;
+    const baseColors = profileIndicatorRef.current.enabled
+      ? resolveBasePerKeyMap(
+          profileIndicatorRef.current,
+          snap.perKeyRgb,
+          activeBoardLayout.keys,
+          snap.info.capabilities?.rgbCommonColor
+        )
+      : snap.perKeyRgb;
+
+    if (overwriteId) {
+      const existing = lightingGalleryRef.current.items.find((i) => i.id === overwriteId);
+      const updated = captureLightingLayoutFromBoard(baseColors, activeBoardLayout, {
+        id: overwriteId,
+        name: meta.name,
+        author: meta.author,
+        notes: meta.notes,
+        tags: meta.tags,
+        createdAt: existing?.createdAt,
+      });
+      commitLightingGalleryWithHistory(`Update lighting layout "${updated.name}"`, (prev) => ({
+        ...prev,
+        items: prev.items.map((item) => (item.id === overwriteId ? updated : item)),
+      }));
+      flashStatus(`Updated lighting layout "${updated.name}"`);
+      return;
+    }
+
+    const created = captureLightingLayoutFromBoard(baseColors, activeBoardLayout, meta);
+    commitLightingGalleryWithHistory(`Save lighting layout "${created.name}"`, (prev) => ({
+      ...prev,
+      items: [created, ...prev.items],
+    }));
+    flashStatus(`Saved "${created.name}" to Lighting Gallery`);
+  };
+
+  const handleUpdateLightingLayoutMeta = (id: string, meta: SaveLightingLayoutMeta) => {
+    commitLightingGalleryWithHistory(`Edit lighting layout "${meta.name}"`, (prev) => ({
+      ...prev,
+      items: prev.items.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              name: sanitizeLightingName(meta.name, item.name),
+              author: sanitizeLightingAuthor(meta.author),
+              notes: meta.notes.trim().slice(0, 240),
+              tags: sanitizeLightingTags(meta.tags),
+              updatedAt: Date.now(),
+            }
+          : item
+      ),
+    }));
+    flashStatus(`Updated "${meta.name}"`);
+  };
+
+  const handleOverwriteLightingLayoutColors = (id: string) => {
+    const snap = snapshotRef.current;
+    if (!snap) return;
+    const existing = lightingGalleryRef.current.items.find((i) => i.id === id);
+    if (!existing) return;
+    const baseColors = profileIndicatorRef.current.enabled
+      ? resolveBasePerKeyMap(
+          profileIndicatorRef.current,
+          snap.perKeyRgb,
+          activeBoardLayout.keys,
+          snap.info.capabilities?.rgbCommonColor
+        )
+      : snap.perKeyRgb;
+    const updated = captureLightingLayoutFromBoard(baseColors, activeBoardLayout, {
+      id: existing.id,
+      name: existing.name,
+      author: existing.author,
+      notes: existing.notes,
+      tags: existing.tags,
+      createdAt: existing.createdAt,
+    });
+    commitLightingGalleryWithHistory(`Overwrite colors in "${existing.name}"`, (prev) => ({
+      ...prev,
+      items: prev.items.map((item) => (item.id === id ? updated : item)),
+    }));
+    flashStatus(`Updated colors in "${existing.name}" from current keyboard`);
+  };
+
+  const handleDuplicateLightingLayout = (id: string) => {
+    const existing = lightingGalleryRef.current.items.find((i) => i.id === id);
+    if (!existing) return;
+    const now = Date.now();
+    const copy: SavedLightingLayout = {
+      ...existing,
+      id: makeLightingLayoutId(),
+      name: sanitizeLightingName(`${existing.name} Copy`),
+      colors: { ...existing.colors },
+      ...(existing.posColors ? { posColors: { ...existing.posColors } } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    commitLightingGalleryWithHistory(`Duplicate lighting layout "${existing.name}"`, (prev) => ({
+      ...prev,
+      items: [copy, ...prev.items],
+    }));
+    flashStatus(`Duplicated "${existing.name}"`);
+  };
+
+  const handleDeleteLightingLayout = (id: string) => {
+    const existing = lightingGalleryRef.current.items.find((i) => i.id === id);
+    commitLightingGalleryWithHistory(
+      existing ? `Delete lighting layout "${existing.name}"` : 'Delete lighting layout',
+      (prev) => ({
+        ...prev,
+        items: prev.items.filter((i) => i.id !== id),
+      })
+    );
+    if (existing) flashStatus(`Deleted lighting layout "${existing.name}"`);
+  };
+
+  const handleApplyLightingLayout = async (layout: SavedLightingLayout) => {
+    if (!snapshotRef.current) return;
+    const resolved = resolveLightingLayoutForBoard(layout, activeBoardLayout);
+    await handleApplyPerKeyColors(resolved.perKeyRgb, true, {
+      label: `Apply lighting layout "${layout.name}"`,
+    });
+    if (resolved.compatibility === 'partial') {
+      flashStatus(
+        `Applied "${layout.name}" (${resolved.matchedCount}/${resolved.totalKeys} keys matched)`
+      );
+    } else {
+      flashStatus(`Applied lighting layout "${layout.name}"`);
+    }
+  };
+
+  const handleImportLightingLayout = async (
+    layout: SavedLightingLayout,
+    applyImmediately: boolean
+  ) => {
+    const item: SavedLightingLayout = {
+      ...layout,
+      id: makeLightingLayoutId(),
+      builtIn: undefined,
+      updatedAt: Date.now(),
+    };
+    await history.runHistoryGroup(`Import lighting layout "${item.name}"`, async () => {
+      commitLightingGalleryWithHistory(`Import lighting layout "${item.name}"`, (prev) => ({
+        ...prev,
+        items: [item, ...prev.items],
+      }));
+      if (applyImmediately) {
+        await handleApplyLightingLayout(item);
+      } else {
+        flashStatus(`Imported "${item.name}" to Lighting Gallery`);
+      }
+    });
+  };
+
+  const handleExportLightingLayout = async (layout: SavedLightingLayout) => {
+    const slug =
+      layout.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'lighting-layout';
+    const defaultName = `${slug}.gauss-lighting.json`;
+    const jsonText = serializeLightingLayoutToJson(layout);
+    try {
+      const result = await saveJsonFileDialog(defaultName, jsonText);
+      if (result === 'cancelled') return;
+      if (result === 'unsupported') {
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = defaultName;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      flashStatus(`Exported "${layout.name}" (${defaultName})`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <div className="flex h-screen flex-col overflow-hidden">
       <DesktopTitlebar
@@ -4166,7 +6837,11 @@ function GaussApp() {
         subtitle={
           transportRef.current?.isSimulator
             ? 'Demo Mode'
-            : `${snapshot.info.productName} · ${snapshot.info.firmwareVersion}`
+            : `${snapshot.info.productName} · ${snapshot.info.firmwareVersion}${
+                batteryStatus && batteryStatus.level !== null
+                  ? ` · ${batteryStatus.online ? `${batteryStatus.level}%` : 'Asleep'}`
+                  : ''
+              }`
         }
       />
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -4180,27 +6855,34 @@ function GaussApp() {
         <aside className="flex w-full shrink-0 flex-col justify-between overflow-y-auto border-b border-zinc-800/80 bg-[#0a0d13]/95 p-4 lg:w-60 lg:border-b-0 lg:border-r">
           <div>
             {/* Brand */}
-            <div className="mb-5 flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15">
+            <div className="mb-5 flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15">
                 <GaussMark className="h-5 w-5 text-amber-400" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-bold tracking-tight text-zinc-100">
                   Gauss
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                <div className="flex items-start gap-1.5 font-mono text-[10px] leading-tight">
                   {busy ? (
                     <>
-                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-400" />
-                      <span className="truncate text-amber-300">{busyTask}</span>
+                      <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-amber-400" />
+                      <span className="break-words text-amber-300">{busyTask}</span>
                     </>
                   ) : (
                     <>
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
-                      <span className="truncate text-emerald-400">{snapshot.info.firmwareVersion}</span>
+                      <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                      <span className="break-words text-emerald-400">
+                        {snapshot.info.productName}
+                      </span>
                     </>
                   )}
                 </div>
+                {batteryStatus && (
+                  <div className="mt-1.5">
+                    <BatteryBadge status={batteryStatus} compact />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -4258,13 +6940,23 @@ function GaussApp() {
               </div>
               <div
                 ref={profilePill.containerRef}
-                className="relative grid grid-cols-4 gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1"
+                className={`relative grid ${
+                  (snapshot.info.capabilities?.maxProfiles ?? 4) === 1
+                    ? 'grid-cols-1'
+                    : (snapshot.info.capabilities?.maxProfiles ?? 4) === 2
+                      ? 'grid-cols-2'
+                      : (snapshot.info.capabilities?.maxProfiles ?? 4) === 3
+                        ? 'grid-cols-3'
+                        : 'grid-cols-4'
+                } gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1`}
               >
                 <SlidingPill
                   rect={profilePill.rect}
                   className="rounded-lg bg-amber-500 shadow shadow-amber-500/25"
                 />
-                {[0, 1, 2, 3].map((p) => {
+                {[0, 1, 2, 3]
+                  .slice(0, snapshot.info.capabilities?.maxProfiles ?? 4)
+                  .map((p) => {
                   const active = snapshot.settings.profile === p;
                   const nickname = autoProfileConfig.profileNames[p]?.trim();
                   return (
@@ -4359,6 +7051,14 @@ function GaussApp() {
                           {hostOs === 'windows' ? 'Helper' : 'Win Only'}
                         </span>
                       )}
+                      {item.id === 'about' && hasAvailableUpdate && (
+                        <span
+                          aria-label="Update available"
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            updateStatus?.binary?.hasUpdate ? 'bg-amber-400' : 'bg-sky-400'
+                          }`}
+                        />
+                      )}
                     </button>
                   </Tooltip>
                 );
@@ -4368,25 +7068,36 @@ function GaussApp() {
 
           {/* Bottom Utility Controls */}
           <div className="mt-4 space-y-2 border-t border-zinc-800/80 pt-4">
-            <Tooltip
-              side="right"
-              content="Stream live Hall-effect analog travel (mm) & ADC values from the keyboard"
-              className="flex w-full"
-            >
-              <button
-                disabled={busy}
-                onClick={handleToggleStream}
-                className={`flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${streamEnabled
-                    ? 'border-sky-400/60 bg-sky-400/15 text-sky-300'
-                    : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-sky-500/50'
-                  }`}
-              >
-                <Radio className={`h-3.5 w-3.5 ${streamEnabled ? 'animate-pulse text-sky-400' : ''}`} />
-                {streamEnabled ? 'Live Key Test: ON' : 'Live Key Test: OFF'}
-              </button>
-            </Tooltip>
+            {(() => {
+              const isWirelessLink =
+                !(transportRef.current?.isSimulator ?? false) &&
+                (snapshot.info.connectionType === '24g' || snapshot.info.connectionType === 'bt');
+              return (
+                <Tooltip
+                  side="right"
+                  content={
+                    isWirelessLink
+                      ? `Live travel streaming is unavailable over ${snapshot.info.connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz wireless'} — connect via USB wired to stream`
+                      : 'Stream live Hall-effect analog travel (mm) & ADC values from the keyboard'
+                  }
+                  className="flex w-full"
+                >
+                  <button
+                    disabled={busy || isWirelessLink}
+                    onClick={handleToggleStream}
+                    className={`flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-40 ${streamEnabled
+                        ? 'border-sky-400/60 bg-sky-400/15 text-sky-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-sky-500/50'
+                      }`}
+                  >
+                    <Radio className={`h-3.5 w-3.5 ${streamEnabled ? 'animate-pulse text-sky-400' : ''}`} />
+                    {streamEnabled ? 'Live Key Test: ON' : 'Live Key Test: OFF'}
+                  </button>
+                </Tooltip>
+              );
+            })()}
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               <Tooltip
                 content={
                   keyWriteToast
@@ -4413,6 +7124,21 @@ function GaussApp() {
                   <Terminal className="h-3.5 w-3.5" />
                 </button>
               </Tooltip>
+              <Tooltip content="Report an Issue or Submit Board Test Report on GitHub">
+                <a
+                  href={buildGitHubIssueUrl({
+                    info: snapshot.info,
+                    isSimulator: transportRef.current?.isSimulator ?? false,
+                    isDesktop: isTauriDesktop(),
+                    helperActive: !isTauriDesktop() && isHelperConnected(),
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-zinc-400 transition hover:border-amber-400/70 hover:bg-amber-500/10 hover:text-amber-300 active:scale-95"
+                >
+                  <Bug className="h-3.5 w-3.5" />
+                </a>
+              </Tooltip>
               <Tooltip content="Disconnect from keyboard">
                 <button
                   disabled={busy}
@@ -4430,41 +7156,147 @@ function GaussApp() {
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-3">
           {/* Pinned Status Bar + Keyboard Visual */}
           <div className="mx-auto w-full max-w-[1292px] shrink-0 space-y-3 px-4 lg:max-w-[1308px] lg:px-6">
-            {/* Quick Hardware Status Bar (convenient 1-click polling + V509 health!) */}
+            {/* Quick Hardware Status Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800/80 bg-[#0d1017]/90 px-4 py-1.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-zinc-300">Polling:</span>
-                <div
-                  ref={pollingPill.containerRef}
-                  className="relative flex items-center gap-1 rounded-lg border border-zinc-800/90 bg-zinc-950 p-0.5"
-                >
-                  <SlidingPill
-                    rect={pollingPill.rect}
-                    className="rounded-md bg-sky-400 shadow shadow-sky-500/25"
-                  />
-                  {POLLING_RATES.slice(0, 4).map((p) => {
-                    const active = snapshot.settings.pollingRateCode === p.code;
-                    return (
-                      <Tooltip key={p.code} content={`Set USB polling rate to ${p.label} (${p.ms} interval)`}>
-                        <button
-                          disabled={busy}
-                          data-sliding-active={active ? 'true' : undefined}
-                          onClick={() => handleUpdatePollingRate(p.code)}
-                          className={`relative z-10 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold transition-colors duration-150 active:scale-95 ${
-                            active
-                              ? 'text-zinc-950'
-                              : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
-                          }`}
-                        >
-                          {p.short}
-                        </button>
-                      </Tooltip>
-                    );
-                  })}
-                </div>
-              </div>
+              {snapshot.info.capabilities?.supportsPollingRate !== false &&
+                (snapshot.info.connectionType === '24g' || snapshot.info.connectionType === 'bt' ? (
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-zinc-300">Link:</span>
+                    <span className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-300">
+                      {snapshot.info.connectionType === 'bt' ? 'Bluetooth' : '2.4 GHz Wireless'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-zinc-300">Polling:</span>
+                    <div
+                      ref={pollingPill.containerRef}
+                      className="relative flex items-center gap-1 rounded-lg border border-zinc-800/90 bg-zinc-950 p-0.5"
+                    >
+                      <SlidingPill
+                        rect={pollingPill.rect}
+                        className="rounded-md bg-sky-400 shadow shadow-sky-500/25"
+                      />
+                      {POLLING_RATES.slice(0, 4).map((p) => {
+                        const active = snapshot.settings.pollingRateCode === p.code;
+                        return (
+                          <Tooltip key={p.code} content={`Set USB polling rate to ${p.label} (${p.ms} interval)`}>
+                            <button
+                              disabled={busy}
+                              data-sliding-active={active ? 'true' : undefined}
+                              onClick={() => handleUpdatePollingRate(p.code)}
+                              className={`relative z-10 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold transition-colors duration-150 active:scale-95 ${
+                                active
+                                  ? 'text-zinc-950'
+                                  : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
+                              }`}
+                            >
+                              {p.short}
+                            </button>
+                          </Tooltip>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <div className="flex items-center rounded-lg border border-zinc-800/90 bg-zinc-950 p-0.5">
+                  <Tooltip
+                    content={
+                      history.canUndo && history.undoLabel
+                        ? history.undoProfile !== undefined &&
+                          history.undoProfile !== (snapshot.settings.profile & 3)
+                          ? `Undo (P${history.undoProfile + 1}): ${history.undoLabel} (Ctrl+Z)`
+                          : `Undo: ${history.undoLabel} (Ctrl+Z)`
+                        : 'Nothing to undo (Ctrl+Z)'
+                    }
+                  >
+                    <button
+                      type="button"
+                      disabled={busy || history.isReplaying || !history.canUndo}
+                      onClick={() => void handleUndo()}
+                      aria-label="Undo"
+                      className="inline-flex items-center justify-center rounded-md px-2 py-1 text-zinc-300 transition hover:bg-zinc-900 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-35"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip
+                    content={
+                      history.canRedo && history.redoLabel
+                        ? history.redoProfile !== undefined &&
+                          history.redoProfile !== (snapshot.settings.profile & 3)
+                          ? `Redo (P${history.redoProfile + 1}): ${history.redoLabel} (Ctrl+Y)`
+                          : `Redo: ${history.redoLabel} (Ctrl+Y)`
+                        : 'Nothing to redo (Ctrl+Y)'
+                    }
+                  >
+                    <button
+                      type="button"
+                      disabled={busy || history.isReplaying || !history.canRedo}
+                      onClick={() => void handleRedo()}
+                      aria-label="Redo"
+                      className="inline-flex items-center justify-center rounded-md px-2 py-1 text-zinc-300 transition hover:bg-zinc-900 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-35"
+                    >
+                      <Redo2 className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                </div>
+                {isDemoActive && (
+                  <div className="flex items-center gap-1.5">
+                    <Tooltip
+                      content={
+                        demoInteractiveInput
+                          ? 'Interactive Demo ON: pressing keys on your keyboard drives simulated analog travel, Switch Visualizer, and Diagnostics. Click to return to Simulated loop.'
+                          : 'Demo Sandbox (in-memory only — your real profiles & settings are untouched). Click to drive simulated travel with your own keyboard.'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDemoInteractiveInput((prev) => {
+                            const next = !prev;
+                            flashStatus(
+                              next
+                                ? 'Demo input: My Keyboard active — press keys to drive simulated travel'
+                                : 'Demo input: Simulated loop active'
+                            );
+                            return next;
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition active:scale-95 ${
+                          demoInteractiveInput
+                            ? 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:border-amber-400 hover:bg-amber-500/25'
+                            : 'border-sky-500/40 bg-sky-500/12 text-sky-300 hover:border-sky-400 hover:bg-sky-500/20'
+                        }`}
+                      >
+                        <Keyboard className="h-3 w-3" />
+                        {demoInteractiveInput ? 'Demo: My Keyboard' : 'Demo: Simulated'}
+                      </button>
+                    </Tooltip>
+                    <Tooltip content="Reset Demo Mode profiles, rules, lighting & settings back to fresh sample data">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResetDemoSandbox()}
+                        aria-label="Reset Demo Sandbox"
+                        className="inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-zinc-400 transition hover:border-sky-500/50 hover:text-sky-300 active:scale-95 disabled:opacity-40"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
+                {batteryStatus && (
+                  <BatteryBadge
+                    status={batteryStatus}
+                    onRefresh={async () => {
+                      const st = await transportRef.current?.getBatteryStatus?.();
+                      if (st) setBatteryStatus(st);
+                    }}
+                  />
+                )}
                 {updateStatus?.web?.hasUpdate && (
                   <Tooltip content="A newer Gauss Web App build is live — click to refresh and update">
                     <button
@@ -4494,7 +7326,7 @@ function GaussApp() {
                         if (isDesktop) {
                           void handleInstallDesktopUpdate();
                         } else {
-                          setActiveTab('appSettings');
+                          setActiveTab('about');
                         }
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25 disabled:opacity-75"
@@ -4548,32 +7380,46 @@ function GaussApp() {
                     {busyTask}
                   </span>
                 )}
-                <Tooltip content="Active Fn Layer on keyboard (updates live on Fn+AltGr — click to toggle)">
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      handleUpdateSettings({
-                        ...snapshot.settings,
-                        activeFnLayer: snapshot.settings.activeFnLayer === 0 ? 1 : 0,
-                      })
-                    }
-                    className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20 active:scale-95"
-                  >
-                    Fn {snapshot.settings.activeFnLayer + 1}
-                  </button>
-                </Tooltip>
-                <Tooltip content="RT Stabilizer Filter & Falsetouch Guard — click to adjust in Keyboard Settings">
-                  <button
-                    onClick={() => setActiveTab('settings')}
-                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition active:scale-95 ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
-                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/20'
-                        : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400 hover:bg-amber-500/20'
-                      }`}
-                  >
-                    Floor: {effectiveFloorMm.toFixed(2)}mm
-                    {snapshot.settings.antiJitter ? ' · Guard ON' : ''}
-                  </button>
-                </Tooltip>
+                {(snapshot.info.capabilities?.fnLayerCount ?? 2) >= 2 && (
+                  <Tooltip content="Active Fn Layer on keyboard (updates live on Fn+AltGr — click to toggle)">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        handleUpdateSettings({
+                          ...snapshot.settings,
+                          activeFnLayer: snapshot.settings.activeFnLayer === 0 ? 1 : 0,
+                        })
+                      }
+                      className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20 active:scale-95"
+                    >
+                      Fn {snapshot.settings.activeFnLayer + 1}
+                    </button>
+                  </Tooltip>
+                )}
+                {(snapshot.info.capabilities?.supportsRtStabilizer !== false ||
+                  snapshot.info.capabilities?.supportsFalsetouchGuard !== false) && (
+                  <Tooltip content="RT Stabilizer Filter & Falsetouch Guard — click to adjust in Keyboard Settings">
+                    <button
+                      onClick={() => setActiveTab('settings')}
+                      className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition active:scale-95 ${snapshot.settings.stabilizerLevel === 0 && !snapshot.settings.antiJitter
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/20'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400 hover:bg-amber-500/20'
+                        }`}
+                    >
+                      {snapshot.info.capabilities?.supportsRtStabilizer !== false
+                        ? `Floor: ${effectiveFloorMm.toFixed(2)}mm`
+                        : 'Guard'}
+                      {snapshot.info.capabilities?.supportsFalsetouchGuard !== false &&
+                      snapshot.settings.antiJitter
+                        ? snapshot.info.capabilities?.supportsRtStabilizer !== false
+                          ? ' · Guard ON'
+                          : ': ON'
+                        : snapshot.info.capabilities?.supportsRtStabilizer === false
+                          ? ': OFF'
+                          : ''}
+                    </button>
+                  </Tooltip>
+                )}
                 <Tooltip content="Current onboard RGB lighting mode — click to configure Lighting">
                   <button
                     onClick={() => setActiveTab('lighting')}
@@ -4596,7 +7442,7 @@ function GaussApp() {
             )}
 
             {/* Dimmed backdrop when picking a Profile Indicator key */}
-            {activeTab === 'lighting' && pickingIndicatorKey && (
+            {activeTab === 'lighting' && lightingSubTab === 'edit' && pickingIndicatorKey && (
               <div
                 onClick={() => setPickingIndicatorKey(false)}
                 className="fixed inset-0 z-30 bg-black/70 backdrop-blur-[2px] transition-opacity duration-150"
@@ -4604,8 +7450,11 @@ function GaussApp() {
               />
             )}
 
-            {/* Sculpted 75% + Knob Showcase (hidden on Profiles / App Settings / About for clean focused views) */}
-            {activeTab !== 'about' && activeTab !== 'appSettings' && activeTab !== 'profiles' && (
+            {/* Sculpted Keyboard Showcase (hidden on Lighting Gallery / Profiles / App Settings / About for clean focused views) */}
+            {activeTab !== 'about' &&
+              activeTab !== 'appSettings' &&
+              activeTab !== 'profiles' &&
+              !(activeTab === 'lighting' && lightingSubTab === 'gallery') && (
               <div
                 className={
                   activeTab === 'lighting' && pickingIndicatorKey
@@ -4626,43 +7475,80 @@ function GaussApp() {
                     </button>
                   </div>
                 )}
-                <KeyboardVisual
-                  activeTab={activeTab}
-                  activeLayer={visualLayer}
-                  advSubTab={advSubTab}
-                  keys={snapshot.keys}
-                  keymap={visualKeymap}
-                  actionSlots={snapshot.actionSlots}
-                  gamepadBadges={gamepadBadges}
-                  rgb={snapshot.rgb}
-                  ledPowerOff={snapshot.settings.ledPowerOff}
-                  perKeyRgb={snapshot.perKeyRgb}
-                  paintBrushActive={paintBrushActive && !pickingIndicatorKey}
-                  onPaintKey={handlePaintKeyLive}
-                  onPaintStrokeEnd={handlePaintStrokeEnd}
-                  pickingIndicatorKey={activeTab === 'lighting' && pickingIndicatorKey}
-                  onPickIndicatorKey={handlePickIndicatorKey}
-                  indicatorKeyIndices={
-                    activeTab === 'lighting' && profileIndicator.enabled
-                      ? profileIndicator.targetMode === 'singleKey'
-                        ? [profileIndicator.singleKeyIdx]
-                        : [detectProfileSwitchKeys(snapshot.keymaps)[snapshot.settings.profile & 3]]
-                      : undefined
-                  }
-                  selectedKeys={selectedKeys}
-                  onSelectKeys={handleSelectKeys}
-                  maxSelect={advMaxSelect}
-                  hoveredFeature={hoveredFeature}
-                  liveTravel={liveTravel}
-                  liveAdc={liveAdc}
-                  hardwareActuatedKeys={hardwareActuatedKeys}
-                  antiJitter={snapshot.settings.antiJitter}
-                  osLayoutMap={osLayout.layoutMap}
-                  osShiftedMap={osLayout.shiftedMap}
-                  osLayoutLabel={osLayout.detectedName}
-                  physicalLayout={osLayout.physicalLayout}
-                  reduceMotion={reduceMotion}
-                />
+                {snapshot.info.layoutMode === 'matrix-fallback' && snapshot.slots && !resolvedRongyuanLayout ? (
+                  <MatrixGridFallback
+                    info={snapshot.info}
+                    slots={snapshot.slots}
+                    keys={snapshot.keys}
+                    keymaps={snapshot.keymaps}
+                    activeLayer={visualLayer}
+                    activeTab={activeTab}
+                    rgb={snapshot.rgb}
+                    ledPowerOff={snapshot.settings.ledPowerOff}
+                    perKeyRgb={snapshot.perKeyRgb}
+                    paintBrushActive={paintBrushActive && !pickingIndicatorKey}
+                    onPaintKey={handlePaintKeyLive}
+                    onPaintStrokeEnd={handlePaintStrokeEnd}
+                    selectedKeys={selectedKeys}
+                    maxSelect={advMaxSelect}
+                    liveTravel={liveTravel}
+                    osLayoutMap={osLayout.layoutMap}
+                    onSelectKeys={handleSelectKeys}
+                    onToggleKey={handleToggleFallbackKey}
+                  />
+                ) : (
+                  <KeyboardVisual
+                    activeTab={activeTab}
+                    activeLayer={visualLayer}
+                    advSubTab={advSubTab}
+                    keys={snapshot.keys}
+                    keymap={visualKeymap}
+                    actionSlots={snapshot.actionSlots}
+                    gamepadBadges={gamepadBadges}
+                    rgb={snapshot.rgb}
+                    ledPowerOff={snapshot.settings.ledPowerOff}
+                    perKeyRgb={snapshot.perKeyRgb}
+                    paintBrushActive={paintBrushActive && !pickingIndicatorKey}
+                    onPaintKey={handlePaintKeyLive}
+                    onPaintStrokeEnd={handlePaintStrokeEnd}
+                    pickingIndicatorKey={activeTab === 'lighting' && pickingIndicatorKey}
+                    onPickIndicatorKey={handlePickIndicatorKey}
+                    indicatorKeyIndices={
+                      activeTab === 'lighting' && profileIndicator.enabled
+                        ? profileIndicator.targetMode === 'singleKey'
+                          ? [profileIndicator.singleKeyIdx]
+                          : [
+                              detectProfileSwitchKeys(snapshot.keymaps, activeBoardLayout.keys)[
+                                snapshot.settings.profile & 3
+                              ],
+                            ]
+                        : undefined
+                    }
+                    selectedKeys={selectedKeys}
+                    onSelectKeys={handleSelectKeys}
+                    maxSelect={advMaxSelect}
+                    hoveredFeature={hoveredFeature}
+                    liveTravel={liveTravel}
+                    liveAdc={liveAdc}
+                    hardwareActuatedKeys={hardwareActuatedKeys}
+                    antiJitter={snapshot.settings.antiJitter}
+                    osLayoutMap={osLayout.layoutMap}
+                    osShiftedMap={osLayout.shiftedMap}
+                    osLayoutLabel={osLayout.detectedName}
+                    boardLayout={activeBoardLayout}
+                    unitsPerMm={activeUnitsPerMm}
+                    profileMaxTravelMm={snapshot.info.profileMaxTravelMm}
+                    reduceMotion={reduceMotion}
+                    supportsSideLed={snapshot.info.capabilities?.supportsSideLed ?? false}
+                    sideRgb={snapshot.sideRgb}
+                    rgbCommonColor={snapshot.info.capabilities?.rgbCommonColor}
+                    onClickScreen={
+                      snapshot.info.capabilities?.screen
+                        ? () => setActiveTab('screen')
+                        : undefined
+                    }
+                  />
+                )}
               </div>
             )}
           </div>
@@ -4686,6 +7572,16 @@ function GaussApp() {
                   hardwareActuatedKeys={hardwareActuatedKeys}
                   lastTravelEvent={lastTravelEvent}
                   osLayoutMap={osLayout.layoutMap}
+                  unitsPerMm={activeUnitsPerMm}
+                  boardLayout={activeBoardLayout}
+                  slots={snapshot.slots}
+                  supportsMechanicalSwitch={snapshot.info.capabilities?.supportsMechanicalSwitch ?? false}
+                  supportsTopDeadzone={snapshot.info.capabilities?.supportsTopDeadzone ?? true}
+                  supportsSwitchTypes={snapshot.info.capabilities?.supportsSwitchTypes ?? true}
+                  supportsSocd={snapshot.info.capabilities?.supportsSocd ?? true}
+                  supportsRtStabilizer={snapshot.info.capabilities?.supportsRtStabilizer ?? true}
+                  supportsFalsetouchGuard={snapshot.info.capabilities?.supportsFalsetouchGuard ?? true}
+                  profileMaxTravelMm={snapshot.info.profileMaxTravelMm}
                   busy={busy}
                   travelStepUnits={travelStepUnits}
                   travelShiftMultiplier={travelShiftMultiplier}
@@ -4693,6 +7589,7 @@ function GaussApp() {
                   onChangeTravelShiftMultiplier={handleChangeTravelShiftMultiplier}
                   onUpdateKeys={handleUpdateKeys}
                   onRestoreDefaultBaseKeys={handleRestoreDefaultBaseKeys}
+                  onRunHistoryGroup={history.runHistoryGroup}
                   onHoverFeature={setHoveredFeature}
                 />
               )}
@@ -4708,12 +7605,23 @@ function GaussApp() {
                   settings={snapshot.settings}
                   travelStepUnits={travelStepUnits}
                   travelShiftMultiplier={travelShiftMultiplier}
+                  unitsPerMm={activeUnitsPerMm}
                   osLayoutMap={osLayout.layoutMap}
+                  boardLayout={activeBoardLayout}
+                  slots={snapshot.slots}
+                  profileMaxTravelMm={snapshot.info.profileMaxTravelMm}
+                  supportsSwitchTypes={snapshot.info.capabilities?.supportsSwitchTypes ?? true}
+                  supportsFalsetouchGuard={snapshot.info.capabilities?.supportsFalsetouchGuard ?? true}
+                  supportsSocd={snapshot.info.capabilities?.supportsSocd ?? true}
+                  modTapTickMs={snapshot.info.capabilities?.modTapTickMs ?? 5}
+                  isYc500={Boolean(snapshot.info.capabilities?.yc500)}
+                  firmwareVersion={snapshot.info.firmwareVersion}
                   busy={busy}
                   onUpdateKeys={handleUpdateKeys}
                   onWriteActionSlot={handleWriteActionSlot}
                   onHydrateDksKey={handleHydrateDksKey}
                   onRestoreDefaultBaseKeys={handleRestoreDefaultBaseKeys}
+                  onRunHistoryGroup={history.runHistoryGroup}
                   onHoverFeature={setHoveredFeature}
                 />
               )}
@@ -4732,6 +7640,12 @@ function GaussApp() {
                   keys={snapshot.keys}
                   actionSlots={snapshot.actionSlots}
                   osLayoutMap={osLayout.layoutMap}
+                  boardLayout={activeBoardLayout}
+                  slots={snapshot.slots}
+                  defaultFnKeymaps={snapshot.defaultFnKeymaps}
+                  fnLayerCount={snapshot.info.capabilities?.fnLayerCount ?? 2}
+                  maxProfiles={snapshot.info.capabilities?.maxProfiles ?? 4}
+                  isYc500={Boolean(snapshot.info.capabilities?.yc500)}
                   busy={busy}
                   onRemapKey={handleRemapKey}
                 />
@@ -4746,11 +7660,22 @@ function GaussApp() {
                   allKeymaps={snapshot.keymaps}
                   macroSlots={macroSlots}
                   osLayoutMap={osLayout.layoutMap}
+                  boardLayout={activeBoardLayout}
+                  slots={snapshot.slots}
+                  fnLayerCount={snapshot.info.capabilities?.fnLayerCount ?? 2}
+                  deviceId={snapshot.info.deviceId}
+                  isSimulator={transportRef.current?.isSimulator ?? false}
                   busy={busy}
                   onReadMacroSlot={handleReadMacroSlot}
                   onSaveMacroSlot={handleSaveMacroSlot}
                   onBindMacroToKey={handleBindMacroToKey}
                   onUnbindKey={handleUnbindMacroKey}
+                  onRecordingChange={(active) => {
+                    macroRecordingRef.current = active;
+                  }}
+                  onDraftHistoryChange={(api) => {
+                    macroDraftHistoryRef.current = api;
+                  }}
                 />
               )}
 
@@ -4763,12 +7688,23 @@ function GaussApp() {
                   hotkey={gamepadHotkey}
                   osdEnabled={gamepadOsdEnabled}
                   chimeEnabled={gamepadChimeEnabled}
-                  selectedKeyIdx={Array.from(selectedKeys).find((k) => k < 90) ?? null}
+                  selectedKeyIdx={
+                    Array.from(selectedKeys).find(
+                      (k) => !activeBoardLayout.knob?.actions.some((a) => a.keyIdx === k)
+                    ) ?? null
+                  }
                   baseKeymap={snapshot.keymaps.base ?? {}}
                   keys={snapshot.keys}
+                  boardLayout={activeBoardLayout}
+                  slots={snapshot.slots}
+                  unitsPerMm={activeUnitsPerMm}
+                  profileMaxTravelMm={snapshot.info.profileMaxTravelMm}
+                  supportsSwitchTypes={snapshot.info.capabilities?.supportsSwitchTypes ?? true}
+                  maxProfiles={snapshot.info.capabilities?.maxProfiles ?? 4}
                   osLayoutMap={osLayout.layoutMap}
                   liveTravel={liveTravel}
                   isSimulator={transportRef.current?.isSimulator ?? false}
+                  connectionType={snapshot.info.connectionType}
                   onChangeConfig={handleChangeGamepadConfig}
                   onChangeScope={handleChangeGamepadScope}
                   onSetProfileEnabled={handleSetProfileGamepadEnabled}
@@ -4778,21 +7714,34 @@ function GaussApp() {
                   onChangeChimeEnabled={handleChangeGamepadChime}
                   onSelectKey={(idx) => setSelectedKeys(new Set([idx]))}
                   onNotify={flashStatus}
+                  onCapturingHotkeyChange={(active) => {
+                    gamepadCapturingHotkeyRef.current = active;
+                  }}
                 />
               )}
 
               {activeTab === 'lighting' && (
                 <LightingPanel
+                  subTab={lightingSubTab}
+                  onSubTabChange={(nextTab) => {
+                    if (nextTab === 'gallery') {
+                      setPickingIndicatorKey(false);
+                      setPaintBrushActive(false);
+                    }
+                    setLightingSubTab(nextTab);
+                  }}
                   rgb={snapshot.rgb}
                   ledPowerOff={snapshot.settings.ledPowerOff}
                   perKeyRgb={snapshot.perKeyRgb}
                   selectedKeys={selectedKeys}
                   brushColor={brushColor}
                   paintBrushActive={paintBrushActive}
-                  canUndo={perKeyUndoStack.length > 0}
-                  canRedo={perKeyRedoStack.length > 0}
-                  onUndo={handleUndoPerKey}
-                  onRedo={handleRedoPerKey}
+                  canUndo={history.canUndo}
+                  canRedo={history.canRedo}
+                  undoLabel={history.undoLabel}
+                  redoLabel={history.redoLabel}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
                   onChangeBrushColor={setBrushColor}
                   onTogglePaintBrush={() => setPaintBrushActive((b) => !b)}
                   onApplyPerKeyColors={handleApplyPerKeyColors}
@@ -4816,6 +7765,36 @@ function GaussApp() {
                   onSwitchIndicatorToPerKeyCustom={handleSwitchIndicatorToPerKeyCustom}
                   onRestoreSavedPerKeyCustom={handleRestoreSavedPerKeyCustom}
                   osLayoutMap={osLayout.layoutMap}
+                  boardLayout={activeBoardLayout}
+                  slots={snapshot.slots}
+                  maxProfiles={snapshot.info.capabilities?.maxProfiles ?? 4}
+                  deviceId={snapshot.info.deviceId}
+                  rgbCommonColor={snapshot.info.capabilities?.rgbCommonColor}
+                  isYc500={Boolean(snapshot.info.capabilities?.yc500)}
+                  supportsSideLed={snapshot.info.capabilities?.supportsSideLed ?? false}
+                  sideRgb={snapshot.sideRgb}
+                  onUpdateSideRgb={handleUpdateSideRgb}
+                  lightingGallery={lightingGallery}
+                  onSaveCurrentLightingLayout={handleSaveCurrentLightingLayout}
+                  onUpdateLightingLayoutMeta={handleUpdateLightingLayoutMeta}
+                  onOverwriteLightingLayoutColors={handleOverwriteLightingLayoutColors}
+                  onDuplicateLightingLayout={handleDuplicateLightingLayout}
+                  onDeleteLightingLayout={handleDeleteLightingLayout}
+                  onImportLightingLayout={handleImportLightingLayout}
+                  onExportLightingLayout={handleExportLightingLayout}
+                  onApplyLightingLayout={handleApplyLightingLayout}
+                  onNotify={flashStatus}
+                />
+              )}
+
+              {activeTab === 'screen' && snapshot.info.capabilities?.screen && (
+                <ScreenPanel
+                  screen={snapshot.info.capabilities.screen}
+                  busy={busy}
+                  onSyncClock={handleSyncScreenClock}
+                  onSetLanguage={handleSetScreenLanguage}
+                  onSetLanguageIndex={handleSetScreenLanguageIndex}
+                  onUploadImage={handleUploadScreenImage}
                 />
               )}
 
@@ -4823,12 +7802,15 @@ function GaussApp() {
                 <DiagnosticsPanel
                   snapshot={snapshot}
                   isSimulator={transportRef.current?.isSimulator ?? false}
+                  demoInteractiveInput={demoInteractiveInput}
                   selectedKeyIdx={Array.from(selectedKeys)[0]}
                   lastTravelEvent={lastTravelEvent}
                   liveTravel={liveTravel}
+                  liveTravelRef={liveTravelRef}
+                  subscribeTravelSample={subscribeTravelSample}
                   liveAdc={liveAdc}
                   osLayoutMap={osLayout.layoutMap}
-                  physicalLayout={osLayout.physicalLayout}
+                  boardLayout={activeBoardLayout}
                   streamEnabled={streamEnabled}
                   adcPolling={adcPolling}
                   busy={busy}
@@ -4847,10 +7829,12 @@ function GaussApp() {
               {activeTab === 'profiles' && (
                 <ProfileLibraryPanel
                   library={profileLibrary}
+                  currentSnapshot={snapshot}
                   activeProfile={activeProfileIdx}
                   autoProfileConfig={autoProfileConfig}
                   hasNative={hasNative}
                   isDesktop={isDesktop}
+                  isSimulator={transportRef.current?.isSimulator ?? false}
                   busy={busy}
                   busyTask={busyTask}
                   onSwitchOnboardProfile={(slot) => handleSwitchProfile(slot)}
@@ -4860,7 +7844,7 @@ function GaussApp() {
                   onDuplicateProfile={handleDuplicateLibraryProfile}
                   onDeleteProfile={handleDeleteLibraryProfile}
                   onExportProfile={handleExportLibraryProfile}
-                  onImportProfileFile={handleImportLibraryProfileFile}
+                  onImportProfile={handleImportLibraryProfile}
                   onApplyProfileToSlot={handleApplyLibraryProfile}
                   onChangeAutoProfileConfig={handleChangeAutoProfileConfig}
                   onNotify={flashStatus}
@@ -4871,6 +7855,14 @@ function GaussApp() {
                 <SettingsPanel
                   settings={snapshot.settings}
                   busy={busy}
+                  unitsPerMm={activeUnitsPerMm}
+                  maxProfiles={snapshot.info.capabilities?.maxProfiles ?? 4}
+                  connectionType={snapshot.info.connectionType ?? 'usb'}
+                  isSimulator={transportRef.current?.isSimulator ?? false}
+                  allowBootloader={snapshot.info.capabilities?.allowBootloader ?? true}
+                  supportsPollingRate={snapshot.info.capabilities?.supportsPollingRate ?? true}
+                  supportsRtStabilizer={snapshot.info.capabilities?.supportsRtStabilizer ?? true}
+                  supportsFalsetouchGuard={snapshot.info.capabilities?.supportsFalsetouchGuard ?? true}
                   onUpdateSettings={handleUpdateSettings}
                   onUpdatePowerFlags={handleUpdatePowerFlags}
                   onUpdatePollingRate={handleUpdatePollingRate}
@@ -4889,6 +7881,7 @@ function GaussApp() {
                     }
                   }}
                   onRebootBootloader={async () => {
+                    if (!transportRef.current || transportRef.current.isSimulator) return;
                     setBusyTask('Rebooting to bootloader…');
                     try {
                       await transportRef.current!.rebootToBootloader();
@@ -4910,6 +7903,7 @@ function GaussApp() {
                   knobFilterEnabled={knobFilterEnabled}
                   knobFilterWindowMs={knobFilterWindowMs}
                   knobActionsLabel={knobActionsLabel}
+                  hasKnob={hasKnob}
                   onChangeKnobFilter={handleChangeKnobFilter}
                   reduceMotion={reduceMotion}
                   onChangeReduceMotion={handleToggleReduceMotion}
@@ -4917,14 +7911,10 @@ function GaussApp() {
                   onChangeAppKeyGuard={handleToggleAppKeyGuard}
                   osLayoutOverride={osLayout.override}
                   osLayoutLabel={osLayout.detectedName}
-                  onSetOsLayoutOverride={osLayout.setOverride}
+                  boardPhysicalLayout={activeBoardLayout.physicalLayout}
+                  onSetOsLayoutOverride={handleSetOsLayoutOverride}
                   onHideToTray={() => void hideToTray()}
                   onQuitDesktop={() => void quitDesktopApp()}
-                  updateStatus={updateStatus}
-                  checkingUpdate={checkingUpdate}
-                  onCheckUpdates={handleCheckUpdates}
-                  binaryUpdateProgress={binaryUpdateProgress}
-                  onInstallDesktopUpdate={handleInstallDesktopUpdate}
                   onNotify={flashStatus}
                 />
               )}
@@ -4940,6 +7930,7 @@ function GaussApp() {
                   onCheckUpdates={handleCheckUpdates}
                   binaryUpdateProgress={binaryUpdateProgress}
                   onInstallDesktopUpdate={handleInstallDesktopUpdate}
+                  onOpenChangelog={handleOpenChangelog}
                 />
               )}
             </div>
@@ -4957,8 +7948,8 @@ function GaussApp() {
       {/* Confirmation Modal for Unassigning / Reassigning Keyboard Functions */}
       {remapConfirmPresence.mounted && lastRemapConfirmRef.current && (() => {
         const confirmData = lastRemapConfirmRef.current;
-        const kd = KEY_BY_IDX.get(confirmData.keyIdx);
-        const knob = KNOB_BY_IDX.get(confirmData.keyIdx);
+        const kd = activeBoardLayout.keyByIdx.get(confirmData.keyIdx);
+        const knob = activeBoardLayout.knob?.actions.find((a) => a.keyIdx === confirmData.keyIdx);
         const keyName = kd
           ? formatAkkoKeycode(kd.defaultCode, osLayout.layoutMap)
           : knob
@@ -5080,6 +8071,17 @@ function GaussApp() {
           )}
         </div>
       )}
+        <UpdateModal
+          open={updateModalOpen}
+          mode={updateModalMode}
+          isDesktop={isDesktop}
+          appVersion={appVersion}
+          updateStatus={updateStatus}
+          binaryUpdateProgress={binaryUpdateProgress}
+          onInstallDesktopUpdate={handleInstallDesktopUpdate}
+          onClose={() => setUpdateModalOpen(false)}
+          onSkipVersion={handleSkipUpdateVersion}
+        />
         {instanceConflict && (
           <InstanceConflictOverlay
             isDesktop={isDesktop}

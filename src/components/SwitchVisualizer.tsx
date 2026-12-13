@@ -19,9 +19,15 @@ interface SwitchVisualizerProps {
   /** RT Stabilizer Filter level (+0xE5): floor = 0.10 + 0.05 * level mm */
   stabilizerLevel?: number;
   maxTravelMm?: number;
+  unitsPerMm?: number;
+  supportsTopDeadzone?: boolean;
+  supportsFalsetouchGuard?: boolean;
+  supportsRtStabilizer?: boolean;
   autoDetected?: boolean;
   waitingForKey?: boolean;
   disabled?: boolean;
+  /** True when the visualized key is set to Mechanical Switch mode (0x07) */
+  isMechanical?: boolean;
 }
 
 interface TriggerState {
@@ -41,7 +47,7 @@ interface TriggerState {
  * - Sectioned brushed-steel coil spring inside the left & right spring channels
  * - Flat base seated directly onto the PCB with an SOT-23 Hall sensor IC & live flux lines
  */
-export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
+export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = React.memo(({
   keyId,
   keyLabel,
   actuationUnits,
@@ -56,21 +62,27 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   antiJitter = false,
   stabilizerLevel = 0,
   maxTravelMm = 3.4,
+  unitsPerMm = 200,
+  supportsTopDeadzone = true,
+  supportsFalsetouchGuard = true,
+  supportsRtStabilizer = true,
   autoDetected = false,
   waitingForKey = false,
   disabled = false,
+  isMechanical = false,
 }) => {
   const uid = useId().replace(/:/g, '');
   const [testMm, setTestMm] = useState(0);
 
-  const actMm = unitsToMm(actuationUnits);
-  const relMm = unitsToMm(releaseUnits);
-  const rtPressMm = Math.max(0.005, unitsToMm(rtPressUnits));
-  const rtRelMm = Math.max(0.005, unitsToMm(rtReleaseUnits));
-  const topDzMm = unitsToMm(topDeadzoneUnits);
-  const botDzMm = unitsToMm(bottomDeadzoneUnits);
+  const minStepMm = Math.max(0.001, 1 / unitsPerMm);
+  const actMm = unitsToMm(actuationUnits, unitsPerMm);
+  const relMm = unitsToMm(releaseUnits, unitsPerMm);
+  const rtPressMm = Math.max(minStepMm, unitsToMm(rtPressUnits, unitsPerMm));
+  const rtRelMm = Math.max(minStepMm, unitsToMm(rtReleaseUnits, unitsPerMm));
+  const topDzMm = supportsTopDeadzone ? unitsToMm(topDeadzoneUnits, unitsPerMm) : 0;
+  const botDzMm = unitsToMm(bottomDeadzoneUnits, unitsPerMm);
 
-  const liveMm = liveTravelUnits > 0 ? unitsToMm(liveTravelUnits) : testMm;
+  const liveMm = liveTravelUnits > 0 ? unitsToMm(liveTravelUnits, unitsPerMm) : testMm;
   const clampedMm = Math.min(maxTravelMm, Math.max(0, liveMm));
   const frac = clampedMm / maxTravelMm;
 
@@ -97,15 +109,16 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   }, [keyId, keyLabel, rtEnabled]);
 
   // Exact V509 firmware thresholds (FUN_0800f2f4)
-  const stabFloorMm = 0.1 + 0.05 * Math.max(0, stabilizerLevel);
+  const guardActive = supportsFalsetouchGuard && antiJitter;
+  const stabFloorMm = supportsRtStabilizer ? 0.1 + 0.05 * Math.max(0, stabilizerLevel) : 0;
   const configuredPressMm = Math.min(maxTravelMm, actMm + topDzMm);
-  const effectivePressMm = antiJitter
+  const effectivePressMm = guardActive
     ? Math.min(maxTravelMm, Math.max(0.3, configuredPressMm))
     : configuredPressMm;
-  const effectiveRtPressMm = antiJitter ? Math.max(stabFloorMm, rtPressMm) : rtPressMm;
-  const effectiveRtRelMm = antiJitter ? Math.max(stabFloorMm, rtRelMm) : rtRelMm;
-  const effectiveBotDzMm = antiJitter ? Math.max(stabFloorMm, botDzMm) : botDzMm;
-  const guardClampingAct = Boolean(antiJitter && configuredPressMm < 0.3);
+  const effectiveRtPressMm = guardActive ? Math.max(stabFloorMm, rtPressMm) : rtPressMm;
+  const effectiveRtRelMm = guardActive ? Math.max(stabFloorMm, rtRelMm) : rtRelMm;
+  const effectiveBotDzMm = guardActive ? Math.max(stabFloorMm, botDzMm) : botDzMm;
+  const guardClampingAct = Boolean(guardActive && configuredPressMm < 0.3);
   const relMarkerMm = Math.min(maxTravelMm, relMm + topDzMm);
   const effectiveBottomMm = Math.max(effectivePressMm, maxTravelMm - effectiveBotDzMm);
   const rtTopResetMm = Math.min(effectivePressMm, topDzMm + 0.1);
@@ -246,13 +259,17 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
   const botDzY = mmToY(maxTravelMm - effectiveBotDzMm);
   const botDzH = Math.max(0, rulerTop + rulerH - botDzY);
 
-  const statusText = isActuated
-    ? 'TRIGGERED'
-    : isRtReset
-      ? 'RT RELEASED'
-      : clampedMm > 0.02
-        ? 'TRAVELING'
-        : 'HALL READY';
+  const statusText = isMechanical
+    ? hardwareActuated
+      ? 'TRIGGERED'
+      : 'MX CONTACT'
+    : isActuated
+      ? 'TRIGGERED'
+      : isRtReset
+        ? 'RT RELEASED'
+        : clampedMm > 0.02
+          ? 'TRAVELING'
+          : 'HALL READY';
 
   return (
     <div
@@ -453,7 +470,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
         </g>
 
         {/* --- 5. Moving Unified Stem + Spring Shoulders + Wide Brushed-Chrome Magnet --- */}
-        <g transform={`translate(0, ${strokePx.toFixed(1)})`}>
+        <g transform={`translate(0, ${strokePx.toFixed(1)})`} style={{ willChange: 'transform' }}>
           {/* Wide unified POM stem + stepped spring-seat shoulders + magnet cradle */}
           <path
             d="M 61 31 L 63 29 L 95 29 L 97 31 L 97 62 L 104 62 L 108 66 L 108 73.5 L 101.5 73.5 L 101.5 131 L 94 131 L 94 96.5 L 64 96.5 L 64 131 L 56.5 131 L 56.5 73.5 L 50 73.5 L 50 66 L 54 62 L 61 62 L 61 47 L 59.5 47 L 59.5 36.5 L 61 36.5 Z"
@@ -730,7 +747,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
           />
 
           {/* Separate release marker (when RT off & release != actuation; above actuation line so it's never occluded) */}
-          {!rtEnabled && Math.abs(relMm - actMm) >= 0.005 && (
+          {!rtEnabled && Math.abs(relMm - actMm) >= minStepMm * 0.5 && (
             <line x1="171" y1={relY} x2="197" y2={relY} stroke="#34d399" strokeWidth="1.6" strokeDasharray="2 2" />
           )}
 
@@ -773,7 +790,7 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
             fontFamily="monospace"
             fontWeight="700"
           >
-            {formatUnitsMm(mmToUnits(clampedMm))}mm
+            {formatUnitsMm(mmToUnits(clampedMm, unitsPerMm), false, unitsPerMm)}mm
           </text>
         </g>
       </svg>
@@ -782,25 +799,27 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       <div className="mb-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
         <div className="mb-1 flex items-center justify-between text-[10px]">
           <span className="text-zinc-500">
-            {useLiveHw && (liveTravelUnits > 0 || hardwareActuated)
-              ? 'Live HID'
-              : liveTravelUnits > 0
-                ? 'Live Key Depth'
-                : waitingForKey
-                  ? 'Press any key to test'
-                  : 'Preview Press'}
+            {isMechanical
+              ? 'MX Mechanical Contact'
+              : useLiveHw && (liveTravelUnits > 0 || hardwareActuated)
+                ? 'Live HID'
+                : liveTravelUnits > 0
+                  ? 'Live Key Depth'
+                  : waitingForKey
+                    ? 'Press any key to test'
+                    : 'Preview Press'}
           </span>
-          <span className="font-mono font-semibold tabular-nums text-sky-300">
-            {formatUnitsMm(mmToUnits(clampedMm))} mm
+          <span className={`font-mono font-semibold tabular-nums ${isMechanical ? 'text-amber-300' : 'text-sky-300'}`}>
+            {isMechanical ? 'Fixed' : `${formatUnitsMm(mmToUnits(clampedMm, unitsPerMm), false, unitsPerMm)} mm`}
           </span>
         </div>
         <input
           type="range"
           min={0}
           max={maxTravelMm}
-          step={0.005}
-          disabled={disabled || waitingForKey}
-          value={clampedMm}
+          step={minStepMm}
+          disabled={disabled || waitingForKey || isMechanical}
+          value={isMechanical ? 0 : clampedMm}
           onChange={(e) => setTestMm(Number(e.target.value))}
           onPointerUp={() => setTestMm(0)}
           className="studio-slider sky w-full disabled:opacity-40"
@@ -810,22 +829,38 @@ export const SwitchVisualizer: React.FC<SwitchVisualizerProps> = ({
       {/* Compact Metrics Grid */}
       <div className="grid grid-cols-2 gap-1.5 text-[10px]">
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">
-          <div className="text-zinc-500">{guardClampingAct ? 'Actuation (Guard)' : 'Actuation'}</div>
+          <div className="text-zinc-500">
+            {isMechanical ? 'Switch Mode' : guardClampingAct ? 'Actuation (Guard)' : 'Actuation'}
+          </div>
           <div className="font-mono font-bold tabular-nums text-amber-400">
-            {guardClampingAct
-              ? `${formatUnitsMm(actuationUnits)} → 0.30 mm`
-              : `${formatUnitsMm(actuationUnits)} mm`}
+            {isMechanical
+              ? 'Mechanical'
+              : guardClampingAct
+                ? `${formatUnitsMm(actuationUnits, false, unitsPerMm)} → 0.30 mm`
+                : `${formatUnitsMm(actuationUnits, false, unitsPerMm)} mm`}
           </div>
         </div>
         <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5">
-          <div className="text-zinc-500">{rtEnabled ? 'Rapid Trigger' : 'Deadzones'}</div>
-          <div className="font-mono font-bold tabular-nums text-sky-300">
-            {rtEnabled
-              ? `↓${formatUnitsMm(Math.max(1, rtPressUnits))} ↑${formatUnitsMm(Math.max(1, rtReleaseUnits))}`
-              : `${topDzMm.toFixed(1)} / ${botDzMm.toFixed(1)}`}
+          <div className="text-zinc-500">
+            {isMechanical
+              ? 'Hall Sensor'
+              : rtEnabled
+                ? 'Rapid Trigger'
+                : supportsTopDeadzone
+                  ? 'Deadzones'
+                  : 'Bottom DZ'}
+          </div>
+          <div className={`font-mono font-bold tabular-nums ${isMechanical ? 'text-zinc-400' : 'text-sky-300'}`}>
+            {isMechanical
+              ? 'Bypassed'
+              : rtEnabled
+                ? `↓${formatUnitsMm(Math.max(1, rtPressUnits), false, unitsPerMm)} ↑${formatUnitsMm(Math.max(1, rtReleaseUnits), false, unitsPerMm)}`
+                : supportsTopDeadzone
+                  ? `${formatUnitsMm(topDeadzoneUnits, false, unitsPerMm)} / ${formatUnitsMm(bottomDeadzoneUnits, false, unitsPerMm)}`
+                  : `${formatUnitsMm(bottomDeadzoneUnits, false, unitsPerMm)} mm`}
           </div>
         </div>
       </div>
     </div>
   );
-};
+});

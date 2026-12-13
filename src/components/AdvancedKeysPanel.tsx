@@ -15,8 +15,11 @@ import {
   KEY_BY_IDX,
   UK_ISO_KEYS,
   getFilteredRemapKeycodes,
+  isMechanicalSwitch,
+  type BoardLayoutDef,
   type RemapGroup,
 } from '../data/ukIsoLayout';
+import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { DeviceSettings, KeyActionMode, KeyHallConfig } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
 import { DksEditor } from './DksEditor';
@@ -37,12 +40,23 @@ interface AdvancedKeysPanelProps {
   settings: DeviceSettings;
   travelStepUnits: number;
   travelShiftMultiplier: number;
+  unitsPerMm?: number;
   osLayoutMap: Map<string, string>;
+  boardLayout?: BoardLayoutDef;
+  slots?: RongyuanMatrixSlot[];
+  profileMaxTravelMm?: number;
+  supportsSwitchTypes?: boolean;
+  supportsFalsetouchGuard?: boolean;
+  supportsSocd?: boolean;
+  modTapTickMs?: 5 | 10;
+  isYc500?: boolean;
+  firmwareVersion?: string;
   busy: boolean;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
   onHydrateDksKey?: (keyIdx: number) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
@@ -80,12 +94,23 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   settings,
   travelStepUnits,
   travelShiftMultiplier,
+  unitsPerMm = 200,
   osLayoutMap,
+  boardLayout,
+  slots,
+  profileMaxTravelMm,
+  supportsSwitchTypes = true,
+  supportsFalsetouchGuard = true,
+  supportsSocd = true,
+  modTapTickMs = 5,
+  isYc500 = false,
+  firmwareVersion,
   busy,
   onUpdateKeys,
   onWriteActionSlot,
   onHydrateDksKey,
   onRestoreDefaultBaseKeys,
+  onRunHistoryGroup,
   onHoverFeature,
 }) => {
   const [draftMtDelay, setDraftMtDelay] = useState<number | null>(null);
@@ -103,41 +128,77 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   const subTabPill = useSlidingIndicator(subTab);
   const pickerGroupPill = useSlidingIndicator(pickerGroup, [pickerPresence.mounted]);
 
+  const layoutKeys = boardLayout?.keys ?? UK_ISO_KEYS;
+  const layoutKeyByIdx = boardLayout?.keyByIdx ?? KEY_BY_IDX;
+  const slotByIdx = React.useMemo(
+    () => (slots ? new Map(slots.map((s) => [s.keyIdx, s])) : null),
+    [slots]
+  );
+
   const selectedList = Array.from(selectedKeys);
   const primaryIdx = selectedList[0];
   const primaryCfg = primaryIdx !== undefined ? keys[primaryIdx] : undefined;
-  const primaryDef = primaryIdx !== undefined ? KEY_BY_IDX.get(primaryIdx) : undefined;
+  const primaryDef = primaryIdx !== undefined ? layoutKeyByIdx.get(primaryIdx) : undefined;
+  const primaryDefaultCode =
+    primaryDef?.defaultCode ??
+    (primaryIdx !== undefined ? slotByIdx?.get(primaryIdx)?.defaultCode : undefined) ??
+    0;
+  const anySelectedMechanical = selectedList.some((idx) =>
+    isMechanicalSwitch(keys[idx]?.switchTypeId)
+  );
+
+  // Resolve WASD key indices dynamically by HID usage (A=0x04, D=0x07, W=0x1A, S=0x16)
+  const findKeyIdxByUsage = (usageCode: number): number | null => {
+    for (const k of layoutKeys) {
+      if (k.defaultCode === usageCode) return k.keyIdx;
+    }
+    if (slots) {
+      for (const s of slots) {
+        if (s.defaultCode === usageCode) return s.keyIdx;
+      }
+    }
+    return null;
+  };
+  const keyIdxA = findKeyIdxByUsage(0x00040000);
+  const keyIdxD = findKeyIdxByUsage(0x00070000);
+  const keyIdxW = findKeyIdxByUsage(0x001a0000);
+  const keyIdxS = findKeyIdxByUsage(0x00160000);
 
   useEffect(() => {
     setDraftMtDelay(null);
   }, [primaryIdx, primaryCfg?.modTapDelay]);
 
   const labelFor = (idx: number) => {
-    const def = KEY_BY_IDX.get(idx);
-    if (!def) return `k${idx}`;
-    if (def.domCode && osLayoutMap.has(def.domCode)) {
-      const ch = osLayoutMap.get(def.domCode);
-      if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
+    const def = layoutKeyByIdx.get(idx);
+    if (def) {
+      if (def.domCode && osLayoutMap.has(def.domCode)) {
+        const ch = osLayoutMap.get(def.domCode);
+        if (ch && ch.trim().length > 0) return ch.length === 1 ? ch.toUpperCase() : ch;
+      }
+      return def.label;
     }
-    return def.label;
+    const slot = slotByIdx?.get(idx);
+    if (slot) return slot.label;
+    return `k${idx}`;
   };
 
   const getSlotCode = (slot: 0 | 1 | 2 | 3): number => {
     if (primaryIdx === undefined) return 0;
     const stored = actionSlots[slot]?.[primaryIdx];
     if (stored !== undefined) return stored;
-    return slot === 0 ? primaryDef?.defaultCode ?? 0 : 0;
+    return slot === 0 ? primaryDefaultCode : 0;
   };
 
   // Existing SOCD pairs
   const socdPairs: [number, number][] = [];
   const seen = new Set<number>();
-  for (const k of UK_ISO_KEYS) {
-    const c = keys[k.keyIdx];
-    if (c?.mode === 7 && c.socdPartnerIdx !== 0xff && !seen.has(k.keyIdx)) {
-      seen.add(k.keyIdx);
+  const allIndices = slots && !boardLayout ? slots.map((s) => s.keyIdx) : layoutKeys.map((k) => k.keyIdx);
+  for (const keyIdx of allIndices) {
+    const c = keys[keyIdx];
+    if (c?.mode === 7 && c.socdPartnerIdx !== 0xff && !seen.has(keyIdx)) {
+      seen.add(keyIdx);
       seen.add(c.socdPartnerIdx);
-      socdPairs.push([k.keyIdx, c.socdPartnerIdx]);
+      socdPairs.push([keyIdx, c.socdPartnerIdx]);
     }
   }
 
@@ -164,25 +225,37 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     await onUpdateKeys(selectedList, { mode, socdPartnerIdx: mode === 7 ? undefined : 0xff });
   };
 
+  const runGrouped = async (label: string, fn: () => Promise<void>) => {
+    if (onRunHistoryGroup) {
+      await onRunHistoryGroup(label, fn);
+    } else {
+      await fn();
+    }
+  };
+
   const toggleModTap = async () => {
     if (!primaryCfg || selectedList.length === 0) return;
     if (primaryCfg.mode === 3) {
-      const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
-      await onUpdateKeys(selectedList, { mode: 0, socdPartnerIdx: 0xff });
-      if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
-        await onRestoreDefaultBaseKeys(modTapIndices);
-      }
+      await runGrouped('Disable Mod-Tap', async () => {
+        const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
+        await onUpdateKeys(selectedList, { mode: 0, socdPartnerIdx: 0xff });
+        if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
+          await onRestoreDefaultBaseKeys(modTapIndices);
+        }
+      });
     } else {
-      for (const idx of selectedList) {
-        const existingTap = actionSlots[1]?.[idx] ?? 0;
-        if (existingTap === 0) {
-          const baseCode = actionSlots[0]?.[idx] ?? KEY_BY_IDX.get(idx)?.defaultCode ?? 0;
-          if (baseCode !== 0) {
-            await onWriteActionSlot([idx], 1, baseCode);
+      await runGrouped('Enable Mod-Tap', async () => {
+        for (const idx of selectedList) {
+          const existingTap = actionSlots[1]?.[idx] ?? 0;
+          if (existingTap === 0) {
+            const baseCode = actionSlots[0]?.[idx] ?? layoutKeyByIdx.get(idx)?.defaultCode ?? 0;
+            if (baseCode !== 0) {
+              await onWriteActionSlot([idx], 1, baseCode);
+            }
           }
         }
-      }
-      await onUpdateKeys(selectedList, { mode: 3, socdPartnerIdx: 0xff });
+        await onUpdateKeys(selectedList, { mode: 3, socdPartnerIdx: 0xff });
+      });
     }
   };
 
@@ -193,6 +266,12 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   };
 
   const filteredPickerKeys = getFilteredRemapKeycodes(pickerGroup, pickerSearch, osLayoutMap);
+
+  useEffect(() => {
+    if (!supportsSocd && subTab === 'socd') {
+      onSubTabChange('dks');
+    }
+  }, [supportsSocd, subTab, onSubTabChange]);
 
   const renderSlotButton = (
     slot: 0 | 1 | 2 | 3,
@@ -240,13 +319,17 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
         />
         {(
           [
-            {
-              id: 'socd',
-              label: 'SOCD Snap Key',
-              icon: Link2,
-              badge: `${socdPairs.length}`,
-              tip: 'Pair two opposing keys with last-input priority (zero counter-strafe overlap)',
-            },
+            ...(supportsSocd
+              ? [
+                  {
+                    id: 'socd' as const,
+                    label: 'SOCD',
+                    icon: Link2,
+                    badge: `${socdPairs.length}`,
+                    tip: 'Pair two opposing keys with last-input priority (zero counter-strafe overlap)',
+                  },
+                ]
+              : []),
             {
               id: 'dks',
               label: 'DKS (Dynamic Keystroke)',
@@ -295,6 +378,16 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
         })}
       </div>
 
+      {!supportsSocd && (
+        <div className="animate-panel-in flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2 text-[11px] text-amber-200/90">
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span>
+            <strong>SOCD</strong> is hidden on this keyboard&apos;s current firmware
+            {firmwareVersion ? ` (${firmwareVersion})` : ''} — requires firmware <span className="font-mono">V300+</span> on legacy YC3121 boards.
+          </span>
+        </div>
+      )}
+
       {/* SOCD */}
       {subTab === 'socd' && (
         <div
@@ -325,20 +418,24 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                     : `Pair ${labelFor(selectedList[0])} ↔ ${labelFor(selectedList[1])}`
                   : `Select 2 Keys (${selectedList.length} selected)`}
               </button>
-              <button
-                disabled={busy || isAlreadyPaired(9, 21)}
-                onClick={() => pairSocd(9, 21)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-400 hover:bg-zinc-800/80 active:scale-95 disabled:opacity-35 disabled:hover:border-zinc-700"
-              >
-                Quick {labelFor(9)} ↔ {labelFor(21)}
-              </button>
-              <button
-                disabled={busy || isAlreadyPaired(14, 15)}
-                onClick={() => pairSocd(14, 15)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-400 hover:bg-zinc-800/80 active:scale-95 disabled:opacity-35 disabled:hover:border-zinc-700"
-              >
-                Quick {labelFor(14)} ↔ {labelFor(15)}
-              </button>
+              {keyIdxA !== null && keyIdxD !== null && (
+                <button
+                  disabled={busy || isAlreadyPaired(keyIdxA, keyIdxD)}
+                  onClick={() => pairSocd(keyIdxA, keyIdxD)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-400 hover:bg-zinc-800/80 active:scale-95 disabled:opacity-35 disabled:hover:border-zinc-700"
+                >
+                  Quick {labelFor(keyIdxA)} ↔ {labelFor(keyIdxD)}
+                </button>
+              )}
+              {keyIdxW !== null && keyIdxS !== null && (
+                <button
+                  disabled={busy || isAlreadyPaired(keyIdxW, keyIdxS)}
+                  onClick={() => pairSocd(keyIdxW, keyIdxS)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-400 hover:bg-zinc-800/80 active:scale-95 disabled:opacity-35 disabled:hover:border-zinc-700"
+                >
+                  Quick {labelFor(keyIdxW)} ↔ {labelFor(keyIdxS)}
+                </button>
+              )}
             </div>
           </div>
 
@@ -382,26 +479,41 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
 
       {/* DKS (Dynamic Keystroke · Mode 2) */}
       {subTab === 'dks' && (
-        <DksEditor
-          selectedList={selectedList}
-          primaryIdx={primaryIdx}
-          primaryCfg={primaryCfg}
-          keys={keys}
-          liveTravel={liveTravel}
-          settings={settings}
-          travelStepUnits={travelStepUnits}
-          travelShiftMultiplier={travelShiftMultiplier}
-          osLayoutMap={osLayoutMap}
-          busy={busy}
-          labelFor={labelFor}
-          getSlotCode={getSlotCode}
-          onOpenPicker={openKeyPicker}
-          onUpdateKeys={onUpdateKeys}
-          onWriteActionSlot={onWriteActionSlot}
-          onHydrateDksKey={onHydrateDksKey}
-          onRestoreDefaultBaseKeys={onRestoreDefaultBaseKeys}
-          onHoverFeature={onHoverFeature}
-        />
+        <div className="space-y-3">
+          {anySelectedMechanical && (
+            <div className="animate-panel-in rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              <strong>Mechanical Switch detected:</strong> Dynamic Keystroke (DKS) requires continuous analog travel from a magnetic switch. Switch {selectedList.length > 1 ? 'these keys' : 'this key'} back to a magnetic profile in the <strong>Performance</strong> tab to use DKS.
+            </div>
+          )}
+          <DksEditor
+            selectedList={selectedList}
+            primaryIdx={primaryIdx}
+            primaryCfg={primaryCfg}
+            primaryDefaultCode={primaryDefaultCode}
+            disabledByMechanical={anySelectedMechanical}
+            keys={keys}
+            liveTravel={liveTravel}
+            settings={settings}
+            travelStepUnits={travelStepUnits}
+            travelShiftMultiplier={travelShiftMultiplier}
+            unitsPerMm={unitsPerMm}
+            profileMaxTravelMm={profileMaxTravelMm}
+            supportsSwitchTypes={supportsSwitchTypes}
+            supportsFalsetouchGuard={supportsFalsetouchGuard}
+            isYc500={isYc500}
+            osLayoutMap={osLayoutMap}
+            busy={busy}
+            labelFor={labelFor}
+            getSlotCode={getSlotCode}
+            onOpenPicker={openKeyPicker}
+            onUpdateKeys={onUpdateKeys}
+            onWriteActionSlot={onWriteActionSlot}
+            onHydrateDksKey={onHydrateDksKey}
+            onRestoreDefaultBaseKeys={onRestoreDefaultBaseKeys}
+            onRunHistoryGroup={onRunHistoryGroup}
+            onHoverFeature={onHoverFeature}
+          />
+        </div>
       )}
 
       {/* Mod-Tap (Mode 3) */}
@@ -450,7 +562,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-sky-300">Quick Tap Key</div>
                     <div className="text-[10px] text-zinc-500">
-                      Fired if released &lt; {(draftMtDelay ?? primaryCfg.modTapDelay) * 5} ms
+                      Fired if released &lt; {(draftMtDelay ?? primaryCfg.modTapDelay) * modTapTickMs} ms
                     </div>
                   </div>
                   {renderSlotButton(1, 'Mod-Tap Quick Tap Key', 'sky', primaryCfg.mode !== 3)}
@@ -463,8 +575,10 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                     onClick={async () => {
                       const holdCode = getSlotCode(0);
                       const tapCode = getSlotCode(1);
-                      await onWriteActionSlot(selectedList, 0, tapCode);
-                      await onWriteActionSlot(selectedList, 1, holdCode);
+                      await runGrouped('Swap Mod-Tap Tap/Hold bindings', async () => {
+                        await onWriteActionSlot(selectedList, 0, tapCode);
+                        await onWriteActionSlot(selectedList, 1, holdCode);
+                      });
                     }}
                     className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-300 transition hover:border-amber-400 hover:bg-zinc-800 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
                   >
@@ -476,7 +590,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-violet-300">Hold Key</div>
                     <div className="text-[10px] text-zinc-500">
-                      Held if pressed ≥ {(draftMtDelay ?? primaryCfg.modTapDelay) * 5} ms
+                      Held if pressed ≥ {(draftMtDelay ?? primaryCfg.modTapDelay) * modTapTickMs} ms
                     </div>
                   </div>
                   {renderSlotButton(0, 'Mod-Tap Hold Key', 'violet', primaryCfg.mode !== 3)}
@@ -487,13 +601,13 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                 <div className="mb-2 flex items-center justify-between text-xs">
                   <span className="text-zinc-300">Hold Threshold</span>
                   <span className="font-mono font-semibold text-violet-300">
-                    {(draftMtDelay ?? primaryCfg.modTapDelay) * 5} ms
+                    {(draftMtDelay ?? primaryCfg.modTapDelay) * modTapTickMs} ms
                   </span>
                 </div>
                 <CommitSlider
-                  min={10}
-                  max={120}
-                  step={2}
+                  min={modTapTickMs === 10 ? 5 : 10}
+                  max={modTapTickMs === 10 ? 60 : 120}
+                  step={modTapTickMs === 10 ? 1 : 2}
                   accent="violet"
                   showSteppers
                   disabled={busy || primaryCfg.mode !== 3}
@@ -576,11 +690,11 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 {renderSlotButton(0, 'Toggle Output Key', 'amber')}
-                {primaryDef && getSlotCode(0) !== primaryDef.defaultCode && (
+                {primaryDefaultCode !== 0 && getSlotCode(0) !== primaryDefaultCode && (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => onWriteActionSlot(selectedList, 0, primaryDef.defaultCode)}
+                    onClick={() => onWriteActionSlot(selectedList, 0, primaryDefaultCode)}
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-amber-400"
                   >
                     Reset

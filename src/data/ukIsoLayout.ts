@@ -15,6 +15,8 @@ export interface PhysicalKeyDef {
   w: number;
   h: number;
   isIsoEnter?: boolean;
+  /** Optional physical rotation in degrees (used for Alice split layouts) */
+  angle?: number;
   /** One of the 5 hardcoded stabilizer-lockout keys in V509 (20ms reversal cap) */
   isV509Stabilizer?: boolean;
   category: 'alpha' | 'number' | 'fn' | 'mod' | 'nav' | 'punct';
@@ -117,38 +119,87 @@ export const UK_ISO_KEYS: PhysicalKeyDef[] = [
   { keyIdx: 89, col: 14, row: 5, ledIdx: 73, defaultCode: 0x004f0000, domCode: 'ArrowRight',   label: '→',     x: 15.1,  y: 5.2, w: 1,    h: 1, category: 'nav' },
 ];
 
-export type PhysicalLayout = 'iso' | 'ansi';
-
-export const ANSI_KEYS: PhysicalKeyDef[] = UK_ISO_KEYS.filter((k) => k.keyIdx !== 10).map((k) => {
-  if (k.keyIdx === 4) {
-    // Full-width 2.25u ANSI Left Shift
-    return { ...k, x: 0, y: 4.2, w: 2.25, h: 1 };
-  }
-  if (k.keyIdx === 75) {
-    // 1.5u ANSI Backslash above Enter (Row 2, x=13.5..15.0)
-    return { ...k, x: 13.5, y: 2.2, w: 1.5, h: 1, label: '\\', subLabel: '|' };
-  }
-  if (k.keyIdx === 81) {
-    // Horizontal 2.25u ANSI Enter (Row 3, x=12.75..15.0)
-    return { ...k, x: 12.75, y: 3.2, w: 2.25, h: 1, isIsoEnter: false };
-  }
-  return k;
-});
-
-export function getBoardKeys(layout: PhysicalLayout): PhysicalKeyDef[] {
-  return layout === 'ansi' ? ANSI_KEYS : UK_ISO_KEYS;
-}
+export type PhysicalLayout = 'iso' | 'ansi' | 'jis';
 
 export const KEY_BY_IDX = new Map<number, PhysicalKeyDef>(
   UK_ISO_KEYS.map((k) => [k.keyIdx, k])
 );
 
 export interface KnobActionDef {
-  keyIdx: 90 | 91 | 92;
+  keyIdx: number;
   id: 'ccw' | 'cw' | 'press';
   label: string;
   shortLabel: string;
   defaultCode: number;
+}
+
+export interface KnobDef {
+  x: number;
+  y: number;
+  actions: KnobActionDef[];
+}
+
+export interface ScreenDef {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label?: string;
+}
+
+export interface BoardLayoutDef {
+  id: string;
+  physicalLayout: PhysicalLayout;
+  keys: PhysicalKeyDef[];
+  knob?: KnobDef;
+  screen?: ScreenDef;
+  keyByIdx: Map<number, PhysicalKeyDef>;
+  wasdIndices: number[];
+  fpsIndices: number[];
+  alphaIndices: number[];
+  modifierIndices: number[];
+}
+
+const WASD_USAGES = new Set([0x1a, 0x04, 0x16, 0x07]); // W, A, S, D
+const FPS_USAGES = new Set([
+  0x1a, 0x04, 0x16, 0x07, // W, A, S, D
+  0x14, 0x08, 0x15, 0x09, // Q, E, R, F
+  0xe1, 0x2c, 0xe0,       // LShift, Space, LCtrl
+  0x06, 0x19,             // C, V
+]);
+
+export function buildBoardLayoutDef(
+  id: string,
+  keys: PhysicalKeyDef[],
+  physicalLayout: PhysicalLayout = 'iso',
+  knob?: KnobDef,
+  screen?: ScreenDef
+): BoardLayoutDef {
+  const keyByIdx = new Map<number, PhysicalKeyDef>(keys.map((k) => [k.keyIdx, k]));
+  const wasdIndices: number[] = [];
+  const fpsIndices: number[] = [];
+  const alphaIndices: number[] = [];
+  const modifierIndices: number[] = [];
+  for (const k of keys) {
+    const usage = (k.defaultCode >>> 16) & 0xff;
+    const isPlainHid = (k.defaultCode & 0xff00ffff) === 0;
+    if (isPlainHid && WASD_USAGES.has(usage)) wasdIndices.push(k.keyIdx);
+    if (isPlainHid && FPS_USAGES.has(usage)) fpsIndices.push(k.keyIdx);
+    if (k.category === 'alpha') alphaIndices.push(k.keyIdx);
+    if (k.category === 'mod') modifierIndices.push(k.keyIdx);
+  }
+  return {
+    id,
+    physicalLayout,
+    keys,
+    knob,
+    screen,
+    keyByIdx,
+    wasdIndices,
+    fpsIndices,
+    alphaIndices,
+    modifierIndices,
+  };
 }
 
 /** Stock V509 Rotary Encoder keymap indices from flash @ 0x0801E100 (col 15, rows 0..2) */
@@ -162,8 +213,19 @@ export const KNOB_BY_IDX = new Map<number, KnobActionDef>(
   KNOB_ACTIONS.map((k) => [k.keyIdx, k])
 );
 
+const MOD007_V509_ISO_LAYOUT: BoardLayoutDef = buildBoardLayoutDef(
+  'mod007-v509-iso',
+  UK_ISO_KEYS,
+  'iso',
+  { x: 15.1, y: 0, actions: KNOB_ACTIONS }
+);
+
+export function getMod007V509Layout(): BoardLayoutDef {
+  return MOD007_V509_ISO_LAYOUT;
+}
+
 export const WASD_INDICES = [14, 9, 15, 21];
-export const FPS_CLUSTER_INDICES = [14, 9, 15, 21, 20, 26, 27, 4, 41, 5, 28, 34];
+export const FPS_CLUSTER_INDICES = [14, 9, 15, 21, 8, 20, 26, 27, 4, 41, 5, 28, 34];
 export const ALPHA_INDICES = UK_ISO_KEYS.filter((k) => k.category === 'alpha').map((k) => k.keyIdx);
 export const MODIFIER_INDICES = UK_ISO_KEYS.filter((k) => k.category === 'mod').map((k) => k.keyIdx);
 
@@ -205,6 +267,11 @@ const EXTRA_AKKO_CODE_TO_DOM: [number, string][] = [
   [0x00720000, 'F23'],
   [0x00730000, 'F24'],
   [0x00850000, 'NumpadComma'],
+  [0x00870000, 'IntlRo'],
+  [0x00880000, 'KanaMode'],
+  [0x00890000, 'IntlYen'],
+  [0x008a0000, 'Convert'],
+  [0x008b0000, 'NonConvert'],
   [0x00e70000, 'MetaRight'],
 ];
 
@@ -230,6 +297,46 @@ const MAC_ALT_WIN_SWAP_PARTNER: Record<number, number> = {
   23: 17,
 };
 
+const layoutSwapCache = new WeakMap<
+  BoardLayoutDef,
+  { wasd: Map<number, number>; mac: Map<number, number> }
+>();
+
+function getDynamicSwapPartners(boardLayout: BoardLayoutDef) {
+  const cached = layoutSwapCache.get(boardLayout);
+  if (cached) return cached;
+
+  const byCode = new Map<number, number>();
+  for (const k of boardLayout.keys) {
+    if (!byCode.has(k.defaultCode)) byCode.set(k.defaultCode, k.keyIdx);
+  }
+  const wasd = new Map<number, number>();
+  const pairs: readonly [number, number][] = [
+    [0x001a0000, 0x00520000], // W <-> Up
+    [0x00040000, 0x00500000], // A <-> Left
+    [0x00160000, 0x00510000], // S <-> Down
+    [0x00070000, 0x004f0000], // D <-> Right
+  ];
+  for (const [c1, c2] of pairs) {
+    const i1 = byCode.get(c1);
+    const i2 = byCode.get(c2);
+    if (i1 !== undefined && i2 !== undefined) {
+      wasd.set(i1, i2);
+      wasd.set(i2, i1);
+    }
+  }
+  const mac = new Map<number, number>();
+  const winIdx = byCode.get(0x00e30000);
+  const altIdx = byCode.get(0x00e20000);
+  if (winIdx !== undefined && altIdx !== undefined) {
+    mac.set(winIdx, altIdx);
+    mac.set(altIdx, winIdx);
+  }
+  const entry = { wasd, mac };
+  layoutSwapCache.set(boardLayout, entry);
+  return entry;
+}
+
 /**
  * Resolve the W3C KeyboardEvent.code value(s) a physical key emits over USB HID,
  * accounting for base keymap remaps, Mod-Tap/DKS sub-slots, WASD<->Arrow swap, and macOS swap.
@@ -240,21 +347,39 @@ export function resolveKeyDomCodes(
   baseKeymap?: Record<number, number>,
   settings?: { wasdArrowSwap?: boolean; osMode?: 'win' | 'mac' },
   mode?: number,
-  actionSlots?: Record<0 | 1 | 2 | 3, Record<number, number>>
+  actionSlots?: Record<0 | 1 | 2 | 3, Record<number, number>>,
+  boardLayout?: BoardLayoutDef
 ): string[] {
   let effectiveIdx = keyIdx;
-  if (settings?.wasdArrowSwap && WASD_ARROW_SWAP_PARTNER[effectiveIdx] !== undefined) {
-    effectiveIdx = WASD_ARROW_SWAP_PARTNER[effectiveIdx];
+  if (boardLayout) {
+    const swaps = getDynamicSwapPartners(boardLayout);
+    if (settings?.wasdArrowSwap) {
+      const partner = swaps.wasd.get(effectiveIdx);
+      if (partner !== undefined) effectiveIdx = partner;
+    }
+    if (settings?.osMode === 'mac') {
+      const partner = swaps.mac.get(effectiveIdx);
+      if (partner !== undefined) effectiveIdx = partner;
+    }
+  } else {
+    if (settings?.wasdArrowSwap && WASD_ARROW_SWAP_PARTNER[effectiveIdx] !== undefined) {
+      effectiveIdx = WASD_ARROW_SWAP_PARTNER[effectiveIdx];
+    }
+    if (settings?.osMode === 'mac' && MAC_ALT_WIN_SWAP_PARTNER[effectiveIdx] !== undefined) {
+      effectiveIdx = MAC_ALT_WIN_SWAP_PARTNER[effectiveIdx];
+    }
   }
-  if (settings?.osMode === 'mac' && MAC_ALT_WIN_SWAP_PARTNER[effectiveIdx] !== undefined) {
-    effectiveIdx = MAC_ALT_WIN_SWAP_PARTNER[effectiveIdx];
-  }
+
+  const defaultKeyCode =
+    boardLayout?.keyByIdx.get(effectiveIdx)?.defaultCode ??
+    KEY_BY_IDX.get(effectiveIdx)?.defaultCode ??
+    0;
 
   const rawCodes: number[] = [];
   if (mode === 3 && actionSlots) {
     // Mod-Tap: Hold (slot 0) + Tap (slot 1)
     rawCodes.push(
-      actionSlots[0]?.[effectiveIdx] ?? baseKeymap?.[effectiveIdx] ?? KEY_BY_IDX.get(effectiveIdx)?.defaultCode ?? 0,
+      actionSlots[0]?.[effectiveIdx] ?? baseKeymap?.[effectiveIdx] ?? defaultKeyCode,
       actionSlots[1]?.[effectiveIdx] ?? 0
     );
   } else if (mode === 2 && actionSlots) {
@@ -266,7 +391,7 @@ export function resolveKeyDomCodes(
       actionSlots[3]?.[effectiveIdx] ?? 0
     );
   } else {
-    rawCodes.push(baseKeymap?.[effectiveIdx] ?? KEY_BY_IDX.get(effectiveIdx)?.defaultCode ?? 0);
+    rawCodes.push(baseKeymap?.[effectiveIdx] ?? defaultKeyCode);
   }
 
   const out: string[] = [];
@@ -284,7 +409,20 @@ export interface SwitchTypeDef {
   lutIndex: number;
   name: string;
   maxTravelMm: number;
+  /** True for non-magnetic MX mechanical switch mode (ID 0x07 / "机械轴" on hybrid TMR boards) */
+  isMechanical?: boolean;
 }
+
+/** Official Rongyuan/Akko switch ID for mechanical MX switches on hybrid magnetic/TMR boards */
+export const MECHANICAL_SWITCH_ID = 0x07;
+
+export const MECHANICAL_SWITCH_TYPE: SwitchTypeDef = {
+  id: MECHANICAL_SWITCH_ID,
+  lutIndex: -1,
+  name: 'Mechanical Switch',
+  maxTravelMm: 0,
+  isMechanical: true,
+};
 
 export const SWITCH_TYPES: SwitchTypeDef[] = [
   { id: 0x3f, lutIndex: 0, name: 'Akko AstroAim', maxTravelMm: 3.50 },
@@ -296,8 +434,24 @@ export const SWITCH_TYPES: SwitchTypeDef[] = [
   { id: 0x05, lutIndex: 1, name: 'TTC King', maxTravelMm: 3.40 },
 ];
 
-/** Map any alias switch ID written by stock software to its matching entry in SWITCH_TYPES */
+export function isMechanicalSwitch(switchTypeId?: number): boolean {
+  return switchTypeId === MECHANICAL_SWITCH_ID;
+}
+
+/** Return switch profiles selectable in the UI for the connected board */
+export function getSelectableSwitchTypes(
+  supportsMechanicalSwitch: boolean,
+  currentSwitchTypeId?: number
+): SwitchTypeDef[] {
+  if (supportsMechanicalSwitch || currentSwitchTypeId === MECHANICAL_SWITCH_ID) {
+    return [...SWITCH_TYPES, MECHANICAL_SWITCH_TYPE];
+  }
+  return SWITCH_TYPES;
+}
+
+/** Map any alias switch ID written by stock software to its matching entry in SWITCH_TYPES (preserving Mechanical 0x07) */
 export function normalizeSwitchTypeId(id: number): number {
+  if (id === MECHANICAL_SWITCH_ID) return MECHANICAL_SWITCH_ID;
   if (id === 0x00) return 0x18;
   if (SWITCH_TYPES.some((sw) => sw.id === id)) return id;
   if (id === 0x06) return 0x18;
@@ -307,7 +461,24 @@ export function normalizeSwitchTypeId(id: number): number {
 
 export function getSwitchMaxTravelMm(switchTypeId?: number): number {
   const normalized = normalizeSwitchTypeId(switchTypeId ?? 0x18);
+  if (normalized === MECHANICAL_SWITCH_ID) return 3.4;
   return SWITCH_TYPES.find((sw) => sw.id === normalized)?.maxTravelMm ?? 3.4;
+}
+
+const SWITCH_SHORT_LABELS: Record<number, string> = {
+  0x3f: 'AstroAim',
+  0x18: 'Astrolink',
+  0x01: 'Jade',
+  0x02: 'Jade Pro',
+  0x03: 'Jade Gm',
+  0x04: 'Uranus',
+  0x05: 'King',
+  [MECHANICAL_SWITCH_ID]: 'MECH',
+};
+
+export function getSwitchShortLabel(switchTypeId?: number): string {
+  const normalized = normalizeSwitchTypeId(switchTypeId ?? 0x18);
+  return SWITCH_SHORT_LABELS[normalized] ?? 'Astrolink';
 }
 
 export const POLLING_RATES = [
@@ -803,10 +974,24 @@ export function formatAkkoKeycode(code: number, osLayoutMap?: Map<string, string
     const u1 = (code >>> 8) & 0xff;
     const u2 = (code >>> 16) & 0xff;
     const u3 = (code >>> 24) & 0xff;
-    const parts = [u1, u2, u3]
-      .filter((u) => u !== 0)
-      .map((u) => MOD_USAGE_LABELS[u] ?? formatAkkoKeycode(u << 16, osLayoutMap));
-    if (parts.length > 1) return parts.join('+');
+    const rawUsages = [u1, u2, u3].filter((u) => u !== 0);
+    if (rawUsages.length >= 2) {
+      const formatSingleUsage = (u: number): string => {
+        if (MOD_USAGE_LABELS[u]) return MOD_USAGE_LABELS[u];
+        const singleCode = u << 16;
+        const singleDom = AKKO_CODE_TO_DOM.get(singleCode);
+        if (singleDom && osLayoutMap) {
+          const mapped = osLayoutMap.get(singleDom);
+          if (mapped && mapped.trim().length > 0) {
+            return mapped.length === 1 ? mapped.toUpperCase() : mapped;
+          }
+        }
+        const singleMatch = REMAP_KEYCODES.find((k) => k.code === singleCode);
+        if (singleMatch) return singleMatch.label;
+        return `HID 0x${u.toString(16).toUpperCase().padStart(2, '0')}`;
+      };
+      return rawUsages.map(formatSingleUsage).join('+');
+    }
     if (u2 !== 0) return `HID 0x${u2.toString(16).toUpperCase().padStart(2, '0')}`;
   }
   return `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
@@ -815,9 +1000,27 @@ export function formatAkkoKeycode(code: number, osLayoutMap?: Map<string, string
 export const UNITS_PER_MM = 200;
 export const TRAVEL_STEP_OPTIONS = [1, 2, 5, 10, 20] as const;
 export const TRAVEL_SHIFT_MULTIPLIERS = [2, 5, 10, 20] as const;
-export const unitsToMm = (units: number): number => Math.round((units / UNITS_PER_MM) * 1000) / 1000;
-export const mmToUnits = (mm: number): number => Math.round(mm * UNITS_PER_MM);
-export const formatUnitsMm = (units: number, alwaysThreeDecimals = false): string => {
-  const mm = unitsToMm(units);
-  return alwaysThreeDecimals || Math.round(units) % 2 !== 0 ? mm.toFixed(3) : mm.toFixed(2);
+
+export function getTravelStepOptions(unitsPerMm = UNITS_PER_MM): readonly number[] {
+  if (unitsPerMm >= 1000) return [1, 5, 10, 50, 100];
+  if (unitsPerMm === 200) return TRAVEL_STEP_OPTIONS;
+  if (unitsPerMm === 100) return [1, 2, 5, 10];
+  return [1, 2, 5];
+}
+
+export const unitsToMm = (units: number, unitsPerMm = UNITS_PER_MM): number =>
+  Math.round((units / unitsPerMm) * 1000) / 1000;
+
+export const mmToUnits = (mm: number, unitsPerMm = UNITS_PER_MM): number =>
+  Math.round(mm * unitsPerMm);
+
+export const formatUnitsMm = (
+  units: number,
+  alwaysThreeDecimals = false,
+  unitsPerMm = UNITS_PER_MM
+): string => {
+  const mm = unitsToMm(units, unitsPerMm);
+  if (unitsPerMm <= 10) return mm.toFixed(1);
+  if (unitsPerMm <= 100) return mm.toFixed(2);
+  return alwaysThreeDecimals || Math.round(mm * 1000) % 10 !== 0 ? mm.toFixed(3) : mm.toFixed(2);
 };
