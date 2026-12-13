@@ -4,6 +4,8 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.0] - 2026-12-13
+
 ### Added
 - **Tester Guide (`TESTING.md`), GitHub Issue Forms & In-App Report Issue Button:** Added a tester-facing checklist and GitHub issue walkthrough in `TESTING.md`, structured `.github/ISSUE_TEMPLATE/` forms (`keyboard-test-report.yml`, `bug-report.yml`, `config.yml`), and an in-app **Report Issue** button in both the sidebar footer and **About** panel (`buildGitHubIssueUrl`) that auto-prefills the connected keyboard's model, `dev_id`, firmware version, `VID:PID`, connection mode, and runtime mode.
 - **Launch Update Popup, In-App Changelog Viewer & About Update Indicator:** Automatically shows an animated **Update Available** modal (`UpdateModal`) on app launch whenever a newer Desktop, Web App, or Helper version is detected, displaying the version transition and formatted GitHub release changelog (with the boilerplate download-table preamble stripped), dismissible via the top-right **X** button, a per-version **"Don't ask me again"** button (skips only that release version), or an **Update** button (with inline download/install progress for Desktop). Added a **Changelog** button and download progress bar to **About**, added a static circle update indicator dot on the **About** sidebar tab when an update is available, and consolidated Updates into **About** by removing the duplicate Updates card from **App Settings**.
