@@ -64,6 +64,7 @@ interface DksEditorProps {
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
   onHydrateDksKey?: (keyIdx: number) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
@@ -159,6 +160,7 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   onWriteActionSlot,
   onHydrateDksKey,
   onRestoreDefaultBaseKeys,
+  onRunHistoryGroup,
   onHoverFeature,
 }) => {
   const [draftShallow, setDraftShallow] = useState<number | null>(null);
@@ -375,63 +377,80 @@ export const DksEditor: React.FC<DksEditorProps> = ({
   const applyPreset = async (kind: 'walkSprint' | 'doubleTap' | 'tapHold' | 'clear') => {
     if (!primaryCfg || selectedList.length === 0) return;
 
-    if (kind === 'clear') {
-      await onUpdateKeys(selectedList, {
-        dksActions: [0, 0, 0, 0],
-      });
-      for (const s of [1, 2, 3] as const) {
-        if (getSlotCode(s) !== 0) {
-          await onWriteActionSlot(selectedList, s, 0);
+    const label =
+      kind === 'clear'
+        ? 'Clear DKS bindings'
+        : kind === 'walkSprint'
+          ? 'Apply Walk / Sprint DKS preset'
+          : kind === 'doubleTap'
+            ? 'Apply Double Tap DKS preset'
+            : 'Apply Light Tap / Deep Hold DKS preset';
+
+    const execute = async () => {
+      if (kind === 'clear') {
+        await onUpdateKeys(selectedList, {
+          dksActions: [0, 0, 0, 0],
+        });
+        for (const s of [1, 2, 3] as const) {
+          if (getSlotCode(s) !== 0) {
+            await onWriteActionSlot(selectedList, s, 0);
+          }
         }
+        return;
       }
-      return;
-    }
 
-    await unpairSocdPartnersIfNeeded();
+      await unpairSocdPartnersIfNeeded();
 
-    const baseCode = getSlotCode(0) || primaryDefaultCode;
-    if (getSlotCode(0) === 0 && baseCode !== 0) {
-      await onWriteActionSlot(selectedList, 0, baseCode);
-    }
+      const baseCode = getSlotCode(0) || primaryDefaultCode;
+      if (getSlotCode(0) === 0 && baseCode !== 0) {
+        await onWriteActionSlot(selectedList, 0, baseCode);
+      }
 
-    if (kind === 'walkSprint') {
-      await onWriteActionSlot(selectedList, 1, DKS_PRESETS.WALK_SPRINT.slot1Code);
-      await onUpdateKeys(selectedList, {
-        mode: 2,
-        rtEnabled: false,
-        socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(
-          mmToUnits(DKS_PRESETS.WALK_SPRINT.dksActuationMm, unitsPerMm),
-          maxShallowUnits
-        ),
-        dksActions: [...DKS_PRESETS.WALK_SPRINT.dksActions],
-      });
-    } else if (kind === 'doubleTap') {
-      await onUpdateKeys(selectedList, {
-        mode: 2,
-        rtEnabled: false,
-        socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(
-          mmToUnits(DKS_PRESETS.DOUBLE_TAP.dksActuationMm, unitsPerMm),
-          maxShallowUnits
-        ),
-        dksActions: [...DKS_PRESETS.DOUBLE_TAP.dksActions],
-      });
+      if (kind === 'walkSprint') {
+        await onWriteActionSlot(selectedList, 1, DKS_PRESETS.WALK_SPRINT.slot1Code);
+        await onUpdateKeys(selectedList, {
+          mode: 2,
+          rtEnabled: false,
+          socdPartnerIdx: 0xff,
+          dksActuationUnits: Math.min(
+            mmToUnits(DKS_PRESETS.WALK_SPRINT.dksActuationMm, unitsPerMm),
+            maxShallowUnits
+          ),
+          dksActions: [...DKS_PRESETS.WALK_SPRINT.dksActions],
+        });
+      } else if (kind === 'doubleTap') {
+        await onUpdateKeys(selectedList, {
+          mode: 2,
+          rtEnabled: false,
+          socdPartnerIdx: 0xff,
+          dksActuationUnits: Math.min(
+            mmToUnits(DKS_PRESETS.DOUBLE_TAP.dksActuationMm, unitsPerMm),
+            maxShallowUnits
+          ),
+          dksActions: [...DKS_PRESETS.DOUBLE_TAP.dksActions],
+        });
+      } else {
+        const slot1 = getSlotCode(1) || DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.slot1Code;
+        if (getSlotCode(1) === 0) {
+          await onWriteActionSlot(selectedList, 1, slot1);
+        }
+        await onUpdateKeys(selectedList, {
+          mode: 2,
+          rtEnabled: false,
+          socdPartnerIdx: 0xff,
+          dksActuationUnits: Math.min(
+            mmToUnits(DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActuationMm, unitsPerMm),
+            maxShallowUnits
+          ),
+          dksActions: [...DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActions],
+        });
+      }
+    };
+
+    if (onRunHistoryGroup) {
+      await onRunHistoryGroup(label, execute);
     } else {
-      const slot1 = getSlotCode(1) || DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.slot1Code;
-      if (getSlotCode(1) === 0) {
-        await onWriteActionSlot(selectedList, 1, slot1);
-      }
-      await onUpdateKeys(selectedList, {
-        mode: 2,
-        rtEnabled: false,
-        socdPartnerIdx: 0xff,
-        dksActuationUnits: Math.min(
-          mmToUnits(DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActuationMm, unitsPerMm),
-          maxShallowUnits
-        ),
-        dksActions: [...DKS_PRESETS.LIGHT_TAP_DEEP_HOLD.dksActions],
-      });
+      await execute();
     }
   };
 

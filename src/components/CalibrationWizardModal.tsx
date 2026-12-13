@@ -10,6 +10,7 @@ import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 interface CalibrationWizardModalProps {
   open: boolean;
   isSimulator: boolean;
+  demoInteractiveInput?: boolean;
   osLayoutMap: Map<string, string>;
   boardLayout?: BoardLayoutDef;
   requiresCalibrationWarning?: boolean;
@@ -54,6 +55,7 @@ function buildIsoEnterPath(w: number, h: number, cutX: number, cutY: number): st
 export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
   open,
   isSimulator,
+  demoInteractiveInput = false,
   osLayoutMap,
   boardLayout,
   requiresCalibrationWarning = false,
@@ -211,9 +213,9 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
     };
   }, [open, step, recordAdcSample, pollIntervalMs]);
 
-  // Demo Mode helper: allow physical keyboard presses to simulate bottoming out keys in the wizard
+  // Demo Mode helper: only read physical keyboard presses when user opted into Interactive Demo input
   useEffect(() => {
-    if (!open || step !== 'bottom' || !isSimulator) return;
+    if (!open || step !== 'bottom' || !isSimulator || !demoInteractiveInput) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const match = boardKeysRef.current.find((k) => k.domCode === e.code);
       if (!match) return;
@@ -230,7 +232,7 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, step, isSimulator]);
+  }, [open, step, isSimulator, demoInteractiveInput]);
 
   const handleStartWizard = async () => {
     setErrMsg(null);
@@ -483,7 +485,9 @@ export const CalibrationWizardModal: React.FC<CalibrationWizardModalProps> = ({
                 </span>
                 <span className="ml-2 text-[11px] text-zinc-400">
                   {isSimulator
-                    ? '(Demo Mode: press keys on your keyboard or click keycaps below)'
+                    ? demoInteractiveInput
+                      ? '(Demo Interactive: press keys on your keyboard or click keycaps below)'
+                      : '(Demo Sandbox: click keycaps below to simulate bottom-out, or enable Demo: My Keyboard)'
                     : '(Green = full bottom-out recorded)'}
                 </span>
               </div>

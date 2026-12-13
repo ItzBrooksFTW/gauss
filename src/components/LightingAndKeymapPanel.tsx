@@ -66,6 +66,8 @@ interface LightingPanelProps {
   paintBrushActive: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  undoLabel?: string | null;
+  redoLabel?: string | null;
   onUndo: () => Promise<void>;
   onRedo: () => Promise<void>;
   onChangeBrushColor: (c: RgbColor) => void;
@@ -146,6 +148,8 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   paintBrushActive,
   canUndo,
   canRedo,
+  undoLabel,
+  redoLabel,
   onUndo,
   onRedo,
   onChangeBrushColor,
@@ -239,6 +243,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const colorSourcePill = useSlidingIndicator(profileIndicator.colorSource, [
     profileIndicator.enabled,
     lightingSubTab,
+    profileIndicator.targetMode,
   ]);
 
   useEffect(() => {
@@ -657,15 +662,15 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               <div>
                 <h3 className="text-sm font-semibold text-zinc-100">Per-Key RGB Painter</h3>
                 <p className="text-[11px] text-zinc-400">
-                  Pick a color and either <strong>paint directly across keys</strong> with the brush, or select keys
-                  above and click <strong>Paint Selected</strong>.
+                  Pick a color and either <strong>paint directly across keys</strong> with the brush (right-click to
+                  clear), or select keys above and click <strong>Paint Selected</strong>.
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
-                <Tooltip content="Undo last per-key RGB edit (Ctrl+Z)">
+                <Tooltip content={canUndo && undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}>
                   <button
                     type="button"
                     disabled={busy || !canUndo}
@@ -675,7 +680,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                     <Undo2 className="h-3.5 w-3.5" /> Undo
                   </button>
                 </Tooltip>
-                <Tooltip content="Redo per-key RGB edit (Ctrl+Y)">
+                <Tooltip content={canRedo && redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}>
                   <button
                     type="button"
                     disabled={busy || !canRedo}
@@ -687,7 +692,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 </Tooltip>
               </div>
 
-              <Tooltip content="Click and drag directly across keys on the keyboard above to paint them live">
+              <Tooltip content="Left-click and drag across keys to paint them live; right-click and drag to clear colors">
                 <button
                   type="button"
                   onClick={onTogglePaintBrush}
@@ -999,7 +1004,9 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 [
                   { id: 'savedProfiles', label: 'Saved Profile Colors' },
                   { id: 'perProfile', label: 'Custom Per-Profile' },
-                  { id: 'static', label: 'Static Color' },
+                  ...(profileIndicator.targetMode === 'profileKeys'
+                    ? [{ id: 'static', label: 'Static Color' }]
+                    : []),
                 ] as { id: ProfileIndicatorColorSource; label: string }[]
               ).map((opt) => {
                 const active = profileIndicator.colorSource === opt.id;
@@ -1100,48 +1107,58 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               </div>
             )}
 
-            {profileIndicator.colorSource === 'static' && (
-              <div className="animate-panel-in mt-3 space-y-2">
-                <div className="text-[11px] text-zinc-400">
-                  Single static LED color shown on whichever profile key is currently active:
+            {profileIndicator.colorSource === 'static' && (() => {
+              const staticSwatches = BRUSH_SWATCHES.filter((s) => s.name !== 'Dim' && s.name !== 'Off');
+              const staticMatchesSwatch = staticSwatches.some(
+                (s) =>
+                  profileIndicator.staticColor.r === s.color.r &&
+                  profileIndicator.staticColor.g === s.color.g &&
+                  profileIndicator.staticColor.b === s.color.b
+              );
+              return (
+                <div className="animate-panel-in mt-3 space-y-2">
+                  <div className="text-[11px] text-zinc-400">
+                    Single static LED color shown on whichever profile key is currently active:
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {staticSwatches.map((s) => {
+                      const hex = rgbToHex(s.color.r, s.color.g, s.color.b);
+                      const active =
+                        profileIndicator.staticColor.r === s.color.r &&
+                        profileIndicator.staticColor.g === s.color.g &&
+                        profileIndicator.staticColor.b === s.color.b;
+                      return (
+                        <button
+                          key={s.name}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void onUpdateProfileIndicator({ staticColor: { ...s.color } })}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition active:scale-95 ${
+                            active
+                              ? 'border-amber-400 bg-zinc-800 text-zinc-100'
+                              : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/20"
+                            style={{ backgroundColor: hex }}
+                          />
+                          {s.name}
+                        </button>
+                      );
+                    })}
+                    <StudioColorPicker
+                      value={profileIndicator.staticColor}
+                      disabled={busy}
+                      active={!staticMatchesSwatch}
+                      label="Custom"
+                      ariaLabel="Static profile indicator color"
+                      onCommit={(c) => void onUpdateProfileIndicator({ staticColor: c })}
+                    />
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {BRUSH_SWATCHES.filter((s) => s.name !== 'Dim' && s.name !== 'Off').map((s) => {
-                    const hex = rgbToHex(s.color.r, s.color.g, s.color.b);
-                    const active =
-                      profileIndicator.staticColor.r === s.color.r &&
-                      profileIndicator.staticColor.g === s.color.g &&
-                      profileIndicator.staticColor.b === s.color.b;
-                    return (
-                      <button
-                        key={s.name}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void onUpdateProfileIndicator({ staticColor: { ...s.color } })}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition active:scale-95 ${
-                          active
-                            ? 'border-amber-400 bg-zinc-800 text-zinc-100'
-                            : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
-                        }`}
-                      >
-                        <span
-                          className="h-2.5 w-2.5 rounded-full border border-white/20"
-                          style={{ backgroundColor: hex }}
-                        />
-                        {s.name}
-                      </button>
-                    );
-                  })}
-                  <StudioColorPicker
-                    value={profileIndicator.staticColor}
-                    disabled={busy}
-                    label="Custom"
-                    ariaLabel="Static profile indicator color"
-                    onCommit={(c) => void onUpdateProfileIndicator({ staticColor: c })}
-                  />
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       </div>

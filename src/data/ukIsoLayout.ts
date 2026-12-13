@@ -465,6 +465,22 @@ export function getSwitchMaxTravelMm(switchTypeId?: number): number {
   return SWITCH_TYPES.find((sw) => sw.id === normalized)?.maxTravelMm ?? 3.4;
 }
 
+const SWITCH_SHORT_LABELS: Record<number, string> = {
+  0x3f: 'AstroAim',
+  0x18: 'Astrolink',
+  0x01: 'Jade',
+  0x02: 'Jade Pro',
+  0x03: 'Jade Gm',
+  0x04: 'Uranus',
+  0x05: 'King',
+  [MECHANICAL_SWITCH_ID]: 'MECH',
+};
+
+export function getSwitchShortLabel(switchTypeId?: number): string {
+  const normalized = normalizeSwitchTypeId(switchTypeId ?? 0x18);
+  return SWITCH_SHORT_LABELS[normalized] ?? 'Astrolink';
+}
+
 export const POLLING_RATES = [
   { code: 0, hz: 8000, short: '8K', label: '8000 Hz', ms: '0.125 ms' },
   { code: 1, hz: 4000, short: '4K', label: '4000 Hz', ms: '0.25 ms' },

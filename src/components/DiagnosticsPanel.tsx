@@ -10,6 +10,7 @@ import { Tooltip } from './Tooltip';
 interface DiagnosticsPanelProps {
   snapshot: KeyboardSnapshot;
   isSimulator: boolean;
+  demoInteractiveInput?: boolean;
   selectedKeyIdx?: number;
   lastTravelEvent: { keyIdx: number; seq: number; ts: number } | null;
   liveTravel: Record<number, number>;
@@ -39,6 +40,7 @@ const SCOPE_WINDOW_MS = 2600;
 export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   snapshot,
   isSimulator,
+  demoInteractiveInput = false,
   selectedKeyIdx,
   lastTravelEvent,
   liveTravel,
@@ -746,6 +748,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
       <CalibrationWizardModal
         open={wizardOpen}
         isSimulator={isSimulator}
+        demoInteractiveInput={demoInteractiveInput}
         osLayoutMap={osLayoutMap}
         boardLayout={boardLayout}
         requiresCalibrationWarning={snapshot.info.capabilities?.requiresCalibrationWarning ?? false}
@@ -762,6 +765,8 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
       </div>
 
       <PerformanceDebugTools
+        isSimulator={isSimulator}
+        demoInteractiveInput={demoInteractiveInput}
         osLayoutMap={osLayoutMap}
         boardLayout={boardLayout}
         slots={snapshot.slots}

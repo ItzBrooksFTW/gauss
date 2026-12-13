@@ -35,7 +35,7 @@ interface MatrixGridFallbackProps {
   ledPowerOff?: boolean;
   perKeyRgb: Record<number, RgbColor>;
   paintBrushActive?: boolean;
-  onPaintKey?: (keyIdx: number) => void;
+  onPaintKey?: (keyIdx: number, clear?: boolean) => void;
   onPaintStrokeEnd?: () => void;
   selectedKeys: Set<number>;
   maxSelect?: number;
@@ -69,7 +69,7 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<FallbackViewMode>('grid');
   const [search, setSearch] = useState('');
-  const [isPainting, setIsPainting] = useState(false);
+  const [paintMode, setPaintMode] = useState<'paint' | 'erase' | null>(null);
 
   const viewPill = useSlidingIndicator(viewMode);
   const unitsPerMm = info.travelMultiplier ?? 200;
@@ -112,11 +112,19 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
     keyIdx: number
   ) => {
     if (paintBrushActive && activeTab === 'lighting' && onPaintKey) {
+      if (e.button === 2) {
+        e.preventDefault();
+        setPaintMode('erase');
+        onPaintKey(keyIdx, true);
+        return;
+      }
+      if (e.button !== 0) return;
       e.preventDefault();
-      setIsPainting(true);
+      setPaintMode('paint');
       onPaintKey(keyIdx);
       return;
     }
+    if (e.button !== 0) return;
     const additive = maxSelect !== 1 && (e.ctrlKey || e.metaKey || e.shiftKey);
     if (additive && maxSelect !== undefined && !selectedKeys.has(keyIdx) && selectedKeys.size >= maxSelect) {
       return;
@@ -125,8 +133,8 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
   };
 
   const handleSlotPointerEnter = (keyIdx: number) => {
-    if (isPainting && paintBrushActive && activeTab === 'lighting' && onPaintKey) {
-      onPaintKey(keyIdx);
+    if (paintMode && paintBrushActive && activeTab === 'lighting' && onPaintKey) {
+      onPaintKey(keyIdx, paintMode === 'erase');
     }
   };
 
@@ -191,14 +199,17 @@ export const MatrixGridFallback: React.FC<MatrixGridFallbackProps> = ({
   };
 
   const endPaint = () => {
-    if (isPainting) {
-      setIsPainting(false);
+    if (paintMode) {
+      setPaintMode(null);
       onPaintStrokeEnd?.();
     }
   };
 
   return (
     <div
+      onContextMenu={(e) => {
+        if (paintBrushActive && activeTab === 'lighting') e.preventDefault();
+      }}
       onPointerUp={endPaint}
       onPointerLeave={endPaint}
       className="animate-panel-in rounded-2xl border border-zinc-800/90 bg-[#0c0f16]/95 p-3.5 shadow-xl"

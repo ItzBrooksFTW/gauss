@@ -318,6 +318,10 @@ export interface KeyboardTransport {
   readLiveAdcSnapshot(): Promise<Record<number, number>>;
   readLiveTravelSnapshot(): Promise<Record<number, number>>;
 
+  // Optional Demo Mode telemetry controls (present only on simulator transports)
+  setDemoInteractiveMode?(interactive: boolean): void;
+  setDemoKeyPressed?(keyIdx: number, pressed: boolean): void;
+
   // Calibration & recovery
   setTopCalibration(active: boolean): Promise<void>;
   setBottomCalibration(active: boolean): Promise<void>;

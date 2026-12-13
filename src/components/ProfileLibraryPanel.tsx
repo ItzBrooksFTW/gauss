@@ -96,6 +96,7 @@ interface ProfileLibraryPanelProps {
   autoProfileConfig: AutoProfileConfig;
   hasNative: boolean;
   isDesktop: boolean;
+  isSimulator?: boolean;
   busy: boolean;
   busyTask: string | null;
   onSwitchOnboardProfile: (slot: 0 | 1 | 2 | 3) => Promise<void>;
@@ -206,6 +207,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
   autoProfileConfig,
   hasNative,
   isDesktop,
+  isSimulator = false,
   busy,
   busyTask,
   onSwitchOnboardProfile,
@@ -786,8 +788,18 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
                 <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-400">
                   {library.profiles.length} saved
                 </span>
-                <span className="hidden rounded-full border border-zinc-800/80 bg-zinc-950/70 px-2 py-0.5 font-mono text-[9.5px] text-zinc-500 sm:inline-block">
-                  {hasNative ? '%APPDATA%\\Gauss' : 'Browser Storage'}
+                <span
+                  className={`hidden rounded-full border px-2 py-0.5 font-mono text-[9.5px] sm:inline-block ${
+                    isSimulator
+                      ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                      : 'border-zinc-800/80 bg-zinc-950/70 text-zinc-500'
+                  }`}
+                >
+                  {isSimulator
+                    ? 'Demo Sandbox (In-Memory)'
+                    : hasNative
+                      ? '%APPDATA%\\Gauss'
+                      : 'Browser Storage'}
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
@@ -1317,6 +1329,7 @@ export const ProfileLibraryPanel: React.FC<ProfileLibraryPanelProps> = ({
         config={autoProfileConfig}
         hasNative={hasNative}
         isDesktop={isDesktop}
+        isSimulator={isSimulator}
         maxProfiles={maxProfiles}
         onChangeConfig={onChangeAutoProfileConfig}
         onNotify={onNotify}

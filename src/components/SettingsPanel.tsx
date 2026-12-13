@@ -31,6 +31,7 @@ interface SettingsPanelProps {
   unitsPerMm?: number;
   maxProfiles?: number;
   connectionType?: ConnectionType;
+  isSimulator?: boolean;
   allowBootloader?: boolean;
   supportsPollingRate?: boolean;
   supportsRtStabilizer?: boolean;
@@ -52,6 +53,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   unitsPerMm = 200,
   maxProfiles = 4,
   connectionType = 'usb',
+  isSimulator = false,
   allowBootloader = true,
   supportsPollingRate = true,
   supportsRtStabilizer = true,
@@ -385,7 +387,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </div>
           )}
 
-          {allowBootloader ? (
+          {!isSimulator && (allowBootloader ? (
             !confirmBoot ? (
               <button
                 disabled={busy}
@@ -423,7 +425,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-500">
               Config-only mode: bootloader &amp; firmware flashing commands are disabled for this board profile.
             </div>
-          )}
+          ))}
         </div>
       </div>
     </div>

@@ -56,6 +56,7 @@ interface PerformancePanelProps {
   onChangeTravelShiftMultiplier: (mult: number) => void;
   onUpdateKeys: (indices: number[], patch: Partial<Omit<KeyHallConfig, 'keyIdx'>>) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
@@ -87,6 +88,7 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
   onChangeTravelShiftMultiplier,
   onUpdateKeys,
   onRestoreDefaultBaseKeys,
+  onRunHistoryGroup,
   onHoverFeature,
 }) => {
   const stepOptions = getTravelStepOptions(unitsPerMm);
@@ -295,9 +297,16 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
       };
       if (supportsTopDeadzone) patch.topDeadzoneUnits = 0;
       if (supportsSnapKey) patch.socdPartnerIdx = 0xff;
-      await onUpdateKeys(targetList, patch);
-      if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
-        await onRestoreDefaultBaseKeys(modTapIndices);
+      const executeReset = async () => {
+        await onUpdateKeys(targetList, patch);
+        if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
+          await onRestoreDefaultBaseKeys(modTapIndices);
+        }
+      };
+      if (onRunHistoryGroup) {
+        await onRunHistoryGroup('Reset keys to default actuation', executeReset);
+      } else {
+        await executeReset();
       }
     }
   };
@@ -923,7 +932,11 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({
           </div>
 
           {supportsSwitchTypes && (
-            <div className={`rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition duration-150 hover:border-zinc-700/90 ${disabledCardClass}`}>
+            <div
+              onMouseEnter={() => onHoverFeature?.('switch')}
+              onMouseLeave={() => onHoverFeature?.(null)}
+              className={`rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-3.5 transition duration-150 hover:border-zinc-700/90 ${disabledCardClass}`}
+            >
               <div className="mb-2 flex items-center justify-between text-xs">
                 <Tooltip
                   content={

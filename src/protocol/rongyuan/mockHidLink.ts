@@ -52,6 +52,11 @@ export interface MockRongyuanOptions {
   fwVersionNum?: number;
 }
 
+export interface MockHidLink extends HidLink {
+  setDemoInteractiveMode(interactive: boolean): void;
+  setDemoKeyPressed(keyIdx: number, pressed: boolean): void;
+}
+
 /**
  * In-memory Rongyuan HID firmware emulator implementing HidLink.
  * Validates Bit7 / Bit8 checksums and responds to real RongyuanConfigTransport packets so
@@ -60,7 +65,7 @@ export interface MockRongyuanOptions {
 export function createMockRongyuanHidLink(
   profile: RongyuanBoardProfile = AKKO_5087V5_HE_3900,
   opts?: MockRongyuanOptions
-): HidLink {
+): MockHidLink {
   const precisionCode = opts?.classZPrecisionCode ?? 2; // 2 = 0.001mm (1000 units/mm) for class Z testing
   const fwVersionNum = opts?.fwVersionNum ?? 0x0502;
   const travelMultiplier = profile.capabilities.classZ
@@ -77,6 +82,12 @@ export function createMockRongyuanHidLink(
   let reportHandler: (bytes: Uint8Array) => void = () => {};
   let lastReply: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
   let streamTimer: ReturnType<typeof setInterval> | null = null;
+  let rampTimer: ReturnType<typeof setInterval> | null = null;
+  let streamRequested = false;
+  let demoInteractive = false;
+  let autoPrevKeyIdx = -1;
+  const interactivePressed = new Set<number>();
+  const interactiveTravel: Record<number, number> = {};
   let bottomCalActive = false;
   let calTick = 0;
 
@@ -235,42 +246,96 @@ export function createMockRongyuanHidLink(
     }
   };
 
-  const stopStream = () => {
+  const emitTravelReport = (keyIdx: number, travelUnits: number) => {
+    const report = new Uint8Array(64);
+    report[0] = 0x1b;
+    report[1] = travelUnits & 0xff;
+    report[2] = (travelUnits >> 8) & 0xff;
+    report[3] = keyIdx & 0xff;
+    reportHandler(report);
+  };
+
+  const stopRamp = () => {
+    if (rampTimer !== null) {
+      clearInterval(rampTimer);
+      rampTimer = null;
+    }
+  };
+
+  const stopAutoStream = () => {
     if (streamTimer !== null) {
       clearInterval(streamTimer);
       streamTimer = null;
     }
+    if (autoPrevKeyIdx !== -1) {
+      emitTravelReport(autoPrevKeyIdx, 0);
+      autoPrevKeyIdx = -1;
+    }
   };
 
-  const startStream = () => {
-    stopStream();
+  const stopStream = () => {
+    streamRequested = false;
+    stopAutoStream();
+    stopRamp();
+  };
+
+  const startAutoStream = () => {
+    stopAutoStream();
+    if (!streamRequested || demoInteractive) return;
     const demoKeys = slots.filter(
       (s) => s.hidUsage === 0x1a || s.hidUsage === 0x04 || s.hidUsage === 0x16 || s.hidUsage === 0x07
     );
     const pool = demoKeys.length > 0 ? demoKeys : slots.slice(0, 4);
     const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    let prevKeyIdx = -1;
+    autoPrevKeyIdx = -1;
     streamTimer = setInterval(() => {
       if (!opened || pool.length === 0) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const phase = ((nowMs - startMs) / 1000) * 4.2; // ~1.5s smooth press+rest cycle per key
       const target = pool[Math.floor(phase / (Math.PI * 2)) % pool.length];
-      if (prevKeyIdx !== -1 && prevKeyIdx !== target.keyIdx) {
-        const zeroReport = new Uint8Array(64);
-        zeroReport[0] = 0x1b;
-        zeroReport[3] = prevKeyIdx & 0xff;
-        reportHandler(zeroReport);
+      if (autoPrevKeyIdx !== -1 && autoPrevKeyIdx !== target.keyIdx) {
+        emitTravelReport(autoPrevKeyIdx, 0);
       }
-      prevKeyIdx = target.keyIdx;
+      autoPrevKeyIdx = target.keyIdx;
       const wave = Math.max(0, Math.sin(phase));
       const travelUnits = Math.round(wave * profile.travelSetting.maxTravelMm * travelMultiplier);
-      const report = new Uint8Array(64);
-      report[0] = 0x1b;
-      report[1] = travelUnits & 0xff;
-      report[2] = (travelUnits >> 8) & 0xff;
-      report[3] = target.keyIdx & 0xff;
-      reportHandler(report);
+      emitTravelReport(target.keyIdx, travelUnits);
+    }, 16);
+  };
+
+  const startStream = () => {
+    streamRequested = true;
+    if (!demoInteractive) startAutoStream();
+  };
+
+  const ensureRampLoop = () => {
+    if (rampTimer !== null) return;
+    const maxUnits = Math.max(10, Math.round(profile.travelSetting.maxTravelMm * travelMultiplier));
+    const step = Math.max(10, Math.round(maxUnits / 3));
+    rampTimer = setInterval(() => {
+      if (!opened) {
+        stopRamp();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      let anyMoving = false;
+      const keysToCheck = new Set<number>(interactivePressed);
+      for (const [k, v] of Object.entries(interactiveTravel)) {
+        if (v > 0) keysToCheck.add(Number(k));
+      }
+      for (const keyIdx of keysToCheck) {
+        const cur = interactiveTravel[keyIdx] ?? 0;
+        const target = interactivePressed.has(keyIdx) ? maxUnits : 0;
+        if (cur === target) continue;
+        const next = cur < target ? Math.min(target, cur + step) : Math.max(target, cur - step);
+        interactiveTravel[keyIdx] = next;
+        if (streamRequested) emitTravelReport(keyIdx, next);
+        if (next !== target) anyMoving = true;
+      }
+      if (!anyMoving && interactivePressed.size === 0) {
+        stopRamp();
+      }
     }, 16);
   };
 
@@ -642,8 +707,40 @@ export function createMockRongyuanHidLink(
       }
     },
 
+    setDemoInteractiveMode(interactive) {
+      if (demoInteractive === interactive) return;
+      demoInteractive = interactive;
+      interactivePressed.clear();
+      if (interactive) {
+        stopAutoStream();
+      } else {
+        stopRamp();
+        for (const [k, v] of Object.entries(interactiveTravel)) {
+          if (v > 0) {
+            const idx = Number(k);
+            interactiveTravel[idx] = 0;
+            if (streamRequested) emitTravelReport(idx, 0);
+          }
+        }
+        if (streamRequested) startAutoStream();
+      }
+    },
+
+    setDemoKeyPressed(keyIdx, pressed) {
+      if (!demoInteractive || !opened) return;
+      if (pressed) {
+        if (interactivePressed.has(keyIdx)) return;
+        interactivePressed.add(keyIdx);
+      } else {
+        interactivePressed.delete(keyIdx);
+      }
+      ensureRampLoop();
+    },
+
     async close() {
       stopStream();
+      interactivePressed.clear();
+      demoInteractive = false;
       opened = false;
     },
   };
@@ -653,11 +750,16 @@ export function createMockRongyuanHidLink(
  * In-memory legacy `yc3121` (`CommonKbYc500`) HID emulator implementing HidLink
  * so Demo Mode exercises the real Yc3121ConfigTransport end-to-end.
  */
-export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink {
+export function createMockYc3121HidLink(profile: RongyuanBoardProfile): MockHidLink {
   let opened = false;
   let reportHandler: (bytes: Uint8Array) => void = () => {};
   let lastReply: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
   let streamTimer: ReturnType<typeof setInterval> | null = null;
+  let rampTimer: ReturnType<typeof setInterval> | null = null;
+  let streamRequested = false;
+  let demoInteractive = false;
+  let autoPrevKeyIdx = -1;
+  const interactivePressed = new Set<number>();
   let activeProfileWire = 0; // profile * 4
   let pollingRateWire = 3; // 1000 Hz
   let kbOptionFlags = 0;
@@ -732,45 +834,99 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
 
   const slots = buildSlotsFromDefaultMatrix(profile.defaultMatrix);
 
-  const stopStream = () => {
+  const emitYcTravel = (keyIdx: number, travelUnits: number) => {
+    liveTravelUnits[keyIdx & 127] = travelUnits & 0xff;
+    const ev = new Uint8Array(64);
+    ev[0] = 0x1b;
+    ev[1] = travelUnits & 0xff;
+    ev[2] = (travelUnits >> 8) & 0xff;
+    ev[3] = keyIdx & 0xff;
+    reportHandler(ev);
+  };
+
+  const stopRamp = () => {
+    if (rampTimer) {
+      clearInterval(rampTimer);
+      rampTimer = null;
+    }
+  };
+
+  const stopAutoStream = () => {
     if (streamTimer) {
       clearInterval(streamTimer);
       streamTimer = null;
     }
+    if (autoPrevKeyIdx !== -1) {
+      emitYcTravel(autoPrevKeyIdx, 0);
+      autoPrevKeyIdx = -1;
+    }
+  };
+
+  const stopStream = () => {
+    streamRequested = false;
+    stopAutoStream();
+    stopRamp();
     liveTravelUnits.fill(0);
   };
 
-  const startStream = () => {
-    stopStream();
+  const startAutoStream = () => {
+    stopAutoStream();
+    if (!streamRequested || demoInteractive) return;
     const wasdSlots = slots.filter(
       (s) => s.hidUsage === 0x1a || s.hidUsage === 0x04 || s.hidUsage === 0x16 || s.hidUsage === 0x07
     );
     const pool = wasdSlots.length > 0 ? wasdSlots : slots.slice(0, 4);
     const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    let prevKeyIdx = -1;
+    autoPrevKeyIdx = -1;
     streamTimer = setInterval(() => {
       if (!opened || pool.length === 0) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const phase = ((nowMs - startMs) / 1000) * 4.2; // ~1.5s smooth press+rest cycle per key
       const target = pool[Math.floor(phase / (Math.PI * 2)) % pool.length];
-      if (prevKeyIdx !== -1 && prevKeyIdx !== target.keyIdx) {
-        liveTravelUnits[prevKeyIdx & 127] = 0;
-        const zeroReport = new Uint8Array(64);
-        zeroReport[0] = 0x1b;
-        zeroReport[3] = prevKeyIdx & 0xff;
-        reportHandler(zeroReport);
+      if (autoPrevKeyIdx !== -1 && autoPrevKeyIdx !== target.keyIdx) {
+        emitYcTravel(autoPrevKeyIdx, 0);
       }
-      prevKeyIdx = target.keyIdx;
+      autoPrevKeyIdx = target.keyIdx;
       const wave = Math.max(0, Math.sin(phase));
       const travelUnits = Math.round(wave * profile.travelSetting.maxTravelMm * 10);
-      liveTravelUnits[target.keyIdx & 127] = travelUnits & 0xff;
-      const ev = new Uint8Array(64);
-      ev[0] = 0x1b;
-      ev[1] = travelUnits & 0xff;
-      ev[2] = (travelUnits >> 8) & 0xff;
-      ev[3] = target.keyIdx & 0xff;
-      reportHandler(ev);
+      emitYcTravel(target.keyIdx, travelUnits);
+    }, 16);
+  };
+
+  const startStream = () => {
+    streamRequested = true;
+    if (!demoInteractive) startAutoStream();
+  };
+
+  const ensureRampLoop = () => {
+    if (rampTimer) return;
+    const maxUnits = Math.max(10, Math.round(profile.travelSetting.maxTravelMm * 10));
+    const step = Math.max(4, Math.round(maxUnits / 3));
+    rampTimer = setInterval(() => {
+      if (!opened) {
+        stopRamp();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      let anyMoving = false;
+      const keysToCheck = new Set<number>(interactivePressed);
+      for (let i = 0; i < liveTravelUnits.length; i++) {
+        if (liveTravelUnits[i] > 0) keysToCheck.add(i);
+      }
+      for (const keyIdx of keysToCheck) {
+        const idx = keyIdx & 127;
+        const cur = liveTravelUnits[idx];
+        const target = interactivePressed.has(keyIdx) ? maxUnits : 0;
+        if (cur === target) continue;
+        const next = cur < target ? Math.min(target, cur + step) : Math.max(target, cur - step);
+        if (streamRequested) emitYcTravel(idx, next);
+        else liveTravelUnits[idx] = next & 0xff;
+        if (next !== target) anyMoving = true;
+      }
+      if (!anyMoving && interactivePressed.size === 0) {
+        stopRamp();
+      }
     }, 16);
   };
 
@@ -1041,8 +1197,37 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): HidLink 
       if (!opened) throw new Error('Mock keyboard not connected');
       for (const p of packets) handlePacket(p);
     },
+    setDemoInteractiveMode(interactive) {
+      if (demoInteractive === interactive) return;
+      demoInteractive = interactive;
+      interactivePressed.clear();
+      if (interactive) {
+        stopAutoStream();
+      } else {
+        stopRamp();
+        for (let i = 0; i < liveTravelUnits.length; i++) {
+          if (liveTravelUnits[i] > 0) {
+            if (streamRequested) emitYcTravel(i, 0);
+            else liveTravelUnits[i] = 0;
+          }
+        }
+        if (streamRequested) startAutoStream();
+      }
+    },
+    setDemoKeyPressed(keyIdx, pressed) {
+      if (!demoInteractive || !opened) return;
+      if (pressed) {
+        if (interactivePressed.has(keyIdx)) return;
+        interactivePressed.add(keyIdx);
+      } else {
+        interactivePressed.delete(keyIdx);
+      }
+      ensureRampLoop();
+    },
     async close() {
       stopStream();
+      interactivePressed.clear();
+      demoInteractive = false;
       opened = false;
     },
   };
@@ -1056,10 +1241,13 @@ export function createMockRongyuanTransport(
   profile: RongyuanBoardProfile = AKKO_5087V5_HE_3900,
   opts?: MockRongyuanOptions
 ): KeyboardTransport {
-  if (profile.capabilities.yc500) {
-    const link = createMockYc3121HidLink(profile);
-    return new Yc3121ConfigTransport(profile, link, { isSimulator: true });
-  }
-  const link = createMockRongyuanHidLink(profile, opts);
-  return new RongyuanConfigTransport(profile, link, { isSimulator: true });
+  const link = profile.capabilities.yc500
+    ? createMockYc3121HidLink(profile)
+    : createMockRongyuanHidLink(profile, opts);
+  const transport: KeyboardTransport = profile.capabilities.yc500
+    ? new Yc3121ConfigTransport(profile, link, { isSimulator: true })
+    : new RongyuanConfigTransport(profile, link, { isSimulator: true });
+  transport.setDemoInteractiveMode = (interactive) => link.setDemoInteractiveMode(interactive);
+  transport.setDemoKeyPressed = (keyIdx, pressed) => link.setDemoKeyPressed(keyIdx, pressed);
+  return transport;
 }

@@ -11,7 +11,7 @@ mod web_presence;
 
 use auto_profile::{
     AutoProfileConfig, AutoProfileState, AutoProfileStatus, AutoProfileSwitchEvent,
-    InstalledGameInfo, RunningAppInfo,
+    FolderPickInfo, InstalledGameInfo, RunningAppInfo,
 };
 use desktop_config::{DesktopRuntimeConfig, GamepadStore, ProfileIndicatorSync, TrayMemoryMode};
 use gamepad::{GamepadConfig, GamepadLivePreview, GamepadState};
@@ -1343,6 +1343,24 @@ async fn auto_profile_browse_exe(app: AppHandle) -> Result<Option<RunningAppInfo
 }
 
 #[tauri::command]
+async fn auto_profile_browse_folder(app: AppHandle) -> Result<Option<FolderPickInfo>, String> {
+    #[cfg(windows)]
+    let owner_hwnd = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as usize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner_hwnd = {
+        let _ = app;
+        0usize
+    };
+    tauri::async_runtime::spawn_blocking(move || auto_profile::browse_folder_dialog(owner_hwnd))
+        .await
+        .map_err(|e| format!("Folder picker failed: {e}"))?
+}
+
+#[tauri::command]
 fn app_quit(app: AppHandle) {
     quit_app(&app);
 }
@@ -2049,6 +2067,7 @@ pub fn run() {
             auto_profile_list_running_apps,
             auto_profile_scan_installed_games,
             auto_profile_browse_exe,
+            auto_profile_browse_folder,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::Focused(focused) => {

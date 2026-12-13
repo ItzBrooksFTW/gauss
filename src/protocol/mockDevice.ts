@@ -42,6 +42,12 @@ export class MockAkkoTransport implements KeyboardTransport {
   private logListeners = new Set<(e: PacketLogEntry) => void>();
   private seq = 1;
   private streamTimer: number | null = null;
+  private rampTimer: number | null = null;
+  private streamCallback: ((ev: TelemetryEvent) => void) | null = null;
+  private streamActive = false;
+  private demoInteractive = false;
+  private interactivePressed = new Set<number>();
+  private autoPrevIdx = -1;
   private liveTravel: Record<number, number> = {};
   private liveAdc: Record<number, number> = {};
   private macroFlash: Record<number, Uint8Array> = {};
@@ -247,10 +253,12 @@ export class MockAkkoTransport implements KeyboardTransport {
   }
 
   async disconnect(): Promise<void> {
-    if (this.streamTimer !== null) {
-      window.clearInterval(this.streamTimer);
-      this.streamTimer = null;
-    }
+    this.stopAutoStream();
+    this.stopRampTimer();
+    this.streamActive = false;
+    this.streamCallback = null;
+    this.interactivePressed.clear();
+    this.demoInteractive = false;
     this.connected = false;
   }
 
@@ -428,30 +436,119 @@ export class MockAkkoTransport implements KeyboardTransport {
     this.log('TX', 0x0b, [slot, 4, 32, 1], `Write Macro M${slot + 1} (${events.length} events)`);
   }
 
-  async setLiveTravelStream(enabled: boolean, onEvent?: (ev: TelemetryEvent) => void): Promise<void> {
+  private stopAutoStream() {
     if (this.streamTimer !== null) {
       window.clearInterval(this.streamTimer);
       this.streamTimer = null;
     }
-    this.log('TX', 0x1b, [enabled ? 1 : 0], enabled ? 'Start Travel Stream' : 'Stop Travel Stream');
-    if (enabled && onEvent) {
-      const demoKeys = [14, 9, 15, 21];
-      const startMs = performance.now();
-      let prevIdx = -1;
-      this.streamTimer = window.setInterval(() => {
-        if (document.hidden) return;
-        const phase = ((performance.now() - startMs) / 1000) * 4.2;
-        const activeIdx = demoKeys[Math.floor(phase / (Math.PI * 2)) % demoKeys.length];
-        if (prevIdx !== -1 && prevIdx !== activeIdx) {
-          this.liveTravel[prevIdx] = 0;
-          onEvent({ keyIdx: prevIdx, travelUnits: 0 });
+    if (this.autoPrevIdx !== -1) {
+      const idx = this.autoPrevIdx;
+      this.autoPrevIdx = -1;
+      if ((this.liveTravel[idx] ?? 0) !== 0) {
+        this.liveTravel[idx] = 0;
+        this.streamCallback?.({ keyIdx: idx, travelUnits: 0 });
+      }
+    }
+  }
+
+  private stopRampTimer() {
+    if (this.rampTimer !== null) {
+      window.clearInterval(this.rampTimer);
+      this.rampTimer = null;
+    }
+  }
+
+  private startAutoStream() {
+    this.stopAutoStream();
+    if (!this.streamActive || !this.streamCallback || this.demoInteractive) return;
+    const demoKeys = [14, 9, 15, 21];
+    const startMs = performance.now();
+    this.autoPrevIdx = -1;
+    this.streamTimer = window.setInterval(() => {
+      if (document.hidden || !this.streamCallback) return;
+      const phase = ((performance.now() - startMs) / 1000) * 4.2;
+      const activeIdx = demoKeys[Math.floor(phase / (Math.PI * 2)) % demoKeys.length];
+      if (this.autoPrevIdx !== -1 && this.autoPrevIdx !== activeIdx) {
+        this.liveTravel[this.autoPrevIdx] = 0;
+        this.streamCallback({ keyIdx: this.autoPrevIdx, travelUnits: 0 });
+      }
+      this.autoPrevIdx = activeIdx;
+      const wave = Math.max(0, Math.sin(phase));
+      const units = Math.round(wave * 680);
+      this.liveTravel[activeIdx] = units;
+      this.streamCallback({ keyIdx: activeIdx, travelUnits: units });
+    }, 16);
+  }
+
+  private ensureRampLoop() {
+    if (this.rampTimer !== null) return;
+    const maxUnits = Math.round((this.state.info.profileMaxTravelMm ?? 3.55) * (this.state.info.travelMultiplier ?? 200));
+    const step = Math.max(40, Math.round(maxUnits / 3)); // ~48ms smooth press/release ramp
+    this.rampTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      let anyMoving = false;
+      const keysToCheck = new Set<number>(this.interactivePressed);
+      for (const [k, v] of Object.entries(this.liveTravel)) {
+        if (v > 0) keysToCheck.add(Number(k));
+      }
+      for (const keyIdx of keysToCheck) {
+        const cur = this.liveTravel[keyIdx] ?? 0;
+        const target = this.interactivePressed.has(keyIdx) ? maxUnits : 0;
+        if (cur === target) continue;
+        const next = cur < target ? Math.min(target, cur + step) : Math.max(target, cur - step);
+        this.liveTravel[keyIdx] = next;
+        if (this.streamActive && this.streamCallback) {
+          this.streamCallback({ keyIdx, travelUnits: next });
         }
-        prevIdx = activeIdx;
-        const wave = Math.max(0, Math.sin(phase));
-        const units = Math.round(wave * 680);
-        this.liveTravel[activeIdx] = units;
-        onEvent({ keyIdx: activeIdx, travelUnits: units });
-      }, 16);
+        if (next !== target) anyMoving = true;
+      }
+      if (!anyMoving && this.interactivePressed.size === 0) {
+        this.stopRampTimer();
+      }
+    }, 16);
+  }
+
+  setDemoInteractiveMode(interactive: boolean): void {
+    if (this.demoInteractive === interactive) return;
+    this.demoInteractive = interactive;
+    this.interactivePressed.clear();
+    if (interactive) {
+      this.stopAutoStream();
+    } else {
+      this.stopRampTimer();
+      for (const [k, v] of Object.entries(this.liveTravel)) {
+        if (v > 0) {
+          const idx = Number(k);
+          this.liveTravel[idx] = 0;
+          if (this.streamActive && this.streamCallback) {
+            this.streamCallback({ keyIdx: idx, travelUnits: 0 });
+          }
+        }
+      }
+      if (this.streamActive && this.streamCallback) {
+        this.startAutoStream();
+      }
+    }
+  }
+
+  setDemoKeyPressed(keyIdx: number, pressed: boolean): void {
+    if (!this.demoInteractive || !this.connected) return;
+    if (pressed) {
+      if (this.interactivePressed.has(keyIdx)) return;
+      this.interactivePressed.add(keyIdx);
+    } else {
+      this.interactivePressed.delete(keyIdx);
+    }
+    this.ensureRampLoop();
+  }
+
+  async setLiveTravelStream(enabled: boolean, onEvent?: (ev: TelemetryEvent) => void): Promise<void> {
+    this.stopAutoStream();
+    this.streamActive = enabled;
+    this.streamCallback = enabled && onEvent ? onEvent : null;
+    this.log('TX', 0x1b, [enabled ? 1 : 0], enabled ? 'Start Travel Stream' : 'Stop Travel Stream');
+    if (enabled && onEvent && !this.demoInteractive) {
+      this.startAutoStream();
     }
   }
 

@@ -56,6 +56,7 @@ interface AdvancedKeysPanelProps {
   onWriteActionSlot: (indices: number[], slot: 0 | 1 | 2 | 3, code: number) => Promise<void>;
   onHydrateDksKey?: (keyIdx: number) => Promise<void>;
   onRestoreDefaultBaseKeys?: (indices: number[]) => Promise<void>;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
   onHoverFeature?: (feature: KeyboardHighlightFeature) => void;
 }
 
@@ -109,6 +110,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
   onWriteActionSlot,
   onHydrateDksKey,
   onRestoreDefaultBaseKeys,
+  onRunHistoryGroup,
   onHoverFeature,
 }) => {
   const [draftMtDelay, setDraftMtDelay] = useState<number | null>(null);
@@ -223,25 +225,37 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
     await onUpdateKeys(selectedList, { mode, socdPartnerIdx: mode === 7 ? undefined : 0xff });
   };
 
+  const runGrouped = async (label: string, fn: () => Promise<void>) => {
+    if (onRunHistoryGroup) {
+      await onRunHistoryGroup(label, fn);
+    } else {
+      await fn();
+    }
+  };
+
   const toggleModTap = async () => {
     if (!primaryCfg || selectedList.length === 0) return;
     if (primaryCfg.mode === 3) {
-      const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
-      await onUpdateKeys(selectedList, { mode: 0, socdPartnerIdx: 0xff });
-      if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
-        await onRestoreDefaultBaseKeys(modTapIndices);
-      }
+      await runGrouped('Disable Mod-Tap', async () => {
+        const modTapIndices = selectedList.filter((idx) => keys[idx]?.mode === 3);
+        await onUpdateKeys(selectedList, { mode: 0, socdPartnerIdx: 0xff });
+        if (modTapIndices.length > 0 && onRestoreDefaultBaseKeys) {
+          await onRestoreDefaultBaseKeys(modTapIndices);
+        }
+      });
     } else {
-      for (const idx of selectedList) {
-        const existingTap = actionSlots[1]?.[idx] ?? 0;
-        if (existingTap === 0) {
-          const baseCode = actionSlots[0]?.[idx] ?? layoutKeyByIdx.get(idx)?.defaultCode ?? 0;
-          if (baseCode !== 0) {
-            await onWriteActionSlot([idx], 1, baseCode);
+      await runGrouped('Enable Mod-Tap', async () => {
+        for (const idx of selectedList) {
+          const existingTap = actionSlots[1]?.[idx] ?? 0;
+          if (existingTap === 0) {
+            const baseCode = actionSlots[0]?.[idx] ?? layoutKeyByIdx.get(idx)?.defaultCode ?? 0;
+            if (baseCode !== 0) {
+              await onWriteActionSlot([idx], 1, baseCode);
+            }
           }
         }
-      }
-      await onUpdateKeys(selectedList, { mode: 3, socdPartnerIdx: 0xff });
+        await onUpdateKeys(selectedList, { mode: 3, socdPartnerIdx: 0xff });
+      });
     }
   };
 
@@ -496,6 +510,7 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
             onWriteActionSlot={onWriteActionSlot}
             onHydrateDksKey={onHydrateDksKey}
             onRestoreDefaultBaseKeys={onRestoreDefaultBaseKeys}
+            onRunHistoryGroup={onRunHistoryGroup}
             onHoverFeature={onHoverFeature}
           />
         </div>
@@ -560,8 +575,10 @@ export const AdvancedKeysPanel: React.FC<AdvancedKeysPanelProps> = ({
                     onClick={async () => {
                       const holdCode = getSlotCode(0);
                       const tapCode = getSlotCode(1);
-                      await onWriteActionSlot(selectedList, 0, tapCode);
-                      await onWriteActionSlot(selectedList, 1, holdCode);
+                      await runGrouped('Swap Mod-Tap Tap/Hold bindings', async () => {
+                        await onWriteActionSlot(selectedList, 0, tapCode);
+                        await onWriteActionSlot(selectedList, 1, holdCode);
+                      });
                     }}
                     className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-300 transition hover:border-amber-400 hover:bg-zinc-800 hover:text-amber-300 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
                   >

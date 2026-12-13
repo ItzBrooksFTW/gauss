@@ -287,6 +287,7 @@ interface GamepadPanelProps {
   onChangeChimeEnabled: (next: boolean) => void;
   onSelectKey: (keyIdx: number) => void;
   onNotify: (msg: string) => void;
+  onCapturingHotkeyChange?: (active: boolean) => void;
 }
 
 const DEFAULT_PREVIEW: GamepadLivePreview = {
@@ -436,6 +437,7 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
   onChangeChimeEnabled,
   onSelectKey,
   onNotify,
+  onCapturingHotkeyChange,
 }) => {
   const stickSocdPill = useSlidingIndicator(config.stickSocdMode);
   const scopePill = useSlidingIndicator(gamepadStore.scope);
@@ -574,6 +576,13 @@ export const GamepadPanel: React.FC<GamepadPanelProps> = ({
       void gamepadSetHotkeySuspended(false);
     };
   }, [recordingHotkey, onChangeHotkey]);
+
+  useEffect(() => {
+    onCapturingHotkeyChange?.(recordingHotkey);
+    return () => {
+      onCapturingHotkeyChange?.(false);
+    };
+  }, [recordingHotkey, onCapturingHotkeyChange]);
 
   const probeDriver = async () => {
     if (!hasNative) return;

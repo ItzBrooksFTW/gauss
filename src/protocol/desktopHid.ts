@@ -1078,6 +1078,11 @@ export interface RunningAppInfo {
   windowTitle: string;
 }
 
+export interface FolderPickInfo {
+  name: string;
+  folderPath: string;
+}
+
 export interface InstalledGameInfo {
   name: string;
   launcher: string;
@@ -1211,6 +1216,17 @@ export async function browseExecutableDialog(): Promise<RunningAppInfo | null> {
   }
   if (isHelperConnected()) {
     return await helperPost<RunningAppInfo | null>('/api/auto-profile/browse-exe');
+  }
+  return null;
+}
+
+export async function browseFolderDialog(): Promise<FolderPickInfo | null> {
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<FolderPickInfo | null>('auto_profile_browse_folder');
+  }
+  if (isHelperConnected()) {
+    return await helperPost<FolderPickInfo | null>('/api/auto-profile/browse-folder');
   }
   return null;
 }

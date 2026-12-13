@@ -5,6 +5,7 @@ import {
   formatUnitsMm,
   getMod007V509Layout,
   getSwitchMaxTravelMm,
+  getSwitchShortLabel,
   isMechanicalSwitch,
   mmToUnits,
   type BoardLayoutDef,
@@ -42,6 +43,7 @@ export type StudioTab =
 export type KeyboardHighlightFeature =
   | 'actuation'
   | 'rt'
+  | 'switch'
   | 'socd'
   | 'dks'
   | 'modtap'
@@ -60,7 +62,7 @@ interface KeyboardVisualProps {
   ledPowerOff?: boolean;
   perKeyRgb: Record<number, RgbColor>;
   paintBrushActive: boolean;
-  onPaintKey?: (keyIdx: number) => void;
+  onPaintKey?: (keyIdx: number, clear?: boolean) => void;
   onPaintStrokeEnd?: () => void;
   pickingIndicatorKey?: boolean;
   onPickIndicatorKey?: (keyIdx: number) => void;
@@ -261,7 +263,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   const [boardScale, setBoardScale] = useState(1);
   const [hoveredKeyIdx, setHoveredKeyIdx] = useState<number | null>(null);
   const [hoveredKnobPart, setHoveredKnobPart] = useState<number | null>(null);
-  const dragModeRef = useRef<'add' | 'remove' | 'paint' | null>(null);
+  const dragModeRef = useRef<'add' | 'remove' | 'paint' | 'erase' | null>(null);
   const selectedRef = useRef(selectedKeys);
   selectedRef.current = selectedKeys;
   const paintEndRef = useRef(onPaintStrokeEnd);
@@ -305,7 +307,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
   useEffect(() => {
     const stopDrag = () => {
-      if (dragModeRef.current === 'paint') {
+      if (dragModeRef.current === 'paint' || dragModeRef.current === 'erase') {
         paintEndRef.current?.();
       }
       dragModeRef.current = null;
@@ -319,6 +321,12 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   }, []);
 
   const handleKeyPointerDown = (keyIdx: number, e: React.PointerEvent) => {
+    if (isPaintingNow && onPaintKey && e.button === 2) {
+      e.preventDefault();
+      dragModeRef.current = 'erase';
+      onPaintKey(keyIdx, true);
+      return;
+    }
     if (e.button !== 0) return;
     e.preventDefault();
 
@@ -365,6 +373,10 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
     if (!mode) return;
     if (mode === 'paint' && onPaintKey) {
       onPaintKey(keyIdx);
+      return;
+    }
+    if (mode === 'erase' && onPaintKey) {
+      onPaintKey(keyIdx, true);
       return;
     }
     if (!isMultiSelectTab) return;
@@ -727,7 +739,8 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
   }, [trayW, trayH]);
 
   const perfFocus =
-    activeTab === 'performance' && (hoveredFeature === 'actuation' || hoveredFeature === 'rt')
+    activeTab === 'performance' &&
+    (hoveredFeature === 'actuation' || hoveredFeature === 'rt' || hoveredFeature === 'switch')
       ? hoveredFeature
       : null;
   const advFocus =
@@ -810,7 +823,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
           {isPaintingNow && (
             <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-              <Paintbrush className="h-3 w-3" /> Brush Active — Drag Keys to Paint
+              <Paintbrush className="h-3 w-3" /> Brush Active — Drag to Paint · Right-Click to Clear
             </span>
           )}
           <Tooltip content="Live keycap legends detected from your OS keyboard layout via navigator.keyboard">
@@ -906,6 +919,9 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
               height: trayH,
               transform: boardScale < 0.999 ? `scale(${boardScale})` : undefined,
               transformOrigin: 'top left',
+            }}
+            onContextMenu={(e) => {
+              if (isPaintingNow) e.preventDefault();
             }}
             onPointerLeave={() => {
               setHoveredKeyIdx(null);
@@ -1435,6 +1451,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                 cfg && !isMechKey && cfg.rtEnabled && cfg.rtPressUnits !== cfg.rtReleaseUnits
               );
               const isActFocused = perfFocus === 'actuation' && Boolean(cfg) && !isMechKey;
+              const isSwitchFocused = perfFocus === 'switch' && Boolean(cfg);
               const hasSeparateRelease = Boolean(
                 cfg && !isMechKey && !cfg.rtEnabled && cfg.actuationUnits !== cfg.releaseUnits
               );
@@ -1846,7 +1863,7 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
 
                     {(activeTab === 'performance' || activeTab === 'advanced') && (
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {cfg?.rtEnabled && !isMechKey && perfFocus !== 'actuation' && advFocus === null && (
+                        {cfg?.rtEnabled && !isMechKey && perfFocus !== 'actuation' && perfFocus !== 'switch' && advFocus === null && (
                           <ModeBadgeIcons.RT
                             className={`h-3 w-3 transition-transform duration-150 ${
                               isRtFocused
@@ -1897,27 +1914,94 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                     )}
                   </div>
 
-                  {/* Bottom Row: Side-by-side Actuation & RT (or centered when focused on a single setting) */}
-                  <div
-                    style={{ paddingLeft: k.isIsoEnter ? '24%' : undefined }}
-                    className={`relative z-10 flex w-full items-end gap-0.5 ${
-                      (isActFocused && !hasSeparateRelease) || (isRtFocused && !hasSeparateRt)
-                        ? 'justify-center'
-                        : 'justify-between'
-                    }`}
-                  >
-                    {(bottomReadout || ModTapHoldIcon) && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 font-mono tabular-nums tracking-tighter leading-[1.3] transition-all duration-150 ${
-                          isActFocused
-                            ? hasSeparateRelease
-                              ? 'rounded bg-amber-400/20 px-1 py-px -mx-0.5 text-[8.5px] font-bold text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
-                              : 'rounded bg-amber-400/20 px-1.5 py-px text-[9px] font-bold text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
-                            : 'text-[8.5px]'
-                        } ${activeTab === 'performance' ? 'shrink-0' : 'truncate'} ${
-                          isActFocused
-                            ? ''
-                            : advFocus === 'socd' && cfg?.mode === 7
+                  {/* Bottom Row: Side-by-side Actuation & RT (smoothly glides to centered/vertical when focused) */}
+                  {activeTab === 'performance' ? (
+                    <div
+                      style={{
+                        marginLeft: k.isIsoEnter ? '24%' : undefined,
+                        width: k.isIsoEnter ? '76%' : undefined,
+                      }}
+                      className="relative z-10 h-[14px] w-full"
+                    >
+                      {bottomReadout && (
+                        <span
+                          className={`absolute bottom-0 inline-flex shrink-0 items-center font-mono tabular-nums tracking-tighter transition-[left,bottom,translate,scale,transform,opacity,color,background-color,box-shadow] duration-200 ease-out ${
+                            isSwitchFocused
+                              ? 'pointer-events-none left-0 bottom-0 translate-x-0 scale-75 opacity-0 text-[8.5px] leading-[1.3]'
+                              : isActFocused
+                                ? hasSeparateRelease
+                                  ? 'left-1/2 bottom-[13px] -translate-x-1/2 rounded bg-amber-400/20 px-1 py-px text-[8px] font-bold leading-none text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                                  : 'left-1/2 bottom-0 -translate-x-1/2 rounded bg-amber-400/20 px-1.5 py-px text-[9px] font-bold leading-[1.3] text-amber-200 ring-1 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                                : `left-0 bottom-0 translate-x-0 text-[8.5px] leading-[1.3] ${
+                                    isMechKey ? 'font-semibold text-amber-300' : 'text-zinc-400'
+                                  }`
+                          }`}
+                        >
+                          {bottomReadout}
+                        </span>
+                      )}
+                      {perfFocus !== 'rt' && hasSeparateRelease && cfg && (
+                        <span
+                          className={`animate-badge-in absolute bottom-0 inline-flex shrink-0 items-center font-mono tabular-nums tracking-tighter transition-[right,translate,scale,transform,opacity,color,background-color,box-shadow] duration-200 ease-out ${
+                            isSwitchFocused
+                              ? 'pointer-events-none right-0 translate-x-0 scale-75 opacity-0 text-[8.5px] font-semibold leading-[1.3] text-emerald-400'
+                              : isActFocused
+                                ? 'right-1/2 translate-x-1/2 rounded bg-emerald-400/20 px-1 py-px text-[8px] font-bold leading-none text-emerald-200 ring-1 ring-emerald-400/85 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
+                                : 'right-0 translate-x-0 text-[8.5px] font-semibold leading-[1.3] text-emerald-400'
+                          }`}
+                        >
+                          {formatUnitsMm(cfg.releaseUnits, false, unitsPerMm)}
+                        </span>
+                      )}
+                      {cfg?.rtEnabled && !isMechKey && perfFocus !== 'actuation' && (
+                        <>
+                          <span
+                            className={`absolute shrink-0 font-mono tabular-nums tracking-tighter leading-none transition-[right,bottom,translate,scale,transform,opacity,color,background-color,box-shadow] duration-200 ease-out ${
+                              isSwitchFocused
+                                ? 'pointer-events-none right-0 bottom-0 translate-x-0 scale-75 opacity-0 text-[8.5px] font-semibold text-sky-400'
+                                : isRtFocused
+                                  ? hasSeparateRt
+                                    ? 'right-1/2 bottom-[13px] translate-x-1/2 rounded bg-sky-400/20 px-1 py-px text-[8px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
+                                    : 'right-1/2 bottom-0 translate-x-1/2 rounded bg-sky-400/20 px-1.5 py-px text-[9px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
+                                  : 'right-0 bottom-0 translate-x-0 text-[8.5px] font-semibold text-sky-400'
+                            }`}
+                          >
+                            {formatUnitsMm(cfg.rtPressUnits, false, unitsPerMm)}
+                          </span>
+                          {isRtFocused && hasSeparateRt && (
+                            <span className="animate-badge-in absolute right-1/2 bottom-0 translate-x-1/2 shrink-0 rounded bg-violet-400/20 px-1 py-px font-mono text-[8px] font-bold tabular-nums tracking-tighter leading-none text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.75)]">
+                              {formatUnitsMm(cfg.rtReleaseUnits, false, unitsPerMm)}
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {cfg && (
+                        <div
+                          className={`pointer-events-none absolute inset-x-0 bottom-0 flex justify-center transition-[opacity,scale,transform] duration-200 ease-out ${
+                            isSwitchFocused ? 'scale-100 opacity-100' : 'scale-75 opacity-0'
+                          }`}
+                        >
+                          <span
+                            className={`max-w-full truncate rounded px-1 py-px font-mono text-[8px] font-bold tracking-tighter leading-none ring-1 ${
+                              isMechKey
+                                ? 'bg-amber-400/20 text-amber-200 ring-amber-400/85 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                                : 'bg-teal-400/20 text-teal-200 ring-teal-400/85 shadow-[0_0_8px_rgba(45,212,191,0.65)]'
+                            }`}
+                          >
+                            {getSwitchShortLabel(cfg.switchTypeId)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{ paddingLeft: k.isIsoEnter ? '24%' : undefined }}
+                      className="relative z-10 flex w-full items-end justify-between gap-0.5"
+                    >
+                      {(bottomReadout || ModTapHoldIcon) && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 truncate font-mono text-[8.5px] tabular-nums tracking-tighter leading-[1.3] transition-colors duration-150 ${
+                            advFocus === 'socd' && cfg?.mode === 7
                               ? 'rounded bg-emerald-400/20 px-1 py-px -mx-0.5 font-bold text-emerald-200 ring-1 ring-emerald-400/85 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
                               : advFocus === 'dks' && cfg?.mode === 2
                                 ? 'rounded bg-violet-400/20 px-1 py-px -mx-0.5 font-bold text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.65)]'
@@ -1939,55 +2023,23 @@ export const KeyboardVisual: React.FC<KeyboardVisualProps> = ({
                                               ? 'font-semibold text-violet-300'
                                               : isFnTab
                                                 ? 'text-zinc-500'
-                                                : isMechKey && activeTab === 'performance'
-                                                  ? 'font-semibold text-amber-300'
-                                                  : 'text-zinc-400'
-                        }`}
-                      >
-                        {activeTab === 'advanced' &&
-                          (advFocus === null || advFocus === 'socd') &&
-                          cfg?.mode === 7 &&
-                          cfg.socdPartnerIdx !== 0xff && (
-                            <ModeBadgeIcons.SOCD className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
-                          )}
-                        {ModTapHoldIcon && (
-                          <ModTapHoldIcon className="h-2.5 w-2.5 shrink-0" />
-                        )}
-                        {bottomReadout}
-                      </span>
-                    )}
-                    {activeTab === 'performance' && perfFocus !== 'rt' && hasSeparateRelease && cfg && (
-                      <span
-                        className={`inline-flex shrink-0 items-center font-mono text-[8.5px] tabular-nums tracking-tighter leading-[1.3] transition-all duration-150 ${
-                          isActFocused
-                            ? 'rounded bg-emerald-400/20 px-1 py-px -mx-0.5 font-bold text-emerald-200 ring-1 ring-emerald-400/85 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
-                            : 'font-semibold text-emerald-400'
-                        }`}
-                      >
-                        {formatUnitsMm(cfg.releaseUnits, false, unitsPerMm)}
-                      </span>
-                    )}
-                    {cfg?.rtEnabled && !isMechKey && activeTab === 'performance' && perfFocus !== 'actuation' && (
-                      <>
-                        <span
-                          className={`shrink-0 font-mono tabular-nums tracking-tighter leading-none transition-all duration-150 ${
-                            isRtFocused
-                              ? hasSeparateRt
-                                ? 'rounded bg-sky-400/20 px-1 py-px -mx-0.5 text-[8.5px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
-                                : 'rounded bg-sky-400/20 px-1.5 py-px text-[9px] font-bold text-sky-200 ring-1 ring-sky-400/85 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
-                              : 'text-[8.5px] font-semibold text-sky-400'
+                                                : 'text-zinc-400'
                           }`}
                         >
-                          {formatUnitsMm(cfg.rtPressUnits, false, unitsPerMm)}
+                          {activeTab === 'advanced' &&
+                            (advFocus === null || advFocus === 'socd') &&
+                            cfg?.mode === 7 &&
+                            cfg.socdPartnerIdx !== 0xff && (
+                              <ModeBadgeIcons.SOCD className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+                            )}
+                          {ModTapHoldIcon && (
+                            <ModTapHoldIcon className="h-2.5 w-2.5 shrink-0" />
+                          )}
+                          {bottomReadout}
                         </span>
-                        {isRtFocused && hasSeparateRt && (
-                          <span className="shrink-0 rounded bg-violet-400/20 px-1 py-px -mx-0.5 font-mono text-[8.5px] font-bold tabular-nums tracking-tighter leading-none text-violet-200 ring-1 ring-violet-400/85 shadow-[0_0_8px_rgba(167,139,250,0.75)]">
-                            {formatUnitsMm(cfg.rtReleaseUnits, false, unitsPerMm)}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </button>
               );
             })}

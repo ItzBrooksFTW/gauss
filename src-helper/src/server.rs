@@ -1373,6 +1373,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
             }
         }
 
+        ("POST", "/api/auto-profile/browse-folder") => {
+            match auto_profile::browse_folder_dialog(0) {
+                Ok(res) => {
+                    let out = serde_json::to_string(&res).unwrap_or_else(|_| "null".to_string());
+                    write_json(&mut stream, "200 OK", orig_ref, &out);
+                }
+                Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
+            }
+        }
+
         ("GET", "/api/profile-library") => match config::load_profile_library() {
             Ok(json) => {
                 let out = serde_json::json!({ "json": json }).to_string();

@@ -11,12 +11,14 @@ import {
   MousePointerClick,
   Play,
   Plus,
+  Redo2,
   RefreshCw,
   Save,
   Search,
   Square,
   Trash2,
   Type,
+  Undo2,
   Unlink,
   X,
 } from 'lucide-react';
@@ -112,11 +114,16 @@ interface MacroPanelProps {
   slots?: RongyuanMatrixSlot[];
   fnLayerCount?: number;
   deviceId?: number;
+  isSimulator?: boolean;
   busy: boolean;
   onReadMacroSlot: (slot: number) => Promise<MacroSlot | null>;
   onSaveMacroSlot: (slot: number, repeatCount: number, events: MacroEvent[]) => Promise<void>;
   onBindMacroToKey: (keyIdx: number, slot: number, repeatMode: MacroRepeatMode) => Promise<void>;
   onUnbindKey: (keyIdx: number) => Promise<void>;
+  onRecordingChange?: (recording: boolean) => void;
+  onDraftHistoryChange?: (
+    api: { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void } | null
+  ) => void;
 }
 
 const REPEAT_MODE_OPTIONS: {
@@ -153,20 +160,23 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   slots,
   fnLayerCount = 2,
   deviceId,
+  isSimulator = false,
   busy,
   onReadMacroSlot,
   onSaveMacroSlot,
   onBindMacroToKey,
   onUnbindKey,
+  onRecordingChange,
+  onDraftHistoryChange,
 }) => {
   const [activeSlot, setActiveSlot] = useState<number>(0);
   const [customNames, setCustomNames] = useState<Record<number, string>>(() =>
-    loadSavedMacroNames(deviceId)
+    isSimulator ? { 0: 'GG Quick Chat' } : loadSavedMacroNames(deviceId)
   );
 
   useEffect(() => {
-    setCustomNames(loadSavedMacroNames(deviceId));
-  }, [deviceId]);
+    setCustomNames(isSimulator ? { 0: 'GG Quick Chat' } : loadSavedMacroNames(deviceId));
+  }, [deviceId, isSimulator]);
 
   useEffect(() => {
     if (fnLayerCount < 2 && activeLayer === 'fn2') {
@@ -178,6 +188,15 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   const [draftRepeatCount, setDraftRepeatCount] = useState<number>(1);
   const [draftEvents, setDraftEvents] = useState<MacroEvent[]>([]);
   const [dirty, setDirty] = useState<boolean>(false);
+  const [draftUndoStack, setDraftUndoStack] = useState<
+    { events: MacroEvent[]; repeatCount: number }[]
+  >([]);
+  const [draftRedoStack, setDraftRedoStack] = useState<
+    { events: MacroEvent[]; repeatCount: number }[]
+  >([]);
+  const draftStateRef = useRef({ events: draftEvents, repeatCount: draftRepeatCount });
+  draftStateRef.current = { events: draftEvents, repeatCount: draftRepeatCount };
+  const recordingStartDraftRef = useRef<{ events: MacroEvent[]; repeatCount: number } | null>(null);
 
   // Recorder state
   const [recording, setRecording] = useState<boolean>(false);
@@ -306,8 +325,80 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
       setDraftEvents([]);
       setDirty(false);
     }
+    setDraftUndoStack([]);
+    setDraftRedoStack([]);
+    recordingStartDraftRef.current = null;
     setRecording(false);
   }, [activeSlot, loadedSlot]);
+
+  useEffect(() => {
+    onRecordingChange?.(recording);
+    if (recording) {
+      recordingStartDraftRef.current = {
+        events: structuredClone(draftStateRef.current.events),
+        repeatCount: draftStateRef.current.repeatCount,
+      };
+    } else if (recordingStartDraftRef.current) {
+      const before = recordingStartDraftRef.current;
+      recordingStartDraftRef.current = null;
+      if (before.events.length !== draftStateRef.current.events.length) {
+        setDraftUndoStack((prev) => [...prev.slice(-49), before]);
+        setDraftRedoStack([]);
+      }
+    }
+    return () => {
+      onRecordingChange?.(false);
+    };
+  }, [recording, onRecordingChange]);
+
+  const pushDraftUndo = () => {
+    const snap = {
+      events: structuredClone(draftStateRef.current.events),
+      repeatCount: draftStateRef.current.repeatCount,
+    };
+    setDraftUndoStack((prev) => [...prev.slice(-49), snap]);
+    setDraftRedoStack([]);
+  };
+
+  const handleDraftUndo = () => {
+    if (draftUndoStack.length === 0 || recording) return;
+    const prevSnap = draftUndoStack[draftUndoStack.length - 1];
+    const currentSnap = {
+      events: structuredClone(draftStateRef.current.events),
+      repeatCount: draftStateRef.current.repeatCount,
+    };
+    setDraftUndoStack((s) => s.slice(0, -1));
+    setDraftRedoStack((s) => [...s.slice(-49), currentSnap]);
+    setDraftEvents(prevSnap.events);
+    setDraftRepeatCount(prevSnap.repeatCount);
+    setDirty(true);
+  };
+
+  const handleDraftRedo = () => {
+    if (draftRedoStack.length === 0 || recording) return;
+    const nextSnap = draftRedoStack[draftRedoStack.length - 1];
+    const currentSnap = {
+      events: structuredClone(draftStateRef.current.events),
+      repeatCount: draftStateRef.current.repeatCount,
+    };
+    setDraftRedoStack((s) => s.slice(0, -1));
+    setDraftUndoStack((s) => [...s.slice(-49), currentSnap]);
+    setDraftEvents(nextSnap.events);
+    setDraftRepeatCount(nextSnap.repeatCount);
+    setDirty(true);
+  };
+
+  useEffect(() => {
+    onDraftHistoryChange?.({
+      canUndo: draftUndoStack.length > 0 && !recording,
+      canRedo: draftRedoStack.length > 0 && !recording,
+      undo: handleDraftUndo,
+      redo: handleDraftRedo,
+    });
+    return () => {
+      onDraftHistoryChange?.(null);
+    };
+  }, [draftUndoStack, draftRedoStack, recording, onDraftHistoryChange]);
 
   // If user selects a key that already has a macro bound, match its repeatMode in dropdown
   useEffect(() => {
@@ -385,6 +476,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
 
   const appendEvents = (newEvents: MacroEvent[]) => {
     if (newEvents.length === 0) return;
+    pushDraftUndo();
     setDraftEvents((prev) => {
       const merged = [...prev];
       for (const ev of newEvents) {
@@ -424,6 +516,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   };
 
   const updateEvent = (id: string, patch: Partial<MacroEvent>) => {
+    pushDraftUndo();
     setDraftEvents((prev) => prev.map((ev) => (ev.id === id ? { ...ev, ...patch } : ev)));
     setDirty(true);
   };
@@ -431,6 +524,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   const moveEvent = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
     if (target < 0 || target >= draftEvents.length) return;
+    pushDraftUndo();
     setDraftEvents((prev) => {
       const next = [...prev];
       const [item] = next.splice(idx, 1);
@@ -445,6 +539,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
     if (!ev) return;
     const copy: MacroEvent = { ...ev, id: nextMacroEventId() };
     if (measureMacroBytes([...draftEvents, copy]) > MACRO_MAX_PAYLOAD_BYTES) return;
+    pushDraftUndo();
     setDraftEvents((prev) => {
       const next = [...prev];
       next.splice(idx + 1, 0, copy);
@@ -454,6 +549,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
   };
 
   const deleteEvent = (id: string) => {
+    pushDraftUndo();
     setDraftEvents((prev) => prev.filter((ev) => ev.id !== id));
     setDirty(true);
   };
@@ -593,7 +689,9 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                 onChange={(e) => {
                   const val = e.target.value;
                   setCustomNames((prev) => ({ ...prev, [activeSlot]: val }));
-                  saveMacroName(activeSlot, val, deviceId);
+                  if (!isSimulator) {
+                    saveMacroName(activeSlot, val, deviceId);
+                  }
                 }}
                 placeholder={`Macro ${activeSlot + 1}`}
                 className="w-full max-w-[240px] rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-sm font-semibold text-zinc-100 outline-none transition focus:border-teal-400/70"
@@ -633,6 +731,27 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                     style={{ width: `${capacityPct}%` }}
                   />
                 </div>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={busy || recording || draftUndoStack.length === 0}
+                  onClick={handleDraftUndo}
+                  title="Undo macro draft edit (Ctrl+Z)"
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-zinc-400 transition hover:border-amber-400/60 hover:text-amber-300 active:scale-95 disabled:opacity-40"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || recording || draftRedoStack.length === 0}
+                  onClick={handleDraftRedo}
+                  title="Redo macro draft edit (Ctrl+Y)"
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-zinc-400 transition hover:border-amber-400/60 hover:text-amber-300 active:scale-95 disabled:opacity-40"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
               </div>
 
               <button
@@ -763,6 +882,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                   type="button"
                   disabled={busy || recording}
                   onClick={() => {
+                    pushDraftUndo();
                     setDraftEvents([]);
                     setDirty(true);
                   }}
@@ -941,6 +1061,7 @@ export const MacroPanel: React.FC<MacroPanelProps> = ({
                 accent="amber"
                 value={draftRepeatCount}
                 onChange={(n) => {
+                  pushDraftUndo();
                   setDraftRepeatCount(n);
                   setDirty(true);
                 }}

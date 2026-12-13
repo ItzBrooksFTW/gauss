@@ -58,6 +58,9 @@ export const MAX_PER_KEY_INDEX = 128;
 export interface IndicatorLayoutKey {
   keyIdx: number;
   defaultCode?: number;
+  col?: number;
+  x?: number;
+  w?: number;
 }
 
 /** Default Akko Fn-layer Profile 1..4 key indices: F9, F10, F11, F12 */
@@ -180,15 +183,19 @@ export function normalizeProfileIndicatorConfig(
     }
   }
 
+  const targetMode: ProfileIndicatorTargetMode =
+    raw.targetMode === 'singleKey' ? 'singleKey' : 'profileKeys';
+  const rawColorSource: ProfileIndicatorColorSource =
+    raw.colorSource === 'perProfile' || raw.colorSource === 'static'
+      ? raw.colorSource
+      : 'savedProfiles';
+
   return {
     version: 1,
     enabled: Boolean(raw.enabled),
-    targetMode: raw.targetMode === 'singleKey' ? 'singleKey' : 'profileKeys',
+    targetMode,
     singleKeyIdx,
-    colorSource:
-      raw.colorSource === 'perProfile' || raw.colorSource === 'static'
-        ? raw.colorSource
-        : 'savedProfiles',
+    colorSource: targetMode === 'singleKey' && rawColorSource === 'static' ? 'savedProfiles' : rawColorSource,
     staticColor: normalizeRgbColor(raw.staticColor, def.staticColor),
     perProfileColors,
     savedPerKeyCustom: normalizePerKeyMap(raw.savedPerKeyCustom),
@@ -332,6 +339,87 @@ export function buildUniformPerKeyMap(
   return out;
 }
 
+/** Smooth continuous equivalent of V509 FUN_0800702a RGB wheel (period 765: R -> G -> B -> R) */
+function evalRainbowWheelColor(pos: number): RgbColor {
+  const p = ((pos % 765) + 765) % 765;
+  if (p < 255) {
+    return { r: Math.round(255 - p), g: Math.round(p), b: 0 };
+  }
+  if (p < 510) {
+    const q = p - 255;
+    return { r: 0, g: Math.round(255 - q), b: Math.round(q) };
+  }
+  const q = p - 510;
+  return { r: Math.round(q), g: 0, b: Math.round(255 - q) };
+}
+
+/**
+ * Builds the Static Color (mode=1) per-key backdrop map, including the horizontal
+ * Rainbow gradient (`colorPreset === 7`) matching V509 firmware's static rainbow.
+ */
+export function buildStaticPerKeyMap(
+  rgb: RgbSettings,
+  layoutKeys: readonly IndicatorLayoutKey[] = UK_ISO_KEYS,
+  rgbCommonColor?: Record<number, number>
+): Record<number, RgbColor> {
+  if (rgb.colorPreset !== 7) {
+    return buildUniformPerKeyMap(resolveStaticRgbColor(rgb, rgbCommonColor), layoutKeys);
+  }
+
+  const out: Record<number, RgbColor> = {};
+  if (layoutKeys.length === 0) return out;
+
+  // Exact V509 MOD007 formula: col * 0x32 (cols 0..14 -> wheel 0..700)
+  if (layoutKeys === UK_ISO_KEYS) {
+    for (const k of layoutKeys) {
+      out[k.keyIdx] = evalRainbowWheelColor((k.col ?? 0) * 0x32);
+    }
+    return out;
+  }
+
+  const wheelSpan = 14 * 0x32; // 700 across board width, matching V509
+  const hasPhysicalX = layoutKeys.every((k) => typeof k.x === 'number');
+  if (hasPhysicalX) {
+    let minCx = Infinity;
+    let maxCx = -Infinity;
+    for (const k of layoutKeys) {
+      const cx = (k.x as number) + (k.w ?? 1) * 0.5;
+      if (cx < minCx) minCx = cx;
+      if (cx > maxCx) maxCx = cx;
+    }
+    const span = maxCx - minCx;
+    for (const k of layoutKeys) {
+      const cx = (k.x as number) + (k.w ?? 1) * 0.5;
+      const t = span > 1e-4 ? (cx - minCx) / span : 0;
+      out[k.keyIdx] = evalRainbowWheelColor(t * wheelSpan);
+    }
+    return out;
+  }
+
+  const hasCol = layoutKeys.every((k) => typeof k.col === 'number');
+  if (hasCol) {
+    let minCol = Infinity;
+    let maxCol = -Infinity;
+    for (const k of layoutKeys) {
+      const c = k.col as number;
+      if (c < minCol) minCol = c;
+      if (c > maxCol) maxCol = c;
+    }
+    const span = maxCol - minCol;
+    for (const k of layoutKeys) {
+      const t = span > 0 ? ((k.col as number) - minCol) / span : 0;
+      out[k.keyIdx] = evalRainbowWheelColor(t * wheelSpan);
+    }
+    return out;
+  }
+
+  const denom = Math.max(1, layoutKeys.length - 1);
+  for (let i = 0; i < layoutKeys.length; i++) {
+    out[layoutKeys[i].keyIdx] = evalRainbowWheelColor((i / denom) * wheelSpan);
+  }
+  return out;
+}
+
 /** Resolves the indicator LED color for a given onboard slot (0..3) */
 export function resolveSlotIndicatorColor(
   slot: number,
@@ -373,10 +461,7 @@ export function resolveBasePerKeyMap(
   rgbCommonColor?: Record<number, number>
 ): Record<number, RgbColor> {
   if (config.backgroundOrigin?.kind === 'staticColor') {
-    return buildUniformPerKeyMap(
-      resolveStaticRgbColor(config.backgroundOrigin.rgb, rgbCommonColor),
-      layoutKeys
-    );
+    return buildStaticPerKeyMap(config.backgroundOrigin.rgb, layoutKeys, rgbCommonColor);
   }
   if (config.backgroundOrigin?.kind === 'off') {
     return buildUniformPerKeyMap({ r: 0, g: 0, b: 0 }, layoutKeys);

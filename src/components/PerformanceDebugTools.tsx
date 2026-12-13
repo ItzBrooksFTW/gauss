@@ -14,6 +14,8 @@ import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { DeviceCapabilities, KeyHallConfig } from '../protocol/types';
 
 interface PerformanceDebugToolsProps {
+  isSimulator?: boolean;
+  demoInteractiveInput?: boolean;
   osLayoutMap: Map<string, string>;
   boardLayout?: BoardLayoutDef;
   slots?: RongyuanMatrixSlot[];
@@ -62,6 +64,8 @@ const CHATTER_THRESHOLD_MS = 30;
 const MICRO_DROP_HOLD_MS = 12;
 
 export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
+  isSimulator = false,
+  demoInteractiveInput = false,
   osLayoutMap,
   boardLayout,
   slots,
@@ -147,9 +151,58 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
     }
   }, [streamEnabled]);
 
-  // Capture high-resolution keyboard down/up timings
+  // In Demo Mode (Simulated), synthesize realistic sample strokes instead of reading the user's real keyboard
+  const demoSimulatedOnly = isSimulator && !demoInteractiveInput;
   useEffect(() => {
-    if (!capturing) return;
+    if (!demoSimulatedOnly || !capturing) return;
+    const sampleSequence: Array<{
+      code: string;
+      label: string;
+      holdMs: number;
+      retriggerMs: number;
+      strafeNote?: KeyTimingEvent['strafeNote'];
+    }> = [
+      { code: 'KeyA', label: 'A', holdMs: 118, retriggerMs: 84 },
+      { code: 'KeyD', label: 'D', holdMs: 112, retriggerMs: 76, strafeNote: { kind: 'snap', ms: 2, pair: 'A→D' } },
+      { code: 'KeyW', label: 'W', holdMs: 164, retriggerMs: 92 },
+      { code: 'KeyA', label: 'A', holdMs: 96, retriggerMs: 68, strafeNote: { kind: 'gap', ms: 14, pair: 'D→A' } },
+      { code: 'KeyD', label: 'D', holdMs: 105, retriggerMs: 62, strafeNote: { kind: 'snap', ms: 1, pair: 'A→D' } },
+      { code: 'KeyS', label: 'S', holdMs: 130, retriggerMs: 88, strafeNote: { kind: 'overlap', ms: 9, pair: 'W↔S' } },
+    ];
+    let step = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const s = sampleSequence[step % sampleSequence.length];
+      step += 1;
+      const jitter = ((step * 7) % 5) - 2;
+      const holdMs = Math.max(40, s.holdMs + jitter);
+      const retriggerMs = Math.max(38, s.retriggerMs + jitter);
+      setIntervals((prev) => [...prev.slice(-29), holdMs + retriggerMs]);
+      setTotalStrokes((n) => n + 1);
+      setFastestRetrigger((prev) => (prev === null ? retriggerMs : Math.min(prev, retriggerMs)));
+      setShortestHold((prev) => (prev === null ? holdMs : Math.min(prev, holdMs)));
+      if (s.strafeNote) setLastStrafe(s.strafeNote);
+      const id = seqRef.current++;
+      setEvents((prev) => [
+        {
+          id,
+          code: s.code,
+          label: s.label,
+          holdMs,
+          retriggerMs,
+          strafeNote: s.strafeNote,
+          chatter: false,
+          microDrop: false,
+        },
+        ...prev.slice(0, 11),
+      ]);
+    }, 850);
+    return () => window.clearInterval(timer);
+  }, [demoSimulatedOnly, capturing]);
+
+  // Capture high-resolution keyboard down/up timings (real hardware, or Demo Mode only when user opted in)
+  useEffect(() => {
+    if (!capturing || demoSimulatedOnly) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -250,7 +303,7 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [capturing, codeToLabel]);
+  }, [capturing, demoSimulatedOnly, codeToLabel]);
 
   const handleResetTiming = () => {
     setEvents([]);
@@ -341,6 +394,17 @@ export const PerformanceDebugTools: React.FC<PerformanceDebugToolsProps> = ({
             <h3 className="text-sm font-semibold text-zinc-100">
               Input Timing, Counter-Strafe &amp; Chatter Monitor
             </h3>
+            {isSimulator && (
+              <span
+                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  demoInteractiveInput
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                }`}
+              >
+                {demoInteractiveInput ? 'Demo · My Keyboard' : 'Demo · Simulated'}
+              </span>
+            )}
             {hidRateHz !== null && (
               <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
                 Stream: {hidRateHz} Hz
