@@ -16,7 +16,7 @@ Unofficial, open-source Hall-effect keyboard configurator for supported Akko & M
 Use Gauss 100% locally in your browser over WebHID with zero installation, pair the Web App with the lightweight **Gauss Helper** (~1.2 MB pure Win32 tray service) for native background features, or install the standalone **Gauss Desktop App** — all from one unified Windows installer (no admin required).
 
 > [!IMPORTANT]
-> **Hardware Compatibility:** Gauss is only proven and tested to work on the **Akko MOD007 Year of the Dragon V2 / MOD007S V3 HE ISO Layout** (`AT32F405`, stock V509 firmware). Because Gauss talks directly to the keyboard's low-level vendor HID protocol and flash layout, I cannot guarantee compatibility with other keyboards or revisions without knowing how their specific firmware works. Experimental boards run strictly in **config-only mode** (bootloader entry and flash-erase commands are blocked). See [COMPATIBILITY.md](COMPATIBILITY.md) for the full 118-board compatibility list (`1` Proven, `117` Untested), or follow [TESTING.md](TESTING.md) to safely test your keyboard and submit a report on [GitHub Issues](https://github.com/ItzBrooksFTW/gauss/issues/new/choose).
+> **Hardware Compatibility:** Gauss is only proven and tested to work on the **Akko MOD007 Year of the Dragon V2 / MOD007S V3 HE ISO Layout** (`AT32F405`, stock V509 firmware). Because Gauss talks directly to the keyboard's low-level vendor HID protocol and flash layout, I cannot guarantee compatibility with other keyboards or revisions without knowing how their specific firmware works. Experimental boards run strictly in **config-only mode** (bootloader entry and flash-erase commands are blocked). See [COMPATIBILITY.md](COMPATIBILITY.md) for the full compatibility list (58 models across 102 hardware revisions — `1` Proven, `101` Untested), or follow [TESTING.md](TESTING.md) to safely test your keyboard and submit a report on [GitHub Issues](https://github.com/ItzBrooksFTW/gauss/issues/new/choose).
 
 ---
 
@@ -33,7 +33,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 ## Features
 
 ### Hall Effect & Multi-Board Keyboard Configuration
-- **Multi-Board Catalog (102 Hardware Revisions, Config-Only)**: Supports proven `akko-v509` (`MOD007S V3 HE / YOTD V2`), modern Rongyuan `ry5088` (95 staged/experimental boards), and legacy `yc3121` (`CommonKbYc500`, 6 experimental boards) with live **Homepage Recognized Devices** discovery and automatic per-board capability gating.
+- **Multi-Board Catalog (58 Models / 102 Hardware Revisions, Config-Only)**: Supports proven `akko-v509` (`MOD007S V3 HE / YOTD V2`), modern Rongyuan `ry5088` (95 staged/experimental revisions), and legacy `yc3121` (`CommonKbYc500`, 6 experimental revisions) with live **Homepage Recognized Devices** discovery and automatic per-board capability gating.
 - **Precision-Aware Hall Effect Tuning**: Per-key actuation, Continuous Rapid Trigger, top/bottom deadzones, switch profiles, and an interactive switch travel visualizer — dynamically scaled across `0.1 mm`, `0.01 mm`, `0.005 mm`, and `0.001 mm` boards.
 - **Hybrid Mechanical Switch (`MX`) Support**: Per-key mechanical switch profile (`0x07`) on hybrid TMR / `MOD68` boards, automatically excluding mechanical keys from magnetic controls, calibration counts, and Hall health warnings.
 - **Advanced Key Modes**: SOCD (Simultaneous Opposing Cardinal Directions), Dynamic Keystroke (DKS), Mod-Tap (MT), and Toggle Key (TGL).
@@ -45,7 +45,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 - **Wireless (`2.4 GHz` & Bluetooth) Battery & Status**: Live battery badge, sleep/wake recovery, and low-battery OSD notifications on supported tri-mode keyboards.
 - **App-Wide Undo & Redo (`Ctrl+Z` / `Ctrl+Y`)**: Unified 50-step command history across every editable tab (including cross-profile hardware undo).
 - **Live Telemetry, Diagnostics & Guided Calibration**: Automated Performance Health Check (resting drift, dynamic magnetic sensor baseline & noise floor, link latency, and config bottlenecks), 60+ FPS anti-aliased `<canvas>` live oscilloscope, input timing / chatter / micro-drop monitor, and USB-wired guided Hall sensor calibration wizard.
-- **Isolated Demo Sandbox & Visual Board Picker**: Explore deduplicated catalog models (covering all 102 hardware revisions) in a self-contained in-memory sandbox without touching your real profiles or settings, with opt-in interactive keyboard input and one-click Reset Demo.
+- **Isolated Demo Sandbox & Visual Board Picker**: Explore 58 keyboard models (covering all 102 hardware revisions) in a self-contained in-memory sandbox without touching your real profiles or settings, with opt-in interactive keyboard input and one-click Reset Demo.
 - **In-App Report Issue Button**: Opens GitHub's structured Board Test Report with your connected board's model, `dev_id`, firmware version, `VID:PID`, connection mode, and runtime mode pre-filled.
 
 ### Windows Native Background Features *(Gauss Helper or Desktop App)*

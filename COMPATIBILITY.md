@@ -1,6 +1,6 @@
 # Hardware Compatibility List
 
-Tracks real-hardware test status for every keyboard in Gauss (**102** total boards).
+Tracks real-hardware test status for every keyboard revision in Gauss (**58** models across **102** hardware revisions).
 
 > [!IMPORTANT]
 > Currently, only the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2 (`dev_id 2704`)** is 100% tested and proven on real hardware. All other boards are **Untested** and staged strictly as config-only profiles.
@@ -16,7 +16,7 @@ Tracks real-hardware test status for every keyboard in Gauss (**102** total boar
 
 Want to test your board? Follow the step-by-step checklist in **[TESTING.md](TESTING.md)** and submit a **[Keyboard Test Report on GitHub](https://github.com/ItzBrooksFTW/gauss/issues/new/choose)** (or click the **Report Issue** button inside Gauss to auto-fill your `dev_id`, firmware version, and `VID:PID`).
 
-**Summary:** `1` Proven · `0` Partial · `101` Untested · `0` Incompatible (`102` Total)
+**Summary:** `1` Proven · `0` Partial · `101` Untested · `0` Incompatible (`58` Models / `102` Hardware Revisions)
 
 ---
 
