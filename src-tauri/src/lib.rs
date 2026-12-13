@@ -389,7 +389,20 @@ fn build_main_window(app: &AppHandle, visible: bool) -> Option<tauri::WebviewWin
         builder = builder.additional_browser_args("--disable-features=HardwareMediaKeyHandling");
     }
 
-    builder.build().ok()
+    let window = builder.build().ok()?;
+
+    #[cfg(windows)]
+    {
+        let _ = window.with_webview(|wv| unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                }
+            }
+        });
+    }
+
+    Some(window)
 }
 
 fn hide_tray_popup(_app: &AppHandle) {
