@@ -4,6 +4,9 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+### Changed
+- **Exclude Unreleased HE Entries & Docs Cleanup:** Excluded 3 unreleased/unconfirmed HE entries (`Akko LUX75 HE` `4505`, `Akko RAID 75 HE` `4049`, `MonsGeek FUN75` `2648`) from the active catalog and archived them in the gitignored `excluded-experimental-archive.json` (bringing active coverage to 55 models across 99 hardware revisions), and cleaned up stale `Alice` and legacy count references across `README.md`, `TESTING.md`, and `COMPATIBILITY.md`.
+
 ## [v2.0.1] - 2026-12-13
 
 ### Changed

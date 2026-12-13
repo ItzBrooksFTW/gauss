@@ -24,8 +24,8 @@ Thank you for helping test **Gauss** on your keyboard! Currently only the **Akko
 
 ### Phase 1 — Read-Only Checks *(zero writes to your keyboard)*
 - [ ] **Connection:** Connects cleanly without timeouts or errors.
-- [ ] **Identity & Layout:** Correct model name, form factor (`60%` / `65%` / `75%` / `TKL` / `98%` / `100%` / `Alice`), and physical layout (`ANSI` / `ISO` / `JIS`).
-- [ ] **Key Matrix Alignment:** Go to **Diagnostics → Live Key Test** (USB wired) and press every physical key. Note any swapped, unmapped, or missing keys — especially `Enter`, `Backspace`, `ISO #/~`, `\|`, arrows, `Calc`, rotary knob turn/press, or split Alice keys.
+- [ ] **Identity & Layout:** Correct model name, form factor (`60%` / `65%` / `75%` / `TKL` / `98%` / `100%`), and physical layout (`ANSI` / `ISO` / `JIS`).
+- [ ] **Key Matrix Alignment:** Go to **Diagnostics → Live Key Test** (USB wired) and press every physical key. Note any swapped, unmapped, or missing keys — especially `Enter`, `Backspace`, `ISO #/~`, `\|`, arrows, `Calc`, or rotary knob turn/press.
 - [ ] **Live Analog Travel:** Pressing a magnetic key slowly from top to bottom smoothly animates live travel (`0.00 mm` → bottom-out).
 - [ ] **Existing Settings Readback:** Current onboard profile (`P1–P4`), actuation/RT values, polling rate (if supported), RGB mode/brightness/color, and Side LED (if equipped) match what is currently on your keyboard.
 - [ ] **Unsupported Features Hidden:** Controls your board doesn't have are cleanly hidden (e.g., no Screen tab without a screen, no Side LED without side strips, no Knob Filter without a knob, `P1–P2` on 2-profile boards, no Fn2 on Fn1-only boards).

@@ -1,6 +1,6 @@
 # Hardware Compatibility List
 
-Tracks real-hardware test status for every keyboard revision in Gauss (**58** models across **102** hardware revisions).
+Tracks real-hardware test status for every keyboard revision in Gauss (**55** models across **99** hardware revisions).
 
 > [!IMPORTANT]
 > Currently, only the **Akko MOD007S V3 HE / MOD007 Year of the Dragon V2 (`dev_id 2704`)** is 100% tested and proven on real hardware. All other boards are **Untested** and staged strictly as config-only profiles.
@@ -16,7 +16,7 @@ Tracks real-hardware test status for every keyboard revision in Gauss (**58** mo
 
 Want to test your board? Follow the step-by-step checklist in **[TESTING.md](TESTING.md)** and submit a **[Keyboard Test Report on GitHub](https://github.com/ItzBrooksFTW/gauss/issues/new/choose)** (or click the **Report Issue** button inside Gauss to auto-fill your `dev_id`, firmware version, and `VID:PID`).
 
-**Summary:** `1` Proven · `0` Partial · `101` Untested · `0` Incompatible (`58` Models / `102` Hardware Revisions)
+**Summary:** `1` Proven · `0` Partial · `98` Untested · `0` Incompatible (`55` Models / `99` Hardware Revisions)
 
 ---
 
@@ -38,11 +38,11 @@ Matched automatically in Gauss without enabling the **Experimental HE Boards** t
 
 ---
 
-## Experimental HE Boards — Untested (100)
+## Experimental HE Boards — Untested (97)
 
 Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settings**). Strictly matched by firmware `dev_id`, USB wired only, config-only (no flashing).
 
-### Akko (57)
+### Akko (55)
 
 | dev_id | Model | Variant | Form Factor | Layout | VID:PID | Hybrid MX | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -95,16 +95,14 @@ Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settin
 | `3951` | 5075 V5 HE-B | — | 75% | ANSI | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `3956` | 5098 V5 HE | — | 98% | ANSI | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `3964` | 5075 V5 HE ISO | Tri-Mode | 75% | ISO | `0x38EE:0x0001` | — | ⬜ Untested |  |
-| `4049` | RAID 75 HE | — | 75% | ANSI | `0x38EE:0x0016` | — | ⬜ Untested |  |
 | `4060` | 5075 V5 HE ISO | Rev B · Wired | 75% | ISO | `0x38EE:0x0001` | — | ⬜ Untested |  |
 | `4134` | 5075 V5 HE | ARGB · Wired · V400 | 75% | ISO | `0x39AB:0x9016` | — | ⬜ Untested |  |
 | `4208` | 5098 V5 TMR | — | 98% | ANSI | `0x38EE:0x0040` | Yes | ⬜ Untested |  |
 | `4341` | MOD007 PC HE | — | 75% | ANSI | `0x38EE:0x0040` | — | ⬜ Untested |  |
 | `4466` | 5075 V5 HE ISO | Rev D · Tri-Mode | 75% | ISO | `0x38EE:0x0040` | — | ⬜ Untested |  |
 | `4467` | 5075 V5 HE ISO | Rev C · Tri-Mode | 75% | ISO | `0x38EE:0x0040` | — | ⬜ Untested |  |
-| `4505` | LUX75 HE | — | 75% | ANSI | `0x38EE:0x0040` | — | ⬜ Untested |  |
 
-### MonsGeek (41)
+### MonsGeek (40)
 
 | dev_id | Model | Variant | Form Factor | Layout | VID:PID | Hybrid MX | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -122,7 +120,6 @@ Opt-in via the **Experimental HE Boards** toggle (Connect screen or **App Settin
 | `2464` | FUN60 PRO | Dual-Mode | 60% | ANSI | `0x3151:0x502D` | — | ⬜ Untested |  |
 | `2536` | M1 V5 TMR | Tri-Mode | 75% | ISO | `0x3151:0x5030` | Yes | ⬜ Untested |  |
 | `2600` | FUN60 PRO | Wired | 60% | ANSI | `0x3151:0x5029` | — | ⬜ Untested |  |
-| `2648` | FUN75 | — | 75% | ANSI | `0x3151:0x502D` | — | ⬜ Untested |  |
 | `2679` | M1 V5 TMR | SoC | 75% | ANSI | `0x3151:0x5030` | Yes | ⬜ Untested |  |
 | `2721` | Verve68 | — | 65% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
 | `2785` | FUN60 PRO | Tri-Mode | 60% | ANSI | `0x3151:0x5030` | — | ⬜ Untested |  |
