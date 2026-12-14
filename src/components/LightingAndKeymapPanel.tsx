@@ -19,6 +19,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import {
+  BOARD_DEFAULT_GATED_REMAP_CODES,
   DEFAULT_MAC_FN_LAYER,
   DEFAULT_WIN_FN_LAYER,
   KEY_BY_IDX,
@@ -1465,12 +1466,34 @@ export const KeymapPanel: React.FC<KeymapPanelProps> = ({
       ? defaultFnKeymaps?.mac ?? DEFAULT_MAC_FN_LAYER
       : defaultFnKeymaps?.win ?? DEFAULT_WIN_FN_LAYER;
 
+  const boardDefaultCodes = useMemo(() => {
+    const set = new Set<number>();
+    if (slots) {
+      for (const s of slots) {
+        if (s.defaultCode) set.add(s.defaultCode >>> 0);
+      }
+    }
+    if (boardLayout?.knob) {
+      for (const a of boardLayout.knob.actions) {
+        if (a.defaultCode) set.add(a.defaultCode >>> 0);
+      }
+    }
+    const fnWin = defaultFnKeymaps?.win ?? DEFAULT_WIN_FN_LAYER;
+    const fnMac = defaultFnKeymaps?.mac ?? DEFAULT_MAC_FN_LAYER;
+    for (const c of Object.values(fnWin)) if (c) set.add(c >>> 0);
+    for (const c of Object.values(fnMac)) if (c) set.add(c >>> 0);
+    return set;
+  }, [slots, boardLayout, defaultFnKeymaps]);
+
   const profileCount = Math.max(1, Math.min(4, maxProfiles));
   const filtered = getFilteredRemapKeycodes(group, search, osLayoutMap).filter((item) => {
     if (fnLayerCount < 2 && item.code === 0x00000b0a) return false;
     if (profileCount < 4 && item.code === 0x03040008) return false;
     if (profileCount < 3 && item.code === 0x02040008) return false;
     if (profileCount < 2 && item.code === 0x01040008) return false;
+    if (BOARD_DEFAULT_GATED_REMAP_CODES.has(item.code) && !boardDefaultCodes.has(item.code)) {
+      return false;
+    }
     return true;
   });
 

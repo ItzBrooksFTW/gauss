@@ -414,7 +414,7 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
     }
     if (data?.ok && data.name === 'gauss-helper') {
       setDesktopDetected(false);
-      setConnected(true, data.version ?? '2.0.3');
+      setConnected(true, data.version ?? '2.0.4');
       return true;
     }
     setDesktopDetected(false);

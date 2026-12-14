@@ -183,7 +183,42 @@ impl Default for HidState {
 }
 
 fn is_yc3121_yc500_dev_id(dev_id: u32) -> bool {
-    matches!(dev_id, 847 | 1304 | 1604 | 1637 | 1674 | 3160 | 3161)
+    matches!(
+        dev_id,
+        847 | 1304
+            | 1325
+            | 1367
+            | 1400
+            | 1433
+            | 1453
+            | 1477
+            | 1491
+            | 1498
+            | 1499
+            | 1500
+            | 1501
+            | 1540
+            | 1570
+            | 1574
+            | 1579
+            | 1583
+            | 1584
+            | 1604
+            | 1637
+            | 1674
+            | 1696
+            | 1697
+            | 1777
+            | 1778
+            | 1783
+            | 1791
+            | 1878
+            | 1890
+            | 1937
+            | 2043
+            | 3160
+            | 3161
+    )
 }
 
 #[derive(Deserialize)]
@@ -891,9 +926,8 @@ impl HidState {
         };
 
         self.dongle_legacy_fb.store(is_legacy_fb, Ordering::SeqCst);
-        if is_yc3121_yc500_dev_id(dev_id) {
-            self.travel_1byte.store(true, Ordering::SeqCst);
-        }
+        self.travel_1byte
+            .store(is_yc3121_yc500_dev_id(dev_id), Ordering::SeqCst);
 
         {
             let mut guard = self

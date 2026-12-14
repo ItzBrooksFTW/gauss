@@ -4,6 +4,21 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.4] - 2026-12-14
+
+### Added
+- **Legacy `yc3121` Hall-Effect Catalog (+28 Akko & MonsGeek Revisions):** Extracted 28 legacy `yc3121` (`CommonKbYc500`) Hall-effect hardware revisions from the older Akko/Rongyuan web driver (`akko.rongyuan.tech`) that were absent from `web.akkogear.com` (Cloud Driver V4), including **Akko MOD007S HE / MOD007 V3 HE Year of the Dragon V1 (`dev_id 1570`)**, MOD007 ISO HE / MOD007B HE / MOD007B ISO HE / MOD007PC-CX, 5075B HE / 5075S HE JP, 5087B HE / 5087S JP, 3061S HE (US / ISO / BR), and **MonsGeek M1 HES / M1 ISO HE / M1W HE / M1W ISO HE / M3W HES / MG75S / MG75B HE** (covering both `0x3151:0x4035` and `0x3151:0x4015`).
+- **Board-Aware Hardware Remap Keycodes:** Added 34 missing board-specific hardware functions to the Keymap remap picker — including **Knob V/Br** (`0x00000e0a`, Toggle Knob Volume ↔ Brightness), tri-mode wireless (`BT 1–3`, `2.4G Mode`, `USB Mode`, `Battery`), Side LED controls, RGB FX/Color cycle & groups 5–6, Actuation/RT/Mode presets, Screen Knob controls, OS Mode variants, Timer/AI shortcuts, and macOS Siri/Quick Action — automatically gated to the connected board's own factory default base & Fn matrices so unsupported functions never clutter other boards.
+
+### Fixed
+- **`yc3121` (`CommonKbYc500`) Protocol Fixes:** Audited `Yc3121ConfigTransport` (and its Demo Mode mock) directly against the official legacy Rongyuan driver (`akko.rongyuan.tech`) and fixed 5 discrepancies across all 34 `yc3121` boards:
+  - Switched `0x65` writes for actuation, release, RT press/release, deadzone, and key mode (`subOp` `0, 1, 2, 3, 6, 7`) to the official 56-byte bulk-page framing (`args[1]=1, args[2]=page 0..2`) while keeping per-key framing (`args[1]=0, args[2]=keyIdx`) for DKS, Mod-Tap, and SOCD (`subOp` `4, 5, 8, 9`).
+  - Fixed `0xE5` readback for DKS start travel (`subOp 4`), DKS 4-byte actions (`subOp 8`, previously querying nonexistent `subOp 10`), Mod-Tap delay (`subOp 5`), and SOCD partner (`subOp 9`) to use per-key queries (`args[1]=0, args[2]=keyIdx`).
+  - Added automatic `0x9D` read + `0x1D [3, 0, 0]` Custom Magnetism Mode activation before custom per-key Hall writes so settings take effect even if the board was left in Comfort/Sensitive/Gaming preset mode.
+  - Enabled `0x84` / `0x04` polling rate read/write detection on all `yc3121` boards (not only `yc500ClassL`).
+  - Added automatic `0x80` ↔ `0xF0` fallback when reading firmware revision so legacy `yc3121` boards reliably report firmware versions and SOCD capability.
+  - Updated `is_yc3121_yc500_dev_id` in both **Gauss Desktop** (`src-tauri/src/hid.rs`) and **Gauss Helper** (`src-helper/src/hid.rs`) with all 34 `yc3121` hardware IDs (and reset `travel_1byte` on reconnect) so live 1-byte Hall travel telemetry, Analog Gamepad Mode, background tray/auto profile switching, and autonomous per-key RGB work on all newly added boards.
+
 ## [v2.0.3] - 2026-12-13
 
 ### Fixed

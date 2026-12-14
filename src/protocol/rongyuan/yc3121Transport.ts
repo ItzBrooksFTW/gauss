@@ -81,6 +81,9 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
   private cachedActiveFnLayer: 0 | 1 = 0;
   private cachedKbOptionByte4 = 0;
   private cachedFwVersionNum = 0;
+  private cachedMagnetismMode: number | null = null;
+  private cachedSupportsPollingRate = false;
+  private cachedKeys: Record<number, KeyHallConfig> = {};
 
   private static readonly TRAVEL_MULTIPLIER = 10; // 0.1 mm per unit
 
@@ -430,7 +433,9 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         supportsSwitchTypes: false,
         supportsRtStabilizer: false,
         supportsFalsetouchGuard: false,
-        supportsPollingRate: Boolean(this.profile.capabilities.yc500ClassL),
+        supportsPollingRate: Boolean(
+          this.profile.capabilities.yc500ClassL || this.cachedSupportsPollingRate
+        ),
         maxProfiles: Math.max(1, Math.min(4, this.profile.layers || 4)),
         fnLayerCount: Math.max(1, Math.min(2, this.profile.fnSysLayers?.win ?? 2)),
         supportsSideLed: false,
@@ -447,15 +452,17 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
   }
 
   private async readFirmwareVersion(): Promise<{ fwNum: number; fwLabel: string }> {
-    const revCmd = this.profile.capabilities.yc500ClassL ? 0xf0 : 0x80;
-    try {
-      const res = await this.transact(revCmd, [], [], 12, 'Get YC3121 FW Rev');
-      if (res[0] === revCmd) {
-        const ver = ((res[1] ?? 0) | ((res[2] ?? 0) << 8)) >>> 0;
-        if (ver > 0) return { fwNum: ver, fwLabel: `V${ver.toString(16).toUpperCase()}` };
+    const cmds = this.profile.capabilities.yc500ClassL ? [0xf0, 0x80] : [0x80, 0xf0];
+    for (const revCmd of cmds) {
+      try {
+        const res = await this.transact(revCmd, [], [], 12, 'Get YC3121 FW Rev');
+        if (res[0] === revCmd) {
+          const ver = ((res[1] ?? 0) | ((res[2] ?? 0) << 8)) >>> 0;
+          if (ver > 0) return { fwNum: ver, fwLabel: `V${ver.toString(16).toUpperCase()}` };
+        }
+      } catch {
+        // try fallback opcode
       }
-    } catch {
-      // fall through
     }
     return { fwNum: 0, fwLabel: 'V0' };
   }
@@ -639,25 +646,39 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       { cmd: revCmd, note: 'Get YC3121 FW Rev' },
       { cmd: 0x85, note: 'Get YC3121 Profile' },
       { cmd: 0x87, note: 'Get RGB Settings' },
+      { cmd: 0x84, args: [0], note: 'Get YC3121 Polling Rate' },
+      { cmd: 0x9d, note: 'Get YC3121 Magnetism Mode' },
     ];
-    if (this.profile.capabilities.yc500ClassL) {
-      headerReqs.push({ cmd: 0x84, args: [0], note: 'Get YC3121 Polling Rate' });
-    }
 
     const headerRes = await this.transactBatch(headerReqs);
     const parsedVer = parseUsbVersionResponse(headerRes[0]);
     const revRes = headerRes[1];
-    const fwNum = revRes[0] === revCmd ? ((revRes[1] ?? 0) | ((revRes[2] ?? 0) << 8)) >>> 0 : 0;
+    let fwNum = revRes[0] === revCmd ? ((revRes[1] ?? 0) | ((revRes[2] ?? 0) << 8)) >>> 0 : 0;
+    if (fwNum === 0) {
+      const altCmd = revCmd === 0xf0 ? 0x80 : 0xf0;
+      try {
+        const altRes = await this.transact(altCmd, [], [], 12, 'Get YC3121 FW Rev (fallback)');
+        if (altRes[0] === altCmd) {
+          fwNum = ((altRes[1] ?? 0) | ((altRes[2] ?? 0) << 8)) >>> 0;
+        }
+      } catch {
+        // ignore fallback failure
+      }
+    }
     const fwLabel = fwNum > 0 ? `V${fwNum.toString(16).toUpperCase()}` : 'V0';
     const profile = Math.floor((headerRes[2][1] ?? 0) / 4) & 3;
     this.cachedProfile = profile;
     const rgb = decodeRgbResponse(headerRes[3], this.profile.rgbConstants);
 
     let pollingRateCode = 3; // 1000 Hz default for base yc3121
-    if (this.profile.capabilities.yc500ClassL && headerRes[4]?.[0] === 0x84) {
+    if (headerRes[4]?.[0] === 0x84) {
+      this.cachedSupportsPollingRate = true;
       const wireRate = headerRes[4][2] ?? 3;
-      // yc3121 class l uses 5 for 125 Hz; map to canonical Gauss code 6
+      // yc3121 uses 5 for 125 Hz; map to canonical Gauss code 6
       pollingRateCode = wireRate === 5 ? 6 : wireRate;
+    }
+    if (headerRes[5]?.[0] === 0x9d) {
+      this.cachedMagnetismMode = headerRes[5][1] ?? null;
     }
 
     const rOpt = await this.transact(0x86, [profile], [], 12, 'Get YC3121 KB Options');
@@ -694,26 +715,84 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     ]);
 
     let hasRt = false;
-    let hasDks = false;
-    let hasMt = false;
-    let hasSocd = false;
+    const dksKeyIndices: number[] = [];
+    const mtKeyIndices: number[] = [];
+    const socdKeyIndices: number[] = [];
     for (const idx of this.activeKeyIndices) {
       const b = modeT[idx] ?? 0;
       if ((b & 0x80) !== 0) hasRt = true;
       const m = b & 0x7f;
-      if (m === 2) hasDks = true;
-      if (m === 3) hasMt = true;
-      if (m === 7) hasSocd = true;
+      if (m === 2) dksKeyIndices.push(idx);
+      if (m === 3) mtKeyIndices.push(idx);
+      if (m === 7) socdKeyIndices.push(idx);
     }
+    const hasDks = dksKeyIndices.length > 0;
+    const hasMt = mtKeyIndices.length > 0;
+    const hasSocd = socdKeyIndices.length > 0;
 
-    const [rtPressT, rtRelT, dksT, dksBulk, mtT, socdT] = await Promise.all([
+    // Bulk tables (a[2]=1) for RT press/release; per-key queries (a[2]=0) for DKS/MT/SOCD
+    const [rtPressT, rtRelT] = await Promise.all([
       hasRt ? this.readMultiMagnetismBytes(2, 2, 'RT Press') : Promise.resolve(new Uint8Array(128)),
       hasRt ? this.readMultiMagnetismBytes(3, 2, 'RT Release') : Promise.resolve(new Uint8Array(128)),
-      hasDks ? this.readMultiMagnetismBytes(4, 2, 'DKS Start') : Promise.resolve(new Uint8Array(128)),
-      hasDks ? this.readMultiMagnetismBytes(10, 8, 'DKS Actions') : Promise.resolve(null),
-      hasMt ? this.readMultiMagnetismBytes(5, 2, 'Mod-Tap Delay') : Promise.resolve(new Uint8Array(128)),
-      hasSocd ? this.readMultiMagnetismBytes(9, 2, 'SOCD Partner') : Promise.resolve(new Uint8Array(128).fill(0xff)),
     ]);
+
+    const perKeyReqs: Array<{
+      kind: 'dksStart' | 'dksActions' | 'mt' | 'socd';
+      keyIdx: number;
+      req: { cmd: number; args: number[]; note: string };
+    }> = [];
+    for (const idx of dksKeyIndices) {
+      perKeyReqs.push({
+        kind: 'dksStart',
+        keyIdx: idx,
+        req: { cmd: 0xe5, args: [4, 0, idx & 0x7f], note: `Get YC3121 DKS Start k${idx}` },
+      });
+      perKeyReqs.push({
+        kind: 'dksActions',
+        keyIdx: idx,
+        req: { cmd: 0xe5, args: [8, 0, idx & 0x7f], note: `Get YC3121 DKS Actions k${idx}` },
+      });
+    }
+    for (const idx of mtKeyIndices) {
+      perKeyReqs.push({
+        kind: 'mt',
+        keyIdx: idx,
+        req: { cmd: 0xe5, args: [5, 0, idx & 0x7f], note: `Get YC3121 Mod-Tap k${idx}` },
+      });
+    }
+    for (const idx of socdKeyIndices) {
+      perKeyReqs.push({
+        kind: 'socd',
+        keyIdx: idx,
+        req: { cmd: 0xe5, args: [9, 0, idx & 0x7f], note: `Get YC3121 SOCD k${idx}` },
+      });
+    }
+
+    const dksStartMap = new Map<number, number>();
+    const dksActionsMap = new Map<number, [number, number, number, number]>();
+    const mtMap = new Map<number, number>();
+    const socdMap = new Map<number, number>();
+    if (perKeyReqs.length > 0) {
+      const perKeyRes = await this.transactBatch(perKeyReqs.map((r) => r.req));
+      perKeyReqs.forEach((item, i) => {
+        const buf = perKeyRes[i];
+        if (!buf) return;
+        if (item.kind === 'dksStart') {
+          dksStartMap.set(item.keyIdx, buf[0] ?? 0);
+        } else if (item.kind === 'dksActions') {
+          dksActionsMap.set(item.keyIdx, [
+            buf[0] ?? 0,
+            buf[1] ?? 0,
+            buf[2] ?? 0,
+            buf[3] ?? 0,
+          ]);
+        } else if (item.kind === 'mt') {
+          mtMap.set(item.keyIdx, buf[0] ?? 20);
+        } else if (item.kind === 'socd') {
+          socdMap.set(item.keyIdx, buf[0] ?? 0xff);
+        }
+      });
+    }
 
     const mult = Yc3121ConfigTransport.TRAVEL_MULTIPLIER;
     const maxUnits = Math.round(this.profile.travelSetting.maxTravelMm * mult);
@@ -732,7 +811,7 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
       const rawRel = (relT[idx] ?? 19) + 1;
       const rawRtP = (rtPressT[idx] ?? 2) + 1;
       const rawRtR = (rtRelT[idx] ?? 2) + 1;
-      const rawDks = (dksT[idx] ?? 1) + 2;
+      const rawDks = (dksStartMap.get(idx) ?? 1) + 2;
       const rawBot = Math.max(0, 40 - ((botT[idx] ?? 36) + 1));
 
       keys[idx] = {
@@ -745,20 +824,14 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
         mode: validMode,
         topDeadzoneUnits: 0,
         bottomDeadzoneUnits: rawBot <= maxUnits ? rawBot : 0,
-        socdPartnerIdx: hasSocd ? (socdT[idx] ?? 0xff) : 0xff,
+        socdPartnerIdx: hasSocd ? (socdMap.get(idx) ?? 0xff) : 0xff,
         dksActuationUnits: hasDks && rawDks >= 1 && rawDks <= maxUnits ? rawDks : defaultActUnits,
-        dksActions: dksBulk
-          ? [
-              dksBulk[idx] ?? 0,
-              dksBulk[128 + idx] ?? 0,
-              dksBulk[256 + idx] ?? 0,
-              dksBulk[384 + idx] ?? 0,
-            ]
-          : [0, 0, 0, 0],
-        modTapDelay: hasMt ? (mtT[idx] ?? 20) : 20,
+        dksActions: dksActionsMap.get(idx) ?? [0, 0, 0, 0],
+        modTapDelay: hasMt ? (mtMap.get(idx) ?? 20) : 20,
         switchTypeId: 0x18,
       };
     }
+    this.cachedKeys = { ...keys };
 
     // 3. Per-key custom RGB (GET_USERPIC = 0x8C, 6 chunks = 384 bytes)
     const rgbPicChunks = await this.transactBatch(
@@ -831,8 +904,8 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
   }
 
   async setPollingRate(code: number): Promise<void> {
-    if (!this.profile.capabilities.yc500ClassL) return;
-    // yc3121 class l uses 5 for 125 Hz (canonical Gauss code 6)
+    if (!this.profile.capabilities.yc500ClassL && !this.cachedSupportsPollingRate) return;
+    // yc3121 uses 5 for 125 Hz (canonical Gauss code 6)
     const wireCode = code === 6 ? 5 : code & 0xff;
     await this.sendOnly(0x04, [0, wireCode], `Set YC3121 Polling Rate wire=${wireCode}`);
   }
@@ -1004,22 +1077,96 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
   async writeKeyHallBatch(
     entries: { keyIdx: number; base: KeyHallConfig; next: KeyHallConfig }[]
   ): Promise<void> {
-    const flat: Array<{ keyIdx: number; subOp: number; payload: number[] }> = [];
+    if (entries.length === 0) return;
+
+    // Ensure board is in Custom magnetism mode (0x1D mode=3) so per-key Hall writes take effect
+    if (this.cachedMagnetismMode !== 3) {
+      await this.sendOnly(0x1d, [3, 0, 0], 'Set YC3121 Magnetism Mode -> Custom');
+      this.cachedMagnetismMode = 3;
+    }
+
+    // Track which bulk subOps (0, 1, 2, 3, 6, 7) and per-key subOps (4, 5, 8, 9) changed
+    const bulkTouchedKeys = new Map<number, Set<number>>();
+    const perKeyOps: Array<{ keyIdx: number; subOp: number; payload: number[] }> = [];
+
     for (const { keyIdx, base, next } of entries) {
       const ops = this.buildHallOpsForKey(keyIdx, base, next);
+      this.cachedKeys[keyIdx] = { ...next };
       for (const op of ops) {
-        flat.push({ keyIdx, subOp: op.subOp, payload: op.payload });
+        if (op.subOp === 4 || op.subOp === 5 || op.subOp === 8 || op.subOp === 9) {
+          perKeyOps.push({ keyIdx, subOp: op.subOp, payload: op.payload });
+        } else {
+          let set = bulkTouchedKeys.get(op.subOp);
+          if (!set) {
+            set = new Set<number>();
+            bulkTouchedKeys.set(op.subOp, set);
+          }
+          set.add(keyIdx);
+        }
       }
     }
-    if (flat.length === 0) return;
 
-    const batch = flat.map((item, idx) => ({
-      cmd: 0x65,
-      args: [item.subOp, 0, item.keyIdx & 0x7f, idx === flat.length - 1 ? 1 : 0],
-      dataOffset8: item.payload,
-      note: `Set YC3121 Hall k${item.keyIdx} sub=${item.subOp}`,
-    }));
-    await this.sendBatch(batch, 4, 70);
+    const packets: Array<{ cmd: number; args: number[]; dataOffset8: number[]; note: string }> = [];
+    const defaultAct = this.encodeTravelByte(
+      Math.round(this.profile.travelSetting.defaultActuationMm * Yc3121ConfigTransport.TRAVEL_MULTIPLIER)
+    );
+    const defaultRt = this.encodeTravelByte(
+      Math.round(this.profile.travelSetting.defaultRtMm * Yc3121ConfigTransport.TRAVEL_MULTIPLIER)
+    );
+    const defaultBot = this.encodeBottomDeadzoneByte(3);
+
+    // Emit 56-byte bulk page packets (o[2]=1, o[3]=page 0..2) for subOps 0, 1, 2, 3, 6, 7
+    for (const [subOp, touched] of bulkTouchedKeys.entries()) {
+      let minIdx = 125;
+      let maxIdx = 0;
+      for (const idx of touched) {
+        if (idx < minIdx) minIdx = idx;
+        if (idx > maxIdx) maxIdx = idx;
+      }
+      const minPage = Math.min(2, Math.floor(minIdx / 56));
+      const maxPage = Math.min(2, Math.floor(maxIdx / 56));
+      const fillVal =
+        subOp === 0 || subOp === 1
+          ? defaultAct
+          : subOp === 2 || subOp === 3
+            ? defaultRt
+            : subOp === 6
+              ? defaultBot
+              : 0;
+      const table = new Array<number>(168).fill(fillVal);
+      for (const k of Object.values(this.cachedKeys)) {
+        if (k.keyIdx < 0 || k.keyIdx >= 126) continue;
+        if (subOp === 0) table[k.keyIdx] = this.encodeTravelByte(k.actuationUnits);
+        else if (subOp === 1) table[k.keyIdx] = this.encodeTravelByte(k.releaseUnits);
+        else if (subOp === 2) table[k.keyIdx] = this.encodeTravelByte(k.rtPressUnits);
+        else if (subOp === 3) table[k.keyIdx] = this.encodeTravelByte(k.rtReleaseUnits);
+        else if (subOp === 6) table[k.keyIdx] = this.encodeBottomDeadzoneByte(k.bottomDeadzoneUnits);
+        else if (subOp === 7) table[k.keyIdx] = (k.mode & 0x7f) | (k.rtEnabled ? 0x80 : 0);
+      }
+      for (let page = minPage; page <= maxPage; page++) {
+        packets.push({
+          cmd: 0x65,
+          args: [subOp, 1, page, 0],
+          dataOffset8: table.slice(page * 56, page * 56 + 56),
+          note: `Set YC3121 Hall bulk sub=${subOp} p${page}`,
+        });
+      }
+    }
+
+    // Emit per-key packets (o[2]=0, o[3]=keyIdx) for subOps 4, 5, 8, 9
+    for (const item of perKeyOps) {
+      packets.push({
+        cmd: 0x65,
+        args: [item.subOp, 0, item.keyIdx & 0x7f, 0],
+        dataOffset8: item.payload,
+        note: `Set YC3121 Hall k${item.keyIdx} sub=${item.subOp}`,
+      });
+    }
+
+    if (packets.length === 0) return;
+    // Set flash-commit flag (o[4]=1) on the final packet in the batch
+    packets[packets.length - 1].args[3] = 1;
+    await this.sendBatch(packets, 4, 70);
   }
 
   async writeKeymapEntry(
@@ -1078,12 +1225,18 @@ export class Yc3121ConfigTransport implements KeyboardTransport {
     dksActions: [number, number, number, number];
     slots: Record<1 | 2 | 3, number>;
   }> {
-    const dksBulk = await this.readMultiMagnetismBytes(10, 8, 'DKS Actions');
+    const dksRes = await this.transact(
+      0xe5,
+      [8, 0, keyIdx & 0x7f],
+      [],
+      10,
+      `Get YC3121 DKS Actions k${keyIdx}`
+    );
     const dksActions: [number, number, number, number] = [
-      dksBulk[keyIdx] ?? 0,
-      dksBulk[128 + keyIdx] ?? 0,
-      dksBulk[256 + keyIdx] ?? 0,
-      dksBulk[384 + keyIdx] ?? 0,
+      dksRes[0] ?? 0,
+      dksRes[1] ?? 0,
+      dksRes[2] ?? 0,
+      dksRes[3] ?? 0,
     ];
 
     const page = Math.floor(keyIdx / 16);

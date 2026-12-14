@@ -1074,10 +1074,34 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): MockHidL
         // Top / bottom Hall calibration start/commit acknowledged cleanly
         break;
       }
+      case 0x9d: {
+        res[0] = 0x9d;
+        res[1] = 3; // custom magnetism mode
+        res[2] = 0;
+        res[3] = 0;
+        break;
+      }
+      case 0x1d: {
+        // Set magnetism preset/custom mode acknowledged
+        break;
+      }
       case 0xe5: {
         const sub = pkt[1];
-        const page = pkt[3] & 7;
+        const isBulk = pkt[2] === 1;
         const h = currentHall();
+        if (!isBulk) {
+          const keyIdx = pkt[3] & 127;
+          if (sub === 4) res[0] = h.dksBytes[keyIdx] ?? 0;
+          else if (sub === 5) res[0] = h.mtBytes[keyIdx] ?? 20;
+          else if (sub === 8) {
+            res[0] = h.dksActions[keyIdx] ?? 0;
+            res[1] = h.dksActions[128 + keyIdx] ?? 0;
+            res[2] = h.dksActions[256 + keyIdx] ?? 0;
+            res[3] = h.dksActions[384 + keyIdx] ?? 0;
+          } else if (sub === 9) res[0] = h.socdBytes[keyIdx] ?? 0xff;
+          break;
+        }
+        const page = pkt[3] & 7;
         const src =
           sub === 0 ? h.actBytes :
           sub === 1 ? h.relBytes :
@@ -1098,8 +1122,27 @@ export function createMockYc3121HidLink(profile: RongyuanBoardProfile): MockHidL
       }
       case 0x65: {
         const sub = pkt[1];
-        const keyIdx = pkt[3] & 127;
+        const isBulk = pkt[2] === 1;
         const h = currentHall();
+        if (isBulk) {
+          const page = pkt[3] & 3;
+          const dst =
+            sub === 0 ? h.actBytes :
+            sub === 1 ? h.relBytes :
+            sub === 2 ? h.rtPressBytes :
+            sub === 3 ? h.rtRelBytes :
+            sub === 6 ? h.botBytes :
+            sub === 7 ? h.modeBytes :
+            null;
+          if (dst) {
+            const baseIdx = page * 56;
+            for (let i = 0; i < 56 && baseIdx + i < dst.length; i++) {
+              dst[baseIdx + i] = pkt[8 + i];
+            }
+          }
+          break;
+        }
+        const keyIdx = pkt[3] & 127;
         if (sub === 0) h.actBytes[keyIdx] = pkt[8];
         else if (sub === 1) h.relBytes[keyIdx] = pkt[8];
         else if (sub === 2) h.rtPressBytes[keyIdx] = pkt[8];
