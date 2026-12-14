@@ -4,6 +4,11 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.5] - 2026-12-14
+
+### Fixed
+- **USB PID Discovery for Alternate Firmware Batches (including `0x3151:0x5009`):** Added all 45 official Rongyuan / Akko / MonsGeek USB-wired vendor-config (`0xFFFF / 0x02`) VID/PID pairs (`RONGYUAN_USB_KEYBOARD_FILTERS`) to `getActiveHidFilters(true)` when **Experimental HE Boards** is enabled. Boards like **Akko MOD007S HE / YOTD V1 (`dev_id 1570`)** that enumerate under `0x3151:0x5009` instead of `0x3151:0x4035` are now discovered across WebHID, Gauss Helper, and Gauss Desktop while still matching strictly by `0x8F` firmware `dev_id`.
+
 ## [v2.0.4] - 2026-12-14
 
 ### Added

@@ -214,6 +214,63 @@ export function isBleVidPid(vid?: number, pid?: number): boolean {
   return BLE_VID_PID_SET.has(`${vid}:${pid}`);
 }
 
+/**
+ * Known USB-wired Rongyuan / Akko / MonsGeek vendor-config keyboard VID/PIDs
+ * (UsagePage 0xFFFF / Usage 0x02). A single firmware dev_id (e.g. 1570 MOD007S HE)
+ * can enumerate under different USB PIDs depending on firmware or polling-rate batch
+ * (e.g. 0x3151:0x4035 vs 0x3151:0x5009); Gauss still matches strictly by 0x8F dev_id.
+ */
+export const RONGYUAN_USB_KEYBOARD_FILTERS: readonly HidVidPidFilter[] = [
+  // 0x3151 (Akko / MonsGeek / Rongyuan) USB-wired vendor config interfaces
+  { vid: 0x3151, pid: 0x4007 },
+  { vid: 0x3151, pid: 0x4008 },
+  { vid: 0x3151, pid: 0x4010 },
+  { vid: 0x3151, pid: 0x4015 },
+  { vid: 0x3151, pid: 0x4018 },
+  { vid: 0x3151, pid: 0x401b },
+  { vid: 0x3151, pid: 0x401e },
+  { vid: 0x3151, pid: 0x4022 },
+  { vid: 0x3151, pid: 0x402f },
+  { vid: 0x3151, pid: 0x4035 },
+  { vid: 0x3151, pid: 0x403a },
+  { vid: 0x3151, pid: 0x403c },
+  { vid: 0x3151, pid: 0x5002 },
+  { vid: 0x3151, pid: 0x5009 },
+  { vid: 0x3151, pid: 0x500a },
+  { vid: 0x3151, pid: 0x5021 },
+  { vid: 0x3151, pid: 0x5025 },
+  { vid: 0x3151, pid: 0x5029 },
+  { vid: 0x3151, pid: 0x502c },
+  { vid: 0x3151, pid: 0x502d },
+  { vid: 0x3151, pid: 0x502e },
+  { vid: 0x3151, pid: 0x502f },
+  { vid: 0x3151, pid: 0x5030 },
+  { vid: 0x3151, pid: 0x5033 },
+  { vid: 0x3151, pid: 0x5041 },
+  { vid: 0x3151, pid: 0x504c },
+  { vid: 0x3151, pid: 0x504f },
+  { vid: 0x3151, pid: 0x5054 },
+  { vid: 0x3151, pid: 0x5056 },
+  { vid: 0x3151, pid: 0x506a },
+  { vid: 0x3151, pid: 0x506c },
+  { vid: 0x3151, pid: 0x5074 },
+  // 0x38EE USB-wired vendor config interfaces
+  { vid: 0x38ee, pid: 0x0001 },
+  { vid: 0x38ee, pid: 0x0003 },
+  { vid: 0x38ee, pid: 0x0005 },
+  { vid: 0x38ee, pid: 0x0009 },
+  { vid: 0x38ee, pid: 0x000a },
+  { vid: 0x38ee, pid: 0x0016 },
+  { vid: 0x38ee, pid: 0x0040 },
+  { vid: 0x38ee, pid: 0x0045 },
+  { vid: 0x38ee, pid: 0x0046 },
+  // 0x39AB USB-wired vendor config interfaces
+  { vid: 0x39ab, pid: 0x9007 },
+  { vid: 0x39ab, pid: 0x9008 },
+  { vid: 0x39ab, pid: 0x9013 },
+  { vid: 0x39ab, pid: 0x9016 },
+];
+
 /** Deduplicated USB VID/PID filter list covering proven MOD007 + staged + wireless dongles/BLE + optional experimental boards */
 export function getActiveHidFilters(includeExperimental: boolean): HidVidPidFilter[] {
   const seen = new Set<string>();
@@ -235,6 +292,9 @@ export function getActiveHidFilters(includeExperimental: boolean): HidVidPidFilt
     add(b.vid, b.pid);
   }
   if (includeExperimental) {
+    for (const k of RONGYUAN_USB_KEYBOARD_FILTERS) {
+      add(k.vid, k.pid);
+    }
     for (const s of EXPERIMENTAL_RY5088_SUMMARY) {
       add(s.vid, s.pid);
     }

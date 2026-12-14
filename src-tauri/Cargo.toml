@@ -1,6 +1,6 @@
 [package]
 name = "gauss"
-version = "2.0.4"
+version = "2.0.5"
 description = "Unofficial open-source Hall-effect keyboard configurator for supported Hall-effect keyboards"
 authors = ["ItzBrooksFTW"]
 license = "AGPL-3.0-only"
