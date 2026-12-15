@@ -76,9 +76,9 @@ All onboard keyboard configuration features (actuation, Rapid Trigger, DKS/MT/TG
 > [!NOTE]
 > **Windows-only features:** **Gauss Desktop**, **Gauss Helper** (batched native HID & tray), **Auto-Profile Switching**, **Rotary Knob 2:1 Filter**, and **Analog Gamepad Mode** (ViGEmBus) rely on Windows-only drivers and hooks and are not available on macOS, Linux, or ChromeOS.
 
-- **Linux (`udev` rule required):** Linux blocks non-root browser access to `/dev/hidraw*` by default. Run this once in a terminal, then unplug and replug your keyboard:
+- **Linux (`udev` rule required):** Linux blocks non-root browser access to `/dev/hidraw*` by default. Run this once in a terminal (covers USB wired, 2.4 GHz dongle, and Bluetooth across all supported VIDs `3151`, `38EE`, `39AB`), then reconnect your keyboard:
   ```bash
-  printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", MODE="0660", TAG+="uaccess"\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="38ee", MODE="0660", TAG+="uaccess"\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="39ab", MODE="0660", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/99-gauss-keyboards.rules && sudo udevadm control --reload-rules && sudo udevadm trigger
+  printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="000[35]:3151:*", MODE="0660", TAG+="uaccess"\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="000[35]:38EE:*", MODE="0660", TAG+="uaccess"\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="000[35]:39AB:*", MODE="0660", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/70-gauss-keyboards.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --action=add
   ```
   *(Use a native `.deb` / `.rpm` / distro Chromium package — Snap and Flatpak browsers often sandbox raw USB HID access even after adding a `udev` rule.)*
 - **macOS:** Use Chrome, Edge, or Opera (Safari and Firefox do not support WebHID). If the browser cannot open the keyboard, enable it under **System Settings → Privacy & Security → Input Monitoring** and restart the browser.

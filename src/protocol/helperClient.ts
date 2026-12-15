@@ -27,7 +27,7 @@ const webClientId: string = (() => {
 
 let helperConnected = false;
 let helperVersion: string | null = null;
-let helperPhase: HelperPhase = isTauri() ? 'unavailable' : 'checking';
+let helperPhase: HelperPhase = isTauri() || !isWindowsBrowser() ? 'unavailable' : 'checking';
 let desktopDetected = false;
 let desktopPresenceCtrl: AbortController | null = null;
 let eventSource: EventSource | null = null;
@@ -342,7 +342,7 @@ export function isHelperConnected(): boolean {
 }
 
 export function getHelperPhase(): HelperPhase {
-  return isTauri() ? 'unavailable' : helperPhase;
+  return isTauri() || !isWindowsBrowser() ? 'unavailable' : helperPhase;
 }
 
 export function getHelperVersion(): string | null {
@@ -414,7 +414,7 @@ export async function probeHelper(timeoutMs = 700): Promise<boolean> {
     }
     if (data?.ok && data.name === 'gauss-helper') {
       setDesktopDetected(false);
-      setConnected(true, data.version ?? '2.0.5');
+      setConnected(true, data.version ?? '2.0.6');
       return true;
     }
     setDesktopDetected(false);

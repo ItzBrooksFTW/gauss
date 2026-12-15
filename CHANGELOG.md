@@ -4,6 +4,12 @@ All notable changes to **Gauss** are tracked here under `[Unreleased]` so releas
 
 ## [Unreleased]
 
+## [v2.0.6] - 2026-12-15
+
+### Fixed
+- **Linux `udev` Rule Priority & Bluetooth/BLE Support (`Failed to open the device` on Arch / systemd):** Updated `LINUX_UDEV_COMMAND` and `README.md` to write `/etc/udev/rules.d/70-gauss-keyboards.rules` (before systemd's `73-seat-late.rules` so `TAG+="uaccess"` is actually applied), match `SUBSYSTEMS=="hid", KERNELS=="000[35]:<VID>:*"` across all 3 supported VIDs (`3151`, `38EE`, `39AB`) to cover USB wired, 2.4 GHz wireless dongles (`0003`), and Bluetooth/BLE (`0005` via `uhid`), and scope `udevadm trigger` to `--subsystem-match=hidraw --action=add`.
+- **Homepage Linux/macOS/ChromeOS Setup Card Hidden by Stuck Helper Phase:** Fixed a startup race in `src/protocol/helperClient.ts` and `src/App.tsx` where `helperPhase` initialized to `'checking'` and `startHelperMonitor()` transitioned it to `'unavailable'` before React subscribed on non-Windows browsers — leaving the homepage stuck showing `"Checking for Gauss Helper…"` and hiding `PlatformNoticeCard` (and its copyable `udev` command) from the homepage. Also prevented top-clipping when scrolling the homepage card and added a direct hint on Linux WebHID `Failed to open` errors pointing to the setup card below.
+
 ## [v2.0.5] - 2026-12-14
 
 ### Fixed

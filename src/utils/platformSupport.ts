@@ -72,7 +72,7 @@ export function getHostOsLabel(os: HostOs): string {
 }
 
 export const LINUX_UDEV_COMMAND =
-  `printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", MODE="0660", TAG+="uaccess"\\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="38ee", MODE="0660", TAG+="uaccess"\\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="39ab", MODE="0660", TAG+="uaccess"\\n' | sudo tee /etc/udev/rules.d/99-gauss-keyboards.rules && sudo udevadm control --reload-rules && sudo udevadm trigger`;
+  `printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="000[35]:3151:*", MODE="0660", TAG+="uaccess"\\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="000[35]:38EE:*", MODE="0660", TAG+="uaccess"\\nKERNEL=="hidraw*", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="000[35]:39AB:*", MODE="0660", TAG+="uaccess"\\n' | sudo tee /etc/udev/rules.d/70-gauss-keyboards.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --action=add`;
 
 export function detectWebAppPlatformSupport(): WebAppPlatformSupport {
   if (typeof navigator === 'undefined') {

@@ -4432,10 +4432,13 @@ function GaussApp() {
   const [recheckingConflict, setRecheckingConflict] = useState(false);
   useEffect(() => {
     if (isDesktop) return;
-    startHelperMonitor();
     const unsubStatus = subscribeHelperStatus(setHelperConnected);
     const unsubPhase = subscribeHelperPhase(setHelperPhase);
     const unsubDesktop = subscribeDesktopDetected(setDesktopDetected);
+    startHelperMonitor();
+    setHelperConnected(isHelperConnected());
+    setHelperPhase(getHelperPhase());
+    setDesktopDetected(isDesktopAppDetected());
     return () => {
       unsubStatus();
       unsubPhase();
@@ -4479,7 +4482,7 @@ function GaussApp() {
   const hasNative = isDesktop || helperConnected;
   const helperTrying = !isDesktop && (helperPhase === 'checking' || helperPhase === 'launching');
 
-  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.5';
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.0.6';
   const buildId = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
   const [updateStatus, setUpdateStatus] = useState<AllUpdatesStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -6171,11 +6174,11 @@ function GaussApp() {
           ) : (
             <div
               inert={instanceConflict || undefined}
-              className={`mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8 transition ${
+              className={`mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center overflow-y-auto px-4 py-8 transition ${
                 instanceConflict ? 'pointer-events-none select-none opacity-35 grayscale' : ''
               }`}
             >
-          <div className="animate-panel-in w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-7 text-center shadow-2xl">
+          <div className="animate-panel-in my-auto w-full rounded-3xl border border-zinc-800/90 bg-[#0d1017]/95 p-7 text-center shadow-2xl">
             {recognizedDevices.length > 0 ? (
               <div className="mb-5 flex flex-wrap items-center justify-center gap-2.5">
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/10">
@@ -6217,7 +6220,15 @@ function GaussApp() {
 
             {error && (
               <div className="mx-auto mb-5 max-w-lg rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-left text-xs text-red-200">
-                <strong>Connection Error:</strong> {error}
+                <div>
+                  <strong>Connection Error:</strong> {error}
+                </div>
+                {hostOs === 'linux' && /failed to open|notallowed|permission/i.test(error) && (
+                  <div className="mt-1.5 text-[11px] text-amber-200/90">
+                    On Linux, run the <code className="font-mono">udev</code> setup command in the{' '}
+                    <strong>Using Gauss on Linux</strong> card below, then reconnect your keyboard.
+                  </div>
+                )}
               </div>
             )}
 
@@ -6529,7 +6540,7 @@ function GaussApp() {
               </div>
             )}
 
-            {!hasNative && helperTrying && (
+            {!hasNative && helperTrying && hostOs === 'windows' && (
               <div className="mx-auto mt-6 inline-flex items-center gap-2.5 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-2 text-xs font-medium text-teal-200">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
                 <span>
@@ -6596,7 +6607,7 @@ function GaussApp() {
               </div>
             )}
 
-            {!hasNative && !helperTrying && hostOs !== 'windows' && (
+            {!isDesktop && hostOs !== 'windows' && (
               <PlatformNoticeCard os={hostOs} />
             )}
 

@@ -86,7 +86,8 @@ export function PlatformNoticeCard({ os, compact = false }: PlatformNoticeCardPr
             <code className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[10.5px] text-zinc-200">
               /dev/hidraw*
             </code>{' '}
-            by default. Run this once in a terminal, then unplug &amp; replug your keyboard:
+            by default. Run this once in a terminal (covers USB wired, 2.4 GHz dongle, and
+            Bluetooth across all supported VIDs), then reconnect your keyboard:
           </p>
           <pre className="overflow-x-auto rounded-lg border border-zinc-800/90 bg-[#07090e] p-2.5 font-mono text-[10.5px] leading-snug text-emerald-300/95">
             {LINUX_UDEV_COMMAND}
