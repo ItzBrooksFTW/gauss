@@ -136,6 +136,7 @@ import {
   adaptKeyHallConfigForTarget,
   analyzeProfileCompatibility,
   cloneSnapshot,
+  getSlotBindingsForDevice,
   loadLocalProfileLibrary,
   loadLocalProfileLibraryFromCache,
   makeProfileId,
@@ -154,6 +155,7 @@ import {
   type RgbApplyScope,
   type SettingsApplyScope,
 } from './protocol/profileLibrary';
+import { restoreProfileLighting, rgbSettingsDiffer } from './protocol/profileLighting';
 import {
   GAUSS_INSTALLER_URL,
   GAUSS_RELEASES_URL,
@@ -1109,6 +1111,36 @@ function GaussApp() {
     };
   }, []);
 
+  const readSwitchedProfile = async (transport: KeyboardTransport, requestedSlot?: number) => {
+    const previous = snapshotRef.current;
+    const current = await transport.readFullSnapshot();
+    const { deviceId } = current.info;
+    const slot = current.settings.profile;
+    const library = profileLibraryRef.current;
+    if (
+      transport !== transportRef.current ||
+      !transport.isConnected ||
+      previous?.info.deviceId !== deviceId ||
+      previous.settings.profile === slot ||
+      (requestedSlot === undefined ? busyRef.current : requestedSlot !== slot) ||
+      !library.profileLightingDevices?.includes(deviceId) ||
+      (hasNativeBackend() && profileIndicatorRef.current.enabled)
+    ) {
+      return current;
+    }
+
+    const id = getSlotBindingsForDevice(library, deviceId)[slot];
+    const saved = library.profiles.find((profile) => profile.id === id);
+    if (!saved) return current;
+    try {
+      return await restoreProfileLighting(transport, current, saved.snapshot);
+    } catch (err) {
+      setError(`Could not restore P${slot + 1} lighting: ${err instanceof Error ? err.message : err}`);
+      // The slot switch succeeded even if a lighting write failed partway through.
+      return transport.readFullSnapshot().catch(() => current);
+    }
+  };
+
   const connectWith = async (transport: KeyboardTransport) => {
     setError(null);
     setBusyTask('Connecting…');
@@ -1190,7 +1222,7 @@ function GaussApp() {
                 if (!transportRef.current?.isConnected) return;
               }
               const prevProfile = snapshotRef.current?.settings.profile;
-              const refreshed = await transportRef.current.readFullSnapshot();
+              const refreshed = await readSwitchedProfile(transport);
               hydratedDksKeysRef.current.clear();
               for (const cfg of Object.values(refreshed.keys)) {
                 if (cfg.mode === 2) {
@@ -1979,7 +2011,7 @@ function GaussApp() {
     try {
       await flushPendingKeyWrites();
       await transportRef.current.setProfile(p);
-      const refreshed = await transportRef.current.readFullSnapshot();
+      const refreshed = await readSwitchedProfile(transportRef.current, p);
       snapshotRef.current = refreshed;
       setSnapshot(refreshed);
       setActiveLayer('base');
@@ -3106,7 +3138,7 @@ function GaussApp() {
         const prev = snapshotRef.current;
 
         if (delta.profile !== prev.settings.profile) {
-          const refreshed = await tr.readFullSnapshot();
+          const refreshed = await readSwitchedProfile(tr);
           hydratedDksKeysRef.current.clear();
           for (const cfg of Object.values(refreshed.keys)) {
             if (cfg.mode === 2) {
@@ -3864,16 +3896,7 @@ function GaussApp() {
         nextRgb = sourceSnap.rgb
           ? { ...sourceSnap.rgb, direction: sourceSnap.rgb.direction ?? 0 }
           : baseline.rgb;
-        const rgbChanged =
-          nextRgb.mode !== baseline.rgb.mode ||
-          nextRgb.brightness !== baseline.rgb.brightness ||
-          nextRgb.speed !== baseline.rgb.speed ||
-          nextRgb.colorPreset !== baseline.rgb.colorPreset ||
-          nextRgb.direction !== baseline.rgb.direction ||
-          nextRgb.r !== baseline.rgb.r ||
-          nextRgb.g !== baseline.rgb.g ||
-          nextRgb.b !== baseline.rgb.b;
-        if (rgbChanged) {
+        if (rgbSettingsDiffer(nextRgb, baseline.rgb)) {
           await transport.setRgb(nextRgb);
         }
 
@@ -3883,17 +3906,7 @@ function GaussApp() {
             direction: sourceSnap.sideRgb.direction ?? 0,
           };
           const curSide = baseline.sideRgb;
-          const sideChanged =
-            !curSide ||
-            candSide.mode !== curSide.mode ||
-            candSide.brightness !== curSide.brightness ||
-            candSide.speed !== curSide.speed ||
-            candSide.colorPreset !== curSide.colorPreset ||
-            candSide.direction !== curSide.direction ||
-            candSide.r !== curSide.r ||
-            candSide.g !== curSide.g ||
-            candSide.b !== curSide.b;
-          if (sideChanged) {
+          if (!curSide || rgbSettingsDiffer(candSide, curSide)) {
             await transport.setSideRgb(candSide);
           }
           nextSideRgb = candSide;
@@ -7791,6 +7804,18 @@ function GaussApp() {
                   profileNames={autoProfileConfig.profileNames}
                   keymaps={snapshot.keymaps}
                   profileLibrary={profileLibrary}
+                  onToggleProfileLighting={() => {
+                    const id = snapshot.info.deviceId;
+                    commitProfileLibrary((prev) => {
+                      const devices = prev.profileLightingDevices ?? [];
+                      return {
+                        ...prev,
+                        profileLightingDevices: devices.includes(id)
+                          ? devices.filter((device) => device !== id)
+                          : [...devices, id],
+                      };
+                    });
+                  }}
                   profileIndicator={profileIndicator}
                   pickingIndicatorKey={pickingIndicatorKey}
                   onTogglePickingIndicatorKey={() => {

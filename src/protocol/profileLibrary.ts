@@ -118,6 +118,8 @@ export interface LocalProfileLibrary {
   slotBindings: ProfileSlotBindings;
   /** Per-device onboard slot bindings keyed by firmware deviceId */
   slotBindingsByDevice?: Record<number, ProfileSlotBindings>;
+  /** Device IDs opted into restoring lighting from the bound profile on slot changes. */
+  profileLightingDevices?: number[];
 }
 
 export function getSlotBindingsForDevice(
@@ -474,6 +476,9 @@ export function normalizeLocalProfileLibrary(
     profiles,
     slotBindings,
     ...(slotBindingsByDevice ? { slotBindingsByDevice } : {}),
+    ...(Array.isArray(raw.profileLightingDevices)
+      ? { profileLightingDevices: raw.profileLightingDevices.filter(Number.isInteger) }
+      : {}),
   };
 }
 

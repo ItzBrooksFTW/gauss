@@ -41,7 +41,7 @@ import {
   type ProfileIndicatorTargetMode,
 } from '../protocol/profileIndicator';
 import type { LightingGalleryStore, SavedLightingLayout } from '../protocol/lightingGallery';
-import type { LocalProfileLibrary } from '../protocol/profileLibrary';
+import { getSlotBindingsForDevice, type LocalProfileLibrary } from '../protocol/profileLibrary';
 import type { RongyuanMatrixSlot } from '../protocol/rongyuan/types';
 import type { KeyHallConfig, KeymapLayerId, RgbColor, RgbSettings } from '../protocol/types';
 import { CommitSlider } from './CommitSlider';
@@ -83,6 +83,7 @@ interface LightingPanelProps {
   profileNames: [string, string, string, string];
   keymaps: Record<KeymapLayerId, Record<number, number>>;
   profileLibrary: LocalProfileLibrary;
+  onToggleProfileLighting: () => void;
   profileIndicator: ProfileIndicatorConfig;
   pickingIndicatorKey: boolean;
   onTogglePickingIndicatorKey: () => void;
@@ -166,6 +167,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   profileNames,
   keymaps,
   profileLibrary,
+  onToggleProfileLighting,
   profileIndicator,
   pickingIndicatorKey,
   onTogglePickingIndicatorKey,
@@ -333,6 +335,11 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   const brightnessDisabled = ledPowerOff && !isIndicatorOffBackdrop;
   const directionOptions = activeEffect?.directions;
   const directionDisabled = isIndicatorVirtualBackdrop || ledPowerOff || !directionOptions;
+  const profileLighting = deviceId !== undefined && !!profileLibrary.profileLightingDevices?.includes(deviceId);
+  const boundId = getSlotBindingsForDevice(profileLibrary, deviceId)[activeProfile];
+  const lightingSource = profileLibrary.profiles.find(
+    (p) => p.id === boundId && p.snapshot.info.deviceId === deviceId
+  );
 
   return (
     <div className="space-y-4">
@@ -799,8 +806,34 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
           </div>
         </div>
       )}
-
-
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-[#0d1017] p-5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+            <Lightbulb className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-zinc-100">Per-profile lighting</h3>
+            <p className="text-xs text-zinc-400">
+              Write saved lighting to the keyboard when switching profiles while Gauss is running.
+            </p>
+            {profileLighting && (
+              <p className="mt-1 truncate text-xs text-amber-300">
+                {hasNative && profileIndicator.enabled
+                  ? 'Paused while Profile Indicator LED is enabled.'
+                  : lightingSource
+                    ? `P${activeProfile + 1} · ${lightingSource.name}`
+                    : `No lighting linked. Use “Save P${activeProfile + 1} to Library” in Profiles.`}
+              </p>
+            )}
+          </div>
+        </div>
+        <StudioSwitch
+          checked={profileLighting}
+          disabled={busy}
+          onChange={onToggleProfileLighting}
+          label="Toggle per-profile lighting"
+        />
+      </div>
 
       {/* Profile Indicator LED Card */}
       <div
