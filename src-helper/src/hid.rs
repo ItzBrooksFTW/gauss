@@ -282,6 +282,19 @@ fn is_yc3121_yc500_dev_id(dev_id: u32) -> bool {
     )
 }
 
+type LightingHid = HidManager;
+use crate::config::ProfileIndicatorSync as LightingIndicator;
+
+#[path = "../../src-tauri/src/profile_lighting.rs"]
+pub mod profile_lighting;
+
+impl HidManager {
+    fn lighting_device(&self) -> (u32, bool) {
+        let id = self.connected_meta.lock().map(|g| g.2).unwrap_or(0);
+        (id, is_yc3121_yc500_dev_id(id) || self.travel_1byte.load(Ordering::Relaxed))
+    }
+}
+
 fn build_akko_packet(cmd: u8, args: &[u8]) -> [u8; 64] {
     let mut buf = [0u8; 64];
     buf[0] = cmd;
@@ -1581,8 +1594,7 @@ impl HidManager {
 
     /// Autonomous profile switch (used from native tray menu even when browser is closed)
     pub fn set_profile(&self, profile: u8) -> Result<(), String> {
-        let dev_id = self.connected_meta.lock().map(|g| g.2).unwrap_or(0);
-        let is_yc500 = is_yc3121_yc500_dev_id(dev_id) || self.travel_1byte.load(Ordering::Relaxed);
+        let (_, is_yc500) = self.lighting_device();
         let pkt = if is_yc500 {
             build_akko_packet(0x05, &[(profile & 3) * 4])
         } else {

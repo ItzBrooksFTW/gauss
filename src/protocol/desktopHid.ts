@@ -1554,6 +1554,16 @@ export async function saveJsonFileDialog(
   return 'unsupported';
 }
 
+/** Load or replace one model's lighting settings in the shared Desktop/Helper store. */
+export async function nativeProfileLighting(deviceId: number, data?: unknown): Promise<unknown> {
+  const request = { deviceId, data };
+  if (isTauriDesktop()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke('profile_lighting', { request });
+  }
+  return helperPost('/api/profile-lighting', request);
+}
+
 export async function loadProfileLibraryNative(): Promise<string | null> {
   if (isTauriDesktop()) {
     try {

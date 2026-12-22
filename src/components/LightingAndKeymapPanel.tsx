@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Ban,
   Crosshair,
   Eraser,
@@ -894,36 +893,27 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
         ) : (
           <>
 
-        {/* V509 Hardware Mode Notice when an animated effect is active */}
-        {!ledPowerOff && rgb.mode !== 13 && rgb.mode !== 1 && rgb.mode !== 0 && (
-          <div className="animate-panel-in mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3.5 py-2.5 text-xs text-amber-200/90">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                Keyboard firmware only supports individual key LEDs in{' '}
-                <strong>Per-Key Custom</strong> mode (not over animated effects like{' '}
-                <strong>{activeEffect?.name ?? `Mode ${rgb.mode}`}</strong>).
-              </span>
-            </div>
+        {profileIndicator.enabled && !ledPowerOff && rgb.mode !== 13 && rgb.mode !== 1 && rgb.mode !== 0 && (
+          <p className="mt-3 text-xs text-zinc-400">
+            Profile Indicator LED is unavailable during {activeEffect?.name ?? 'this effect'}.
+            Your profile lighting still works.{' '}
             <button
               type="button"
               disabled={busy}
               onClick={() => void onSwitchIndicatorToPerKeyCustom()}
-              className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-40"
+              className="text-sky-300 hover:underline disabled:opacity-40"
             >
-              Switch to Per-Key Custom &amp; Apply
+              Switch to Per-Key Custom
             </button>
-          </div>
+          </p>
         )}
 
         {/* Info note when using Static Color / Off with saved Per-Key Custom backup */}
-        {profileIndicator.enabled &&
-          (profileIndicator.backgroundOrigin?.kind === 'staticColor' ||
-            profileIndicator.backgroundOrigin?.kind === 'off') && (
+        {isIndicatorVirtualBackdrop && (
             <div className="animate-panel-in mt-3 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2 text-[11px] text-zinc-400">
               Running on a{' '}
               <strong className="text-zinc-200">
-                {profileIndicator.backgroundOrigin.kind === 'staticColor' ? 'Static Color' : 'Lights Off'}
+                {isIndicatorStaticBackdrop ? 'Static Color' : 'Lights Off'}
               </strong>{' '}
               backdrop via Per-Key Custom. Your previous Per-Key Custom layout is safely backed up and will
               be restored if you disable this indicator or click <strong>Use Saved Per-Key Paint</strong>.

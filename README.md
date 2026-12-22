@@ -40,6 +40,10 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 - **Hardware-Owned Layouts & Multi-Layer Remapping**: Sculpted physical layouts across `60%`, `65%`, `75%`, `TKL`, `98%`, and `100%` in `ANSI`, `ISO`, and `JIS`, decoupled from OS keycap legend language, with Base / Fn1 / Fn2 and rotary knob turn/press remapping.
 - **Onboard Hardware Macros**: 16 onboard flash slots (`M1`–`M16`) with live keystroke recording, timeline editor, mouse clicks, text insertion, local draft Undo/Redo, and Play N× / Toggle Loop / Hold to Loop modes.
 - **Lighting, Per-Key Gallery, Side LEDs & Profile Indicator**: Layout-aware RGB animator, interactive per-key brush painter with **Right-Click Eraser**, **Per-Key Lighting Gallery** (8 starter presets + compact `GAUSS-RGB1:` share codes), **Side LED Strip** controls on supported boards, and **Profile Indicator LED**.
+- **Per-profile lighting** is optional. Enable it in **App Settings → Display & Interface**, select a profile, then edit **Lighting** as usual. Each profile starts with your current lighting. Gauss remembers changes automatically, including per-key colors and supported side LEDs. Turning the option off keeps your saved lighting.
+  - **Web only** stores settings in this browser for this site. Keep the tab open and connected so Gauss can restore lighting when you switch profiles.
+  - **Gauss Helper and Desktop** share lighting settings on this PC. Keep either app running for background switching. On boards with shared lighting, such as the FUN68 ISO, the keyboard alone cannot recall a different effect for each profile.
+  - **Profile Indicator LED** is separate. Animated effects such as Breathing can run without the indicator.
 - **Universal Cross-Board Profile Library & Share Codes**: Save, organize, and cross-load profiles across different layouts and travel precisions with selective category apply, Fn layer routing, author metadata, and compact `GAUSS-PROF1:` shareable codes.
 - **Onboard TFT/OLED Screen Support**: Clock Sync, Language Switch, and safe RGB565 image/test-pattern upload for screen-equipped catalog boards.
 - **Wireless (`2.4 GHz` & Bluetooth) Battery & Status**: Live battery badge, sleep/wake recovery, and low-battery OSD notifications on supported tri-mode keyboards.
@@ -49,6 +53,7 @@ Use Gauss 100% locally in your browser over WebHID with zero installation, pair 
 - **In-App Report Issue Button**: Opens GitHub's structured Board Test Report with your connected board's model, `dev_id`, firmware version, `VID:PID`, connection mode, and runtime mode pre-filled.
 
 ### Windows Native Background Features *(Gauss Helper or Desktop App)*
+- **Background profile lighting** restores the selected profile's lighting on tray, keyboard and automatic profile changes, even with the web tab closed.
 - **Auto-Profile Switching**: Automatically switches onboard keyboard profiles when alt-tabbing into games or applications, with anti-cheat process resolution (`BattlEye` / `EasyAntiCheat` / `Vanguard`), folder-based rules, and native Browse Folder / `.exe` pickers.
 - **Analog Gamepad Mode (Virtual Xbox 360)**: Pure-software Hall-effect analog sticks, triggers, and buttons over Microsoft WHQL-signed **ViGEmBus v1.22.0** (with 1-click SHA-256-verified in-app install & uninstall in Settings) — never modifies your onboard keyboard profiles.
   - **Snappy Joystick & Analog SOCD**: Choose between **Classic** (`pos − neg`), **Snappy** (deeper opposing key wins at full analog value with last-pressed tie-breaker), or **Last Input** (newest opposing key immediately takes over).
