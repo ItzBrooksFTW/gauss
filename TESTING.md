@@ -32,6 +32,9 @@ Thank you for helping test **Gauss** on your keyboard! Currently only the **Akko
 
 ### Phase 2 — Safe, Reversible Writes
 - [ ] **Profile Switching:** Switch between onboard profiles (`P1` ↔ `P2`…`P4`) and verify the keyboard switches and reads back correctly.
+- [ ] **Per-profile lighting (optional)** — In App Settings, enable Per-profile lighting. Edit P1 and P2 directly in Lighting, using a custom paint layout and an effect. Switch back and forth without saving to the Library. Check brightness, colors, and that other settings stay intact. Disable and re-enable the option to verify both layouts survive.
+- [ ] **Background switching (Windows)** — Repeat with the web tab closed and Helper running, then separately with Desktop in the tray. Check tray, hardware and automatic switches. Verify Profile Indicator LED overlays the active key without changing the saved paint.
+- [ ] **Animated lighting** — Select Breathing with Profile Indicator LED off. No indicator notice should appear. Enable the indicator and check that the note names the effect. Disable the indicator again and verify that Breathing continues unchanged.
 - [ ] **Main RGB:** Change effect, brightness, speed, and color — verify speed and brightness aren't swapped and white/colors look right.
 - [ ] **Per-Key RGB:** Paint a few keys (left-click paint, right-click erase) and confirm the exact physical keys light up.
 - [ ] **Side LED Strip *(if equipped)*:** Change mode, brightness, and color and confirm the side lightbars update.

@@ -262,6 +262,19 @@ struct HidInputReportPayload {
     data: Vec<u8>,
 }
 
+type LightingHid = HidState;
+use crate::desktop_config::ProfileIndicatorSync as LightingIndicator;
+
+#[path = "profile_lighting.rs"]
+pub mod profile_lighting;
+
+impl HidState {
+    fn lighting_device(&self) -> (u32, bool) {
+        let id = self.connected_dev_id.load(Ordering::SeqCst);
+        (id, is_yc3121_yc500_dev_id(id) || self.travel_1byte.load(Ordering::Relaxed))
+    }
+}
+
 fn build_akko_packet(cmd: u8, args: &[u8]) -> [u8; 64] {
     let mut buf = [0u8; 64];
     buf[0] = cmd;
@@ -1271,8 +1284,7 @@ impl HidState {
     }
 
     pub fn set_profile(&self, profile: u8) -> Result<(), String> {
-        let dev_id = self.connected_dev_id.load(Ordering::SeqCst);
-        let is_yc500 = is_yc3121_yc500_dev_id(dev_id) || self.travel_1byte.load(Ordering::Relaxed);
+        let (_, is_yc500) = self.lighting_device();
         let pkt = if is_yc500 {
             build_akko_packet(0x05, &[(profile & 3) * 4])
         } else {

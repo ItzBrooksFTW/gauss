@@ -523,13 +523,21 @@ fn apply_profile_indicator_autonomous(app: &AppHandle, profile: u8) {
         Ok(g) => g.profile_indicator_sync.clone(),
         Err(_) => return,
     };
+    let hid = app.state::<HidState>();
+    match hid.restore_profile_lighting(profile, sync.as_ref()) {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(e) => {
+            eprintln!("Profile lighting: {e}");
+            return;
+        }
+    }
     let Some(sync) = sync else {
         return;
     };
     if !sync.enabled {
         return;
     }
-    let hid = app.state::<HidState>();
     let Ok(mode) = hid.read_rgb_mode() else {
         return;
     };
@@ -1077,6 +1085,11 @@ fn sync_desktop_prefs(
         }
     }
     push_native_tray_state(&app);
+}
+
+#[tauri::command]
+fn profile_lighting(request: hid::profile_lighting::Request) -> Result<serde_json::Value, String> {
+    hid::profile_lighting::access(request)
 }
 
 #[tauri::command]
@@ -2056,6 +2069,7 @@ pub fn run() {
             hide_to_tray,
             update_tray_tooltip,
             sync_desktop_prefs,
+            profile_lighting,
             sync_profile_indicator,
             sync_tray_state,
             get_tray_state,

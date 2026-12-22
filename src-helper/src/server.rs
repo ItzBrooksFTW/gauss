@@ -252,6 +252,14 @@ impl AppState {
             Ok(g) => g.profile_indicator_sync.clone(),
             Err(_) => return,
         };
+        match self.hid.restore_profile_lighting(profile, sync.as_ref()) {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(e) => {
+                eprintln!("Profile lighting: {e}");
+                return;
+            }
+        }
         let Some(sync) = sync else {
             return;
         };
@@ -1402,6 +1410,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>) {
                     Err(e) => write_error(&mut stream, "500 Internal Server Error", orig_ref, &e),
                 },
                 Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e.to_string()),
+            }
+        }
+
+        ("POST", "/api/profile-lighting") => {
+            let result = serde_json::from_slice(&body)
+                .map_err(|e| e.to_string())
+                .and_then(crate::hid::profile_lighting::access);
+            match result {
+                Ok(data) => write_json(&mut stream, "200 OK", orig_ref, &data.to_string()),
+                Err(e) => write_error(&mut stream, "400 Bad Request", orig_ref, &e),
             }
         }
 

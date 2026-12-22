@@ -61,6 +61,8 @@ import { useSlidingIndicator } from '../hooks/useSlidingIndicator';
 import { detectHostOs } from '../utils/platformSupport';
 
 interface AppSettingsPanelProps {
+  profileLighting: boolean;
+  onToggleProfileLighting: () => void;
   minimizeToTray: boolean;
   onChangeMinimizeToTray: (next: boolean) => void;
   autoConnect: boolean;
@@ -84,6 +86,8 @@ interface AppSettingsPanelProps {
 }
 
 export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
+  profileLighting,
+  onToggleProfileLighting,
   minimizeToTray,
   onChangeMinimizeToTray,
   autoConnect,
@@ -939,6 +943,22 @@ export const AppSettingsPanel: React.FC<AppSettingsPanelProps> = ({
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-sky-400" />
           <h3 className="text-sm font-semibold text-zinc-100">Display &amp; Interface</h3>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-3.5">
+          <div>
+            <div className="text-xs font-semibold text-zinc-100">Per-profile lighting</div>
+            <p className="mt-1 text-xs text-zinc-400">
+              Save lighting on this PC and restore it when you switch profiles.
+              {!hasNative && ' Keep this tab connected or run Gauss Helper or Desktop in the background.'}
+            </p>
+          </div>
+          <StudioSwitch
+            checked={profileLighting}
+            onChange={onToggleProfileLighting}
+            label="Per-profile lighting"
+            accent="sky"
+          />
         </div>
 
         {/* Keycap Legend Language (Physical layout is fixed to the connected keyboard hardware) */}
